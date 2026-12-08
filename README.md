@@ -48,17 +48,17 @@ GNU-only syntax.
 - `cmd/noiseshd` — server; `--config`, hidden `--role key|transport|session` dispatch, stub.
 - `cmd/noisesh-agent` — identity key agent; stub.
 - `cmd/noisesh-keygen` — `key new|pub|passwd|fingerprint` and `protocol show|import|new` implemented; `host add` stub.
-- `internal/protocol` — `[protocol]` table to canonical Noise string and back, validated against hpqc registries.
-- `internal/noise` — XX / pqXX handshake from an instance via nyquist, Session, CipherState, per-stream keys; delegated static keys.
-- `internal/frame` — CBOR frame types, deterministic encoder, strict decoder.
-- `internal/transport` — `Conn`, `Dialer`, `Listener`, `Multiplexed`, `Stream`, `Caps`; registry; `quic`, `tcp`, `socks` stubs.
-- `internal/mux` — `Mux`, `Channel`, `Incoming` interfaces and the send clock; `inbandmux` implemented (records, coalescer, credit windows, half-close); `nativemux` stub.
-- `internal/channel` — channel types, typed request bodies, type registry (session and file stubs).
-- `internal/config` — TOML structs, strict decoding, XDG paths.
-- `internal/sshcompat` — ssh command-line parsing and `-G` output.
-- `internal/keyfile` — Argon2id + XChaCha20-Poly1305 key files, hpqc public key PEM, fingerprints.
-- `internal/agent` — key backend interfaces and the in-process softkey backend.
-- `internal/privsep`, `internal/sandbox`, `internal/term` — responsibilities and constants, stubs.
+- `protocol` — `[protocol]` table to canonical Noise string and back, validated against hpqc registries.
+- `noise` — XX / pqXX handshake from an instance via nyquist, Session, CipherState, per-stream keys; delegated static keys.
+- `frame` — CBOR frame types, deterministic encoder, strict decoder.
+- `transport` — `Conn`, `Dialer`, `Listener`, `Multiplexed`, `Stream`, `Caps`; registry; `quic`, `tcp`, `socks` stubs.
+- `mux` — `Mux`, `Channel`, `Incoming` interfaces and the send clock; `inbandmux` implemented (records, coalescer, credit windows, half-close); `nativemux` stub.
+- `channel` — channel types, typed request bodies, type registry (session and file stubs).
+- `config` — TOML structs, strict decoding, XDG paths.
+- `sshcompat` — ssh command-line parsing and `-G` output.
+- `keyfile` — Argon2id + XChaCha20-Poly1305 key files, hpqc public key PEM, fingerprints.
+- `agent` — key backend interfaces and the in-process softkey backend.
+- `privsep`, `sandbox`, `term` — responsibilities and constants, stubs.
 - `internal/cli`, `internal/version` — shared cobra root and version string.
 - `docs/PLAN.md` — the design; `docs/research/` — the research behind it; `docs/spec/` — the wire and on-disk specification with CDDL and vectors.
 - `completions/` — generated bash, zsh and fish completions (`make completions`).
@@ -74,8 +74,8 @@ specification, with CDDL and test vectors as they appear, is
 Pre-alpha, phase 1 of the plan in `docs/PLAN.md`: protocol defined, no
 networking. Depends on hpqc v0.0.96 and nyquist v0.0.13. No security
 review. Interoperates with: nothing yet (no other implementation exists).
-Test vectors: key files (`internal/keyfile/testdata`), XX handshake
-transcripts and per-stream keys (`internal/noise/testdata`), frame
+Test vectors: key files (`keyfile/testdata`), XX handshake
+transcripts and per-stream keys (`noise/testdata`), frame
 encodings (`docs/spec/README.md` section 4). Known limitation: pqXX
 transcripts cannot be vectored until hpqc offers seeded encapsulation.
 

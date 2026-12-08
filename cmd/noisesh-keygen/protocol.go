@@ -8,9 +8,9 @@ import (
 	"github.com/pelletier/go-toml/v2"
 	"github.com/spf13/cobra"
 
-	"github.com/katzenpost/noiseshell_go/internal/config"
-	"github.com/katzenpost/noiseshell_go/internal/keyfile"
-	"github.com/katzenpost/noiseshell_go/internal/protocol"
+	"github.com/katzenpost/noiseshell_go/config"
+	"github.com/katzenpost/noiseshell_go/keyfile"
+	"github.com/katzenpost/noiseshell_go/protocol"
 )
 
 func protocolCommand() *cobra.Command {

@@ -11,10 +11,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/katzenpost/noiseshell_go/config"
 	"github.com/katzenpost/noiseshell_go/internal/cli"
-	"github.com/katzenpost/noiseshell_go/internal/config"
-	"github.com/katzenpost/noiseshell_go/internal/sshcompat"
 	"github.com/katzenpost/noiseshell_go/internal/version"
+	"github.com/katzenpost/noiseshell_go/sshcompat"
 )
 
 const (

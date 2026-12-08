@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/katzenpost/noiseshell_go/internal/sshcompat"
+	"github.com/katzenpost/noiseshell_go/sshcompat"
 )
 
 func TestPrintConfigExitsZero(t *testing.T) {

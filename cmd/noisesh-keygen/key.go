@@ -8,8 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/katzenpost/noiseshell_go/internal/config"
-	"github.com/katzenpost/noiseshell_go/internal/keyfile"
+	"github.com/katzenpost/noiseshell_go/config"
+	"github.com/katzenpost/noiseshell_go/keyfile"
 )
 
 func keyCommand() *cobra.Command {

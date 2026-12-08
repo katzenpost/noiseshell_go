@@ -45,7 +45,7 @@ Noise_XX_x25519_ChaChaPoly_BLAKE2b
 ```
 
 Parsing the string back accepts only `pqXX` and `XX`. Reference:
-`internal/protocol`; vectors: `internal/protocol/instance_test.go`.
+`protocol`; vectors: `protocol/instance_test.go`.
 
 ## 2. Handshake
 
@@ -107,7 +107,7 @@ the same to its receiving state after processing that record. The Go
 implementation rekeys after `RekeyAfterBytes` = 1 GiB of plaintext per
 direction; a time budget is phase 2.
 
-Reference: `internal/noise`. Vectors: `internal/noise/testdata/handshake.json`
+Reference: `noise`. Vectors: `noise/testdata/handshake.json`
 (section 8).
 
 ### nyquist delegation
@@ -120,7 +120,7 @@ and `handshakestate_kem.go`:
   interface and the `es`, `se`, `ss` tokens call `Keypair.DH(peerPublic)`.
   noisesh supplies a `Keypair` whose `DH` calls `agent.NIKEBackend.DH`,
   whose `Public` returns the backend's public key and whose
-  `MarshalBinary` fails (`internal/noise/delegate.go`, `remoteDH`).
+  `MarshalBinary` fails (`noise/delegate.go`, `remoteDH`).
 - **KEM (pqXX): no hook.** `KEMConfig.LocalStatic` is an hpqc
   `kem.PrivateKey`, and the `skem` token decapsulates through
   `kem.Dec(hs.kem.s, ct)` = `privateKey.Scheme().Decapsulate(privateKey,
@@ -149,12 +149,12 @@ and `handshakestate_kem.go`:
   `CipherState`s whose key `k` is unexported, and `onDone` resets the
   `SymmetricState` after `Split`, so the raw `k1`, `k2` that per-stream
   derivation (section 3) needs are not reachable. noisesh captures them
-  with a `cipher.Cipher` wrapper (`internal/noise/recorder.go`) that
+  with a `cipher.Cipher` wrapper (`noise/recorder.go`) that
   records the last two keys passed to `Cipher.New`, which `Split` calls
   for `cs1` then `cs2`. Proposed change: add `HandshakeStatus.SplitKeys
   [2][]byte` (or `SymmetricState.SplitRaw()`), filled in `onDone` before
   `Reset`. A test cross-checks the captured keys against a plain nyquist
-  run (`internal/noise/vector_test.go`).
+  run (`noise/vector_test.go`).
 - **Deterministic pqXX transcripts are impossible today.** nyquist's
   `kem.Enc` ignores its `genRand` argument and calls hpqc's randomized
   `Encapsulate`; hpqc's `EncapsulateDeterministically` returns "not
@@ -179,8 +179,8 @@ is BLAKE2b with a 32-byte output in keyed mode (RFC 7693). Each stream's
 nonce starts at 0 and streams rekey independently. Fixed-input check:
 `k = 0x01 * 32, id = 1` gives
 `56afb36214e6c119386e9ff08ec2afc615ed7ca2c7a63372d8674b9645ecff80`.
-Reference: `internal/noise/stream.go`; vectors: the `stream_keys` of
-`internal/noise/testdata/handshake.json`.
+Reference: `noise/stream.go`; vectors: the `stream_keys` of
+`noise/testdata/handshake.json`.
 
 ## 4. Records and frames (inbandmux)
 
@@ -262,7 +262,7 @@ exit_status = {0: status: uint}
 exit_signal = {0: signal: tstr, ? 1: core_dumped: bool, ? 2: message: tstr}
 ```
 
-Reference: `internal/frame`, `internal/mux/inbandmux`, `internal/channel`.
+Reference: `frame`, `mux/inbandmux`, `channel`.
 Vectors: `ping` encodes as `a2000f01a0`; `exec{"ls"}` params as
 `a100626c73`; `exit_status{0}` as `a10000`.
 
@@ -319,17 +319,17 @@ Fingerprint: `"BLAKE2b:" || base64_nopad(BLAKE2b-256(scheme || pub))`
 with `scheme` the canonical name and standard base64 alphabet without
 padding, as `SHA256:` fingerprints in OpenSSH.
 
-Reference: `internal/keyfile`; vectors: `internal/keyfile/testdata/vectors.json`.
+Reference: `keyfile`; vectors: `keyfile/testdata/vectors.json`.
 
 ## 8. Test vectors
 
 | Layer | File | Contents |
 |---|---|---|
-| Protocol strings | `internal/protocol/instance_test.go` | table of instances and strings |
-| Key files | `internal/keyfile/testdata/vectors.json` | fixed private material, salt, nonce, passphrase and KDF parameters; expected PEM and fingerprint, for `x25519` and `MLKEM768-X25519` |
-| Handshake | `internal/noise/testdata/handshake.json` | `XX` transcripts for `x25519_ChaChaPoly_BLAKE2b` and `x25519_AESGCM_SHA256` (with a binding): static private keys, RNG bytes consumed, messages, handshake hash, `k1`, `k2`; a `pqXX` entry with static keys and prologue only (section 2) |
+| Protocol strings | `protocol/instance_test.go` | table of instances and strings |
+| Key files | `keyfile/testdata/vectors.json` | fixed private material, salt, nonce, passphrase and KDF parameters; expected PEM and fingerprint, for `x25519` and `MLKEM768-X25519` |
+| Handshake | `noise/testdata/handshake.json` | `XX` transcripts for `x25519_ChaChaPoly_BLAKE2b` and `x25519_AESGCM_SHA256` (with a binding): static private keys, RNG bytes consumed, messages, handshake hash, `k1`, `k2`; a `pqXX` entry with static keys and prologue only (section 2) |
 | Per-stream keys | same file, `stream_keys` | derived keys for stream ids 1, 2, 7, 2^32 in both directions |
 | Frames | section 4 | `ping`, `exec`, `exit_status` encodings |
 | File mode | | phase 4 |
 
-Regenerate with `go test ./internal/keyfile ./internal/noise -update`.
+Regenerate with `go test ./keyfile ./noise -update`.

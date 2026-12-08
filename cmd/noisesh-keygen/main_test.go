@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/katzenpost/noiseshell_go/internal/config"
-	"github.com/katzenpost/noiseshell_go/internal/keyfile"
-	"github.com/katzenpost/noiseshell_go/internal/protocol"
+	"github.com/katzenpost/noiseshell_go/config"
+	"github.com/katzenpost/noiseshell_go/keyfile"
+	"github.com/katzenpost/noiseshell_go/protocol"
 )
 
 // fastKDF keeps the tests quick.
