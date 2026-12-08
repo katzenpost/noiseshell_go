@@ -1,0 +1,321 @@
+package keyfile
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	kemschemes "github.com/katzenpost/hpqc/kem/schemes"
+	nikeschemes "github.com/katzenpost/hpqc/nike/schemes"
+)
+
+var update = flag.Bool("update", false, "rewrite testdata/vectors.json")
+
+// fastKDF keeps the unit tests quick; the defaults are exercised once in
+// TestDefaultsPersisted.
+var fastKDF = KDFParams{Time: 1, MemoryKiB: 1024, Threads: 1}
+
+func TestRoundTrip(t *testing.T) {
+	for _, c := range []struct{ kind, scheme string }{
+		{KindNIKE, "x25519"},
+		{KindKEM, "MLKEM768-X25519"},
+	} {
+		t.Run(c.scheme, func(t *testing.T) {
+			key, err := Generate(c.kind, c.scheme, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key.Comment = "test@host"
+			pass := []byte("correct horse")
+			f, err := Encrypt(key, pass, fastKDF, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pemBytes, err := Encode(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(pemBytes, []byte("-----BEGIN "+PEMLabel+"-----")) {
+				t.Fatalf("missing PEM label in %s", pemBytes)
+			}
+			f2, err := Decode(pemBytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := Decrypt(f2, pass)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Kind != key.Kind || got.Scheme != key.Scheme || got.Comment != key.Comment ||
+				!bytes.Equal(got.Public, key.Public) || !bytes.Equal(got.Private, key.Private) {
+				t.Fatalf("round trip mismatch: %+v vs %+v", got, key)
+			}
+			if _, err := Decrypt(f2, []byte("wrong")); !errors.Is(err, ErrPassphrase) {
+				t.Fatalf("wrong passphrase: want ErrPassphrase, got %v", err)
+			}
+			// Tampering with a cleartext field must fail via the AEAD.
+			f3 := *f2
+			f3.Comment = "evil@host"
+			if _, err := Decrypt(&f3, pass); !errors.Is(err, ErrPassphrase) {
+				t.Fatalf("tampered header: want ErrPassphrase, got %v", err)
+			}
+			f4 := *f2
+			f4.Pub = append([]byte{}, f2.Pub...)
+			f4.Pub[0] ^= 1
+			if _, err := Decrypt(&f4, pass); !errors.Is(err, ErrPassphrase) {
+				t.Fatalf("tampered pub: want ErrPassphrase, got %v", err)
+			}
+			// The public key must rebuild as an hpqc key and read back
+			// from hpqc's PEM format.
+			pub, err := f2.PublicPEM()
+			if err != nil {
+				t.Fatal(err)
+			}
+			label := strings.ToUpper(c.scheme) + " PUBLIC KEY"
+			if !bytes.Contains(pub, []byte(label)) {
+				t.Fatalf("public PEM lacks %q: %s", label, pub)
+			}
+			pubBytes, err := ParsePublicPEM(pub)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pubBytes.Kind != c.kind || !bytes.Equal(pubBytes.Public, key.Public) {
+				t.Fatalf("public PEM round trip: %+v", pubBytes)
+			}
+			// Empty passphrase is permitted at this layer (the CLI gates it).
+			fe, err := Encrypt(key, nil, fastKDF, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Decrypt(fe, nil); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestGenerateRejects(t *testing.T) {
+	if _, err := Generate(KindKEM, "x25519-no-such", nil); !errors.Is(err, ErrFormat) {
+		t.Fatalf("unknown scheme: %v", err)
+	}
+	if _, err := Generate("rsa", "x25519", nil); !errors.Is(err, ErrFormat) {
+		t.Fatalf("unknown kind: %v", err)
+	}
+}
+
+func TestParamsPersistedAndCapped(t *testing.T) {
+	key, err := Generate(KindNIKE, "x25519", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := KDFParams{Time: 2, MemoryKiB: 2048, Threads: 2}
+	f, err := Encrypt(key, []byte("p"), p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.KDF.Name != KDFName || f.KDF.T != 2 || f.KDF.MKiB != 2048 || f.KDF.P != 2 || len(f.KDF.Salt) != SaltSize {
+		t.Fatalf("kdf header %+v", f.KDF)
+	}
+	if f.AEAD != AEADName || len(f.Nonce) != NonceSize || f.V != FormatVersion {
+		t.Fatalf("header %+v", f.Header)
+	}
+	// A header asking for more than the caps is refused before any KDF work.
+	for _, mutate := range []func(*File){
+		func(f *File) { f.KDF.T = MaxArgon2Time + 1 },
+		func(f *File) { f.KDF.MKiB = MaxArgon2MemoryKiB + 1 },
+		func(f *File) { f.KDF.P = MaxArgon2Threads + 1 },
+		func(f *File) { f.KDF.T = 0 },
+		func(f *File) { f.KDF.Name = "scrypt" },
+		func(f *File) { f.AEAD = "aesgcm" },
+		func(f *File) { f.V = FormatVersion + 1 },
+		func(f *File) { f.Nonce = f.Nonce[:NonceSize-1] },
+	} {
+		g := *f
+		mutate(&g)
+		if _, err := Decrypt(&g, []byte("p")); !errors.Is(err, ErrFormat) {
+			t.Fatalf("%+v: want ErrFormat, got %v", g.Header, err)
+		}
+	}
+	// Zero params mean the defaults.
+	f2, err := Encrypt(key, []byte("p"), KDFParams{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f2.KDF.T != DefaultArgon2Time || f2.KDF.MKiB != DefaultArgon2MemoryKiB || f2.KDF.P != DefaultArgon2Threads {
+		t.Fatalf("defaults not applied: %+v", f2.KDF)
+	}
+	if _, err := Decrypt(f2, []byte("p")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSaveLoad(t *testing.T) {
+	dir := t.TempDir()
+	key, err := Generate(KindKEM, "MLKEM768-X25519", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := Encrypt(key, []byte("x"), fastKDF, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "sub", "id")
+	if err := Save(path, f); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != PrivateFileMode {
+		t.Fatalf("mode %o", st.Mode().Perm())
+	}
+	if err := Save(path, f); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("overwrite must fail with ErrExist, got %v", err)
+	}
+	g, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(g.CT, f.CT) || g.Scheme != f.Scheme {
+		t.Fatal("load mismatch")
+	}
+}
+
+func TestFingerprint(t *testing.T) {
+	fp := Fingerprint("x25519", make([]byte, 32))
+	if !strings.HasPrefix(fp, FingerprintPrefix) || strings.Contains(fp, "=") {
+		t.Fatalf("fingerprint %q", fp)
+	}
+	if Fingerprint("x448", make([]byte, 32)) == fp {
+		t.Fatal("scheme name must be part of the fingerprint input")
+	}
+}
+
+// vector is one entry of testdata/vectors.json. Every field but pem is an
+// input; pem is the expected file. Implementations in other languages
+// derive the key pair from private (hpqc DeriveKeyPair for KEM, the raw
+// private key for NIKE), encrypt with the fixed salt and nonce, and must
+// produce pem byte for byte; and must decrypt pem with the passphrase.
+type vector struct {
+	Kind        string    `json:"kind"`
+	Scheme      string    `json:"scheme"`
+	Private     string    `json:"private_hex"`
+	Comment     string    `json:"comment"`
+	Passphrase  string    `json:"passphrase"`
+	KDF         KDFParams `json:"kdf"`
+	Salt        string    `json:"salt_hex"`
+	Nonce       string    `json:"nonce_hex"`
+	Fingerprint string    `json:"fingerprint"`
+	PEM         string    `json:"pem"`
+}
+
+func TestVectors(t *testing.T) {
+	path := filepath.Join("testdata", "vectors.json")
+	var vecs []vector
+	if *update {
+		vecs = []vector{
+			{Kind: KindNIKE, Scheme: "x25519", Private: strings.Repeat("01", 32), Comment: "vector nike",
+				Passphrase: "noisesh", KDF: KDFParams{Time: 1, MemoryKiB: 1024, Threads: 1},
+				Salt: strings.Repeat("a5", SaltSize), Nonce: strings.Repeat("5a", NonceSize)},
+			{Kind: KindKEM, Scheme: "MLKEM768-X25519", Private: strings.Repeat("02", kemschemes.ByName("MLKEM768-X25519").SeedSize()),
+				Comment: "vector kem", Passphrase: "noisesh", KDF: DefaultKDF(),
+				Salt: strings.Repeat("b6", SaltSize), Nonce: strings.Repeat("6b", NonceSize)},
+		}
+	} else {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(b, &vecs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range vecs {
+		v := &vecs[i]
+		t.Run(v.Scheme, func(t *testing.T) {
+			priv, _ := hex.DecodeString(v.Private)
+			salt, _ := hex.DecodeString(v.Salt)
+			nonce, _ := hex.DecodeString(v.Nonce)
+			key, err := FromPrivate(v.Kind, v.Scheme, priv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key.Comment = v.Comment
+			f, err := encryptWith(key, []byte(v.Passphrase), v.KDF, salt, nonce)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := Encode(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fp := Fingerprint(key.Scheme, key.Public)
+			if *update {
+				v.PEM, v.Fingerprint = string(got), fp
+				return
+			}
+			if string(got) != v.PEM {
+				t.Fatalf("vector mismatch:\n%s\nwant\n%s", got, v.PEM)
+			}
+			if fp != v.Fingerprint {
+				t.Fatalf("fingerprint %q want %q", fp, v.Fingerprint)
+			}
+			f2, err := Decode([]byte(v.PEM))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dec, err := Decrypt(f2, []byte(v.Passphrase))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(dec.Private, priv) || !bytes.Equal(dec.Public, key.Public) {
+				t.Fatal("decrypted vector differs")
+			}
+		})
+	}
+	if *update {
+		b, err := json.MarshalIndent(vecs, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, append(b, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestHPQCKeysRebuild(t *testing.T) {
+	k, err := Generate(KindKEM, "MLKEM768-X25519", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, priv, err := k.KEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s != kemschemes.ByName("MLKEM768-X25519") {
+		t.Fatal("scheme")
+	}
+	pub, _ := priv.Public().MarshalBinary()
+	if !bytes.Equal(pub, k.Public) {
+		t.Fatal("kem public mismatch")
+	}
+	n, err := Generate(KindNIKE, "x25519", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, npriv, err := n.NIKE()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ns != nikeschemes.ByName("x25519") || !bytes.Equal(ns.DerivePublicKey(npriv).Bytes(), n.Public) {
+		t.Fatal("nike public mismatch")
+	}
+}
