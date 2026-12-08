@@ -240,7 +240,10 @@ count against the receiver's window for that channel, 2 MiB at open
 `stderr`; after receiving `eor` a sender's writes fail; `close` ends both
 directions and is answered with `close`. Every `request` is answered with
 one `reply` carrying the same `id`; ids are per channel per sender.
-`global` requests are not defined in v1 and are answered `false`.
+`global` requests are not defined in v1 and are answered `false`. After
+sending `close` a side sends nothing further on that channel and ignores
+what still arrives for it until the peer's `close`; the peer drops the
+channel on receiving `close`.
 `echo_ack` is phase 5. A frame for an unknown channel, a window overrun, a
 `reply` to no request or a malformed record is a protocol violation and
 closes the connection.

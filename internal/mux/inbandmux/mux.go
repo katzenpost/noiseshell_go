@@ -175,8 +175,11 @@ func (m *Mux) Open(ctx context.Context, typ string, params frame.Params) (mux.Ch
 		}
 		return ch, nil
 	case <-ctx.Done():
+		// The peer still answers; the channel stays registered, marked
+		// closed, so the open_ok is met with close (dispatchLocked).
 		m.mu.Lock()
-		delete(m.channels, ch.id)
+		ch.localClosed = true
+		ch.failLocked()
 		m.mu.Unlock()
 		return nil, ctx.Err()
 	case <-m.closed:
@@ -423,6 +426,10 @@ func (m *Mux) dispatchLocked(f frame.Frame) error {
 			return fmt.Errorf("%w: open_ok for channel %d not being opened", mux.ErrProtocol, f.Ch)
 		}
 		ch.peerID, ch.sendWindow, ch.isOpen = f.PeerCh, f.Window, true
+		if ch.localClosed {
+			// Open was abandoned; tell the peer and wait for its close.
+			return m.enqueueLocked(&frame.Close{Ch: ch.peerID})
+		}
 		ch.opened <- nil
 	case *frame.OpenErr:
 		ch, err := m.channelLocked(f.Ch)
@@ -433,6 +440,9 @@ func (m *Mux) dispatchLocked(f frame.Frame) error {
 			return fmt.Errorf("%w: open_err for channel %d not being opened", mux.ErrProtocol, f.Ch)
 		}
 		delete(m.channels, f.Ch)
+		if ch.localClosed {
+			return nil
+		}
 		ch.opened <- &mux.OpenError{Code: f.Code, Msg: f.Msg}
 	case *frame.Data:
 		ch, err := m.channelLocked(f.Ch)
@@ -450,6 +460,9 @@ func (m *Mux) dispatchLocked(f frame.Frame) error {
 		ch, err := m.channelLocked(f.Ch)
 		if err != nil {
 			return err
+		}
+		if ch.localClosed {
+			return nil
 		}
 		if uint64(ch.sendWindow)+uint64(f.N) > uint64(m.window) {
 			return fmt.Errorf("%w: credit overflow on channel %d", mux.ErrProtocol, f.Ch)
@@ -490,6 +503,11 @@ func (m *Mux) dispatchLocked(f frame.Frame) error {
 			return err
 		}
 		peerID, id := ch.peerID, f.ID
+		if ch.localClosed {
+			// Nothing follows our close on this channel (the peer drops
+			// the channel on receiving it); the request dies with it.
+			return nil
+		}
 		req := mux.NewRequest(f.Kind_, f.Params, func(ok bool, params frame.Params) error {
 			return m.enqueue(&frame.Reply{Ch: peerID, ID: id, OK: ok, Params: params})
 		})
@@ -504,6 +522,9 @@ func (m *Mux) dispatchLocked(f frame.Frame) error {
 			return err
 		}
 		w, ok := ch.waiters[f.ID]
+		if !ok && ch.localClosed {
+			return nil // a late reply to a request we gave up on
+		}
 		if !ok {
 			return fmt.Errorf("%w: reply to unknown request %d on channel %d", mux.ErrProtocol, f.ID, f.Ch)
 		}

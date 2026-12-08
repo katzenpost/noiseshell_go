@@ -369,3 +369,60 @@ func TestPingPong(t *testing.T) {
 	}
 	_ = mb
 }
+
+// A locally closed channel may still receive the peer's frames until the
+// peer's close arrives; they must not kill the connection.
+func TestFramesAfterLocalClose(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		ma, mb, _, _ := pair(t, transport.Caps{RTTHint: 50 * time.Millisecond})
+		a, b := openPair(t, ma, mb, "session")
+		go func() {
+			b.Write([]byte("late data"))
+			b.Stderr().Write([]byte("late err"))
+			b.Request(ctx(t), "exit_status", nil)
+			b.CloseWrite()
+		}()
+		if err := a.Close(); err != nil {
+			t.Fatal(err)
+		}
+		// The connection is still fine: a new channel works.
+		c, d := openPair(t, ma, mb, "session")
+		if _, err := c.Write([]byte("alive")); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 5)
+		if _, err := io.ReadFull(d, buf); err != nil || string(buf) != "alive" {
+			t.Fatalf("%q %v", buf, err)
+		}
+		ma.Close()
+		mb.Close()
+	}
+}
+
+// An Open abandoned by its context still has an open_ok coming; the mux
+// answers it with close and the acceptor's channel ends.
+func TestOpenAbandoned(t *testing.T) {
+	ma, mb, _, _ := pair(t, transport.Caps{})
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := ma.Open(cctx, "session", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("want context.Canceled, got %v", err)
+	}
+	in, err := mb.Accept(ctx(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := in.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(ch); err != nil {
+		t.Fatalf("abandoned channel must end with EOF, got %v", err)
+	}
+	c, d := openPair(t, ma, mb, "session")
+	c.Write([]byte("ok"))
+	buf := make([]byte, 2)
+	if _, err := io.ReadFull(d, buf); err != nil {
+		t.Fatal(err)
+	}
+}
