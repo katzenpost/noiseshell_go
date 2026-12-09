@@ -23,7 +23,7 @@ and shares one connection between concurrent invocations (ControlMaster),
 and rsync and git use it as their transport. Run unprivileged the server
 serves only its own account; run as root it serves every account, though
 root-mode uid switching has had little real-world exercise yet. There is
-no agent (phase 3b), no file mode or port forwarding (phase 4). It does
+no file mode or port forwarding (phase 4). It does
 not implement the SSH protocol or SFTP,
 its config files are not OpenSSH's, and it has had no security review. If
 you need a remote shell today, use [OpenSSH](https://www.openssh.com/).
@@ -79,11 +79,23 @@ make test
 keys join the body lines first.) On FreeBSD `make` (bmake) and `gmake`
 both work; the Makefile avoids GNU-only syntax.
 
+To keep the identity key out of `noisesh` entirely, run the agent and add
+the key to it; `noisesh` uses the agent automatically when its socket
+exists (`-o IdentityAgent=none` opts out):
+
+```sh
+eval "$(noisesh-agent &)"                    # prints NOISESH_AUTH_SOCK=...
+noisesh-agent add ~/.local/share/noisesh/keys/id_x25519 \
+  --host 127.0.0.1:7447 --confirm --lifetime 1h
+noisesh-agent list
+noisesh local uname -a                       # the handshake's DH runs in the agent
+```
+
 ## Map
 
 - `cmd/noisesh` — client: `[user@]host [command]`, `-l -p -i -o SendEnv= -o StrictHostKeyChecking= -o ControlMaster= -t -tt -T -q -v -G -N -n -F`, hidden `--passphrase-fd`; raw mode and winch on a tty; connection master or thin client.
 - `cmd/noiseshd` — server: `--config`, privilege-separated by default, `--no-privsep` (all roles in one process), hidden `--role` dispatch.
-- `cmd/noisesh-agent` — identity key agent; stub.
+- `cmd/noisesh-agent` — identity key agent: foreground daemon, `add <keyfile>`, `list`, `remove`, `remove-all`, `lock`, `unlock`; session binding and per-key `--host`/`--confirm`/`--lifetime` constraints.
 - `cmd/noisesh-keygen` — `key new|pub|passwd|fingerprint`, `protocol show|import|new`, `host add`.
 - `protocol` — `[protocol]` table to canonical Noise string and back, validated against hpqc registries.
 - `noise` — XX / pqXX handshake from an instance via nyquist, Session, CipherState, per-stream keys, the hello payload.
@@ -99,7 +111,7 @@ both work; the Makefile avoids GNU-only syntax.
 - `config` — TOML structs, strict decoding, XDG paths, known_hosts and authorized files, host resolution.
 - `sshcompat` — ssh command-line parsing and `-G` output.
 - `keyfile` — Argon2id + XChaCha20-Poly1305 key files, hpqc public key PEM, fingerprints.
-- `agent` — key backend interfaces and the in-process softkey backend.
+- `agent` — key backend interfaces, the softkey backend, the Combine/NIKEAsKEM adapters, and the agent protocol, store, server and client.
 - `e2e` — end-to-end tests: built binaries over every transport, rsync, git.
 - `sandbox` — per-platform in-process confinement (Capsicum, Landlock, pledge) for the key and transport roles.
 - `internal/cli`, `internal/version` — shared cobra root and version string.
@@ -114,10 +126,12 @@ specification, with CDDL and test vectors as they appear, is
 
 ## Status
 
-Pre-alpha, phase 3a of the plan in `docs/PLAN.md`: exec and pty sessions
+Pre-alpha, phase 3b of the plan in `docs/PLAN.md`: exec and pty sessions
 work end to end over `quic`, `tcp` and `socks` with rsync and git,
-concurrent invocations share a connection, and the server is
-privilege-separated by default with per-platform sandboxes. Depends on hpqc v0.0.96,
+concurrent invocations share a connection, the server is
+privilege-separated by default with per-platform sandboxes, and
+`noisesh-agent` holds identity keys and performs the handshake's static
+operations. Depends on hpqc v0.0.96,
 nyquist v0.0.13, quic-go v0.66.0, creack/pty v1.1.24, go-landlock v0.11.2. No security review. Interoperates with:
 nothing yet (no other implementation exists). Test vectors: key files
 (`keyfile/testdata`), XX handshake transcripts and per-stream keys
