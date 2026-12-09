@@ -167,10 +167,16 @@ func unlockCmd() *cobra.Command {
 	}
 }
 
+// parsePublic reads a public key file for its fingerprint, which is the
+// same whichever kind an ambiguous scheme name (x25519) is read as.
 func parsePublic(path string) (*keyfile.PublicKey, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	return keyfile.ParsePublicPEM(b)
+	pubs, err := keyfile.ParsePublicPEMAnyKind(b)
+	if err != nil {
+		return nil, err
+	}
+	return pubs[0], nil
 }

@@ -101,8 +101,10 @@ func fingerprintOf(path string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	if pub, err := keyfile.ParsePublicPEM(b); err == nil {
-		return keyfile.Fingerprint(pub.Scheme, pub.Public), true
+	// Only the fingerprint is needed, the same for either reading of an
+	// ambiguous scheme name.
+	if pubs, err := keyfile.ParsePublicPEMAnyKind(b); err == nil {
+		return keyfile.Fingerprint(pubs[0].Scheme, pubs[0].Public), true
 	}
 	return "", false
 }
