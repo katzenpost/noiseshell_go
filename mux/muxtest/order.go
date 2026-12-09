@@ -64,7 +64,9 @@ func (tr *Trace) take() map[uint32][]string {
 // stdout and stderr data and after eof, that close follows it and comes
 // last, and that the stream does not end before close (native FIN).
 func SessionExitOrder(t *testing.T, client, server mux.Mux, tr *Trace) {
-	ctx, cancel := context.WithCancel(Ctx(t))
+	// Thirty sessions under -race outlast one Timeout: the server loop
+	// lives for the test, each Run gets its own deadline.
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
 		for {
@@ -88,7 +90,9 @@ func SessionExitOrder(t *testing.T, client, server mux.Mux, tr *Trace) {
 	} {
 		for range 10 {
 			var out, errs bytes.Buffer
-			code, err := session.Run(ctx, client, session.Request{Command: tc.cmd}, session.Stdio{Stdout: &out, Stderr: &errs}, nil)
+			rctx, rcancel := context.WithTimeout(ctx, Timeout)
+			code, err := session.Run(rctx, client, session.Request{Command: tc.cmd}, session.Stdio{Stdout: &out, Stderr: &errs}, nil)
+			rcancel()
 			if err != nil || code != tc.code || out.String() != tc.out || errs.String() != tc.errs {
 				t.Fatalf("%q: code %d err %v, %d bytes out, %d err", tc.cmd, code, err, out.Len(), errs.Len())
 			}
