@@ -127,13 +127,11 @@ func TestStaleSocketAndInUse(t *testing.T) {
 	if _, err := Connect(path); !errors.Is(err, ErrNoMaster) {
 		t.Fatalf("stale: %v", err)
 	}
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("stale socket not removed by Connect")
+	// Only Listen, holding the lock, removes a socket file.
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("Connect removed the socket file")
 	}
-	// Listen over a stale socket works; over a live one is ErrInUse.
-	l, _ = net.Listen("unix", path)
-	l.(*net.UnixListener).SetUnlinkOnClose(false)
-	l.Close()
+	// Listen over the stale socket works; a second master is ErrInUse.
 	srv, err := Listen(path)
 	if err != nil {
 		t.Fatalf("listen over stale: %v", err)

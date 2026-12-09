@@ -40,4 +40,7 @@ const (
 	ConnectTimeout = 2 * time.Second
 	// SocketMode is the unix socket's permission bits.
 	SocketMode = 0o600
+	// LockSuffix names the lock file beside the socket that the master
+	// holds (flock) for as long as it serves.
+	LockSuffix = ".lock"
 )

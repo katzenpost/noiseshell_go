@@ -25,37 +25,44 @@ type Handler func(ctx context.Context, req Request, stdio session.Stdio, resize 
 
 // Server is a listening master.
 type Server struct {
-	path string
-	l    *net.UnixListener
+	path      string
+	l         *net.UnixListener
+	lock      *os.File // the owner flock, held until Close
+	closeLock sync.Once
 
 	mu     sync.Mutex
 	active int
 	idle   chan struct{} // closed and replaced whenever active drops to 0
 }
 
-// Listen binds the socket, removing a stale one (a socket file nothing
-// listens on) first. ErrInUse means another master is alive.
+// Listen becomes the master for path: it takes the owner lock (ErrInUse if
+// another master holds it), removes a stale socket file left by a master
+// that died (only after a connect to it fails) and binds the socket. The
+// lock is held until Close.
 func Listen(path string) (*Server, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	l, err := listenUnix(path)
-	if errors.Is(err, syscall.EADDRINUSE) {
-		if alive(path) {
-			return nil, ErrInUse
-		}
-		os.Remove(path)
-		l, err = listenUnix(path)
-	}
+	lock, err := lockOwner(path)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(path, SocketMode); err != nil {
-		l.Close()
-		os.Remove(path)
+	l, err := listenUnix(path)
+	if errors.Is(err, syscall.EADDRINUSE) {
+		if err = removeStale(path); err == nil {
+			l, err = listenUnix(path)
+		}
+	}
+	if err == nil {
+		if err = os.Chmod(path, SocketMode); err != nil {
+			l.Close()
+		}
+	}
+	if err != nil {
+		lock.Close()
 		return nil, err
 	}
-	return &Server{path: path, l: l, idle: make(chan struct{})}, nil
+	return &Server{path: path, l: l, lock: lock, idle: make(chan struct{})}, nil
 }
 
 // ErrInUse: another master already listens on the socket.
@@ -68,16 +75,6 @@ func listenUnix(path string) (*net.UnixListener, error) {
 	}
 	l.SetUnlinkOnClose(true)
 	return l, nil
-}
-
-// alive reports whether something accepts on the socket.
-func alive(path string) bool {
-	c, err := net.DialTimeout("unix", path, ConnectTimeout)
-	if err != nil {
-		return false
-	}
-	c.Close()
-	return true
 }
 
 // Path is the socket path.
@@ -133,15 +130,21 @@ func (s *Server) WaitIdle(ctx context.Context) {
 	}
 }
 
-// Close stops listening and removes the socket.
+// Close stops listening, removes the socket and then releases the owner
+// lock.
 func (s *Server) Close() error {
-	return s.l.Close()
+	err := s.l.Close()
+	s.closeLock.Do(func() { s.lock.Close() })
+	return err
 }
 
 // serveOne receives the request and descriptors, runs the session and
 // sends the exit record.
 func (s *Server) serveOne(ctx context.Context, c *net.UnixConn, handle Handler) {
 	defer c.Close()
+	if checkPeer(c) != nil {
+		return // only our own uid may pass a session in
+	}
 	req, files, rest, err := recvRequest(c)
 	if err != nil {
 		return

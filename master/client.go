@@ -24,7 +24,9 @@ type Client struct {
 }
 
 // Connect reaches the master at path. A missing socket, or one nothing
-// listens on (removed here), is ErrNoMaster.
+// listens on, is ErrNoMaster; the file is left for the next master to
+// replace under its lock. A socket whose peer runs as another uid is
+// ErrForeignMaster.
 func Connect(path string) (*Client, error) {
 	d := net.Dialer{Timeout: ConnectTimeout}
 	c, err := d.Dial("unix", path)
@@ -33,12 +35,16 @@ func Connect(path string) (*Client, error) {
 			return nil, ErrNoMaster
 		}
 		if errors.Is(err, syscall.ECONNREFUSED) {
-			os.Remove(path)
 			return nil, ErrNoMaster
 		}
 		return nil, err
 	}
-	return &Client{c: c.(*net.UnixConn)}, nil
+	uc := c.(*net.UnixConn)
+	if err := checkPeer(uc); err != nil {
+		uc.Close()
+		return nil, err
+	}
+	return &Client{c: uc}, nil
 }
 
 // Run sends the request with stdin, stdout and stderr, forwards resize as
