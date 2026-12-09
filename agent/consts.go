@@ -55,6 +55,10 @@ const (
 	// ReapInterval is how often the store removes expired identities even
 	// when idle.
 	ReapInterval = 30 * time.Second
+	// ConfirmTimeout bounds a confirm prompt: unanswered for this long,
+	// the operation fails with ErrConfirm, so a stalled prompt cannot hold
+	// the request (or the client's handshake) open forever.
+	ConfirmTimeout = 30 * time.Second
 	// UnlockBackoffStep and MaxUnlockFailures are ssh-agent's unlock
 	// backoff: the nth failed unlock since the last good one is answered
 	// after n steps, n capped at MaxUnlockFailures (10 seconds).

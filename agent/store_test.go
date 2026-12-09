@@ -184,3 +184,55 @@ func mustSoft(t *testing.T, k *keyfile.Key) NIKEBackend {
 	}
 	return b.(NIKEBackend)
 }
+
+// TestConfirmTimeout: a prompt that is never answered fails the
+// operation with ErrConfirm after the confirm timeout, holds no lock, and
+// the key stays usable and removable.
+func TestConfirmTimeout(t *testing.T) {
+	never := make(chan struct{})
+	defer close(never)
+	asked := make(chan struct{}, 8)
+	store := NewStore(func(string, string, string) (bool, error) {
+		asked <- struct{}{}
+		<-never
+		return true, nil
+	})
+	if store.confirmTimeout != ConfirmTimeout {
+		t.Fatalf("confirm timeout %v, want %v", store.confirmTimeout, ConfirmTimeout)
+	}
+	const timeout = 50 * time.Millisecond
+	store.confirmTimeout = timeout
+	k := genKey(t, keyfile.KindNIKE, "x25519")
+	fp, err := store.Add(k.Kind, k.Scheme, "", k.Private, Constraints{Confirm: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := genKey(t, keyfile.KindNIKE, "x25519")
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		_, err := store.DH(fp, peer.Public, "h:1", Binding{})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrConfirm) {
+			t.Fatalf("unanswered prompt: %v", err)
+		}
+		if d := time.Since(start); d < timeout {
+			t.Fatalf("gave up after %v, before the %v timeout", d, timeout)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("an unanswered confirm prompt blocked the operation")
+	}
+	removed := make(chan error, 1)
+	go func() { removed <- store.Remove(fp) }()
+	select {
+	case err := <-removed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Remove blocked after a timed-out prompt")
+	}
+}

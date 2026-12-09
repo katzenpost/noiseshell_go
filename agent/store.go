@@ -72,19 +72,21 @@ type Store struct {
 
 	// unlockMu serialises unlock attempts so the failure delay cannot be
 	// sidestepped by guessing on several connections at once.
-	unlockMu   sync.Mutex
-	lockKDF    keyfile.KDFParams
-	unlockStep time.Duration
+	unlockMu       sync.Mutex
+	lockKDF        keyfile.KDFParams
+	unlockStep     time.Duration
+	confirmTimeout time.Duration
 }
 
 // NewStore returns an empty store. confirm is consulted for confirm-required
 // keys; nil refuses them (no terminal).
 func NewStore(confirm Confirmer) *Store {
 	return &Store{
-		ids:        map[string]*identity{},
-		confirm:    confirm,
-		lockKDF:    keyfile.DefaultKDF(),
-		unlockStep: UnlockBackoffStep,
+		ids:            map[string]*identity{},
+		confirm:        confirm,
+		lockKDF:        keyfile.DefaultKDF(),
+		unlockStep:     UnlockBackoffStep,
+		confirmTimeout: ConfirmTimeout,
 	}
 }
 
@@ -290,7 +292,7 @@ func (s *Store) use(fp, dest string, b Binding, op string) (*identity, error) {
 	if s.confirm == nil {
 		return nil, fmt.Errorf("%w: no terminal", ErrConfirm)
 	}
-	ok, err := s.confirm(dest, fp, op)
+	ok, err := s.ask(dest, fp, op)
 	if err != nil {
 		return nil, err
 	}
@@ -415,4 +417,28 @@ func shortHex(b []byte) string {
 func zeroRaw(b []byte) {
 	util.ExplicitBzero(b)
 	munlock(b)
+}
+
+// ask runs the confirm prompt for at most confirmTimeout. A prompt still
+// open then is abandoned (its answer, if it ever comes, is discarded) and
+// the use refused with ErrConfirm. No store or identity lock is held
+// while asking.
+func (s *Store) ask(dest, fp, op string) (bool, error) {
+	type answer struct {
+		ok  bool
+		err error
+	}
+	ch := make(chan answer, 1)
+	go func() {
+		ok, err := s.confirm(dest, fp, op)
+		ch <- answer{ok, err}
+	}()
+	t := time.NewTimer(s.confirmTimeout)
+	defer t.Stop()
+	select {
+	case a := <-ch:
+		return a.ok, a.err
+	case <-t.C:
+		return false, fmt.Errorf("%w: no answer within %v", ErrConfirm, s.confirmTimeout)
+	}
 }

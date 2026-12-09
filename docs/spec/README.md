@@ -704,7 +704,8 @@ or a protocol-string constraint matched against `binding.protocol_hash`
 (an `add` is refused if its host list repeats a destination, also spelled
 differently, or has an entry that is neither host:port with a port in
 1..65535 nor a canonical protocol string of the key's own kind and scheme);
-`confirm`, which prompts on the agent's controlling terminal and refuses
+`confirm`, which prompts on the agent's controlling terminal (failing after
+30 s without an answer) and refuses
 with none; and `lifetime`, after which the key is removed. A locked agent
 returns an empty `list` and refuses every operation but `unlock`; as with
 ssh-agent, locking hides the keys but does not remove them from the
