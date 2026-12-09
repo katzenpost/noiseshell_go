@@ -7,6 +7,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/katzenpost/hpqc/util"
+
 	"github.com/katzenpost/noiseshell_go/agent"
 	"github.com/katzenpost/noiseshell_go/keyfile"
 )
@@ -43,6 +45,10 @@ func addCmd() *cobra.Command {
 			return err
 		}
 		k, err := loadAndDecrypt(args[0])
+		if k != nil {
+			defer util.ExplicitBzero(k.Private) // after it is sent
+			onDecrypted(k)
+		}
 		if err != nil {
 			return err
 		}
@@ -137,7 +143,8 @@ func lockCmd() *cobra.Command {
 		Short: "lock the agent with a passphrase",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			p, err := promptPass("Lock passphrase: ")
+			p, err := readPass("Lock passphrase: ")
+			defer util.ExplicitBzero(p)
 			if err != nil {
 				return err
 			}
@@ -157,7 +164,8 @@ func unlockCmd() *cobra.Command {
 		Short: "unlock the agent",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			p, err := promptPass("Unlock passphrase: ")
+			p, err := readPass("Unlock passphrase: ")
+			defer util.ExplicitBzero(p)
 			if err != nil {
 				return err
 			}

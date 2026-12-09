@@ -7,6 +7,8 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/katzenpost/hpqc/util"
+
 	"github.com/katzenpost/noiseshell_go/keyfile"
 )
 
@@ -28,11 +30,12 @@ func loadAndDecrypt(path string) (*keyfile.Key, error) {
 		return nil, err
 	}
 	for i := 0; i < maxPassphraseTries; i++ {
-		p, err := promptPass(fmt.Sprintf("Enter passphrase for %s: ", path))
+		p, err := readPass(fmt.Sprintf("Enter passphrase for %s: ", path))
 		if err != nil {
 			return nil, err
 		}
 		k, err := keyfile.Decrypt(f, p)
+		util.ExplicitBzero(p)
 		if err == nil {
 			return k, nil
 		}
@@ -42,6 +45,12 @@ func loadAndDecrypt(path string) (*keyfile.Key, error) {
 	}
 	return nil, fmt.Errorf("%s: %w", path, keyfile.ErrPassphrase)
 }
+
+// readPass is promptPass; tests replace it.
+var readPass = promptPass
+
+// onDecrypted sees each key add decrypts; tests replace it.
+var onDecrypted = func(*keyfile.Key) {}
 
 // promptPass reads a passphrase from the controlling terminal.
 func promptPass(prompt string) ([]byte, error) {

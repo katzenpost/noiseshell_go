@@ -1,13 +1,14 @@
 package agent
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 
 	"github.com/fxamacker/cbor/v2"
+
+	"github.com/katzenpost/hpqc/util"
 )
 
 // Binding is the session binding every DH and Decapsulate request carries
@@ -104,12 +105,14 @@ func mustDec() cbor.DecMode {
 	return dm
 }
 
-// writeMessage writes a u32be-length-prefixed CBOR value.
+// writeMessage writes a u32be-length-prefixed CBOR value. The encoding
+// (which may carry a private key or a passphrase) is zeroed once written.
 func writeMessage(w io.Writer, v any) error {
 	b, err := encMode.Marshal(v)
 	if err != nil {
 		return err
 	}
+	defer util.ExplicitBzero(b)
 	if len(b) > MaxMessage {
 		return fmt.Errorf("agent: message of %d bytes exceeds %d", len(b), MaxMessage)
 	}
@@ -124,22 +127,35 @@ func writeMessage(w io.Writer, v any) error {
 
 // readMessage reads one length-prefixed CBOR value into v. The body buffer
 // grows with the bytes that actually arrive rather than being allocated at
-// the announced length, so a length prefix alone pins no memory.
+// the announced length, so a length prefix alone pins no memory; each
+// outgrown buffer and the final one are zeroed, since a request may carry
+// a private key or a passphrase.
 func readMessage(r io.Reader, v any) error {
 	var hdr [4]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return err
 	}
-	n := binary.BigEndian.Uint32(hdr[:])
+	n := int(binary.BigEndian.Uint32(hdr[:]))
 	if n == 0 || n > MaxMessage {
 		return fmt.Errorf("agent: message length %d", n)
 	}
-	var buf bytes.Buffer
-	if _, err := io.CopyN(&buf, r, int64(n)); err != nil {
-		if errors.Is(err, io.EOF) {
-			err = io.ErrUnexpectedEOF
+	b := make([]byte, 0, min(n, readChunk))
+	defer func() { util.ExplicitBzero(b[:cap(b)]) }()
+	for len(b) < n {
+		if len(b) == cap(b) {
+			grown := make([]byte, len(b), min(n, 2*cap(b)))
+			copy(grown, b)
+			util.ExplicitBzero(b)
+			b = grown
 		}
-		return err
+		m, err := r.Read(b[len(b):cap(b)])
+		b = b[:len(b)+m]
+		if err != nil && len(b) < n {
+			if errors.Is(err, io.EOF) {
+				err = io.ErrUnexpectedEOF
+			}
+			return err
+		}
 	}
-	return decMode.Unmarshal(buf.Bytes(), v)
+	return decMode.Unmarshal(b, v)
 }

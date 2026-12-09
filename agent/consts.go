@@ -33,6 +33,9 @@ const (
 	// connection is checked for) can pin. A client past it is closed
 	// unanswered.
 	MaxConns = 32
+	// readChunk is the first buffer a message body is read into; it
+	// doubles as bytes arrive, up to the announced length.
+	readChunk = 64 << 10
 
 	// Operation codes on the wire.
 	opList      uint8 = 1
