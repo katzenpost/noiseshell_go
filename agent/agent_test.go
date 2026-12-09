@@ -78,35 +78,37 @@ func TestAddListRemoveAndDH(t *testing.T) {
 	}
 }
 
-// TestDecapsulateThroughAgent includes Classic McEliece, whose public key
-// (in the list reply and as the binding's peer static key) is 1.3 MiB.
-func TestDecapsulateThroughAgent(t *testing.T) {
-	for _, scheme := range []string{"MLKEM768-X25519", "mceliece8192128-X25519"} {
-		t.Run(scheme, func(t *testing.T) {
-			c, _ := serve(t, nil)
-			k := genKey(t, keyfile.KindKEM, scheme)
-			if err := c.Add(k.Kind, k.Scheme, "", k.Private, Constraints{}); err != nil {
-				t.Fatal(err)
-			}
-			ids, err := c.List()
-			if err != nil || len(ids) != 1 {
-				t.Fatalf("list: %d, %v", len(ids), err)
-			}
-			fp := ids[0].Fingerprint
-			s := schemes.ByName(scheme)
-			pub, err := s.UnmarshalBinaryPublicKey(ids[0].Public)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ct, ss, err := s.Encapsulate(pub)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, err := c.decapsulate(fp, ct, "host:1", Binding{PeerStatic: ids[0].Public})
-			if err != nil || string(got) != string(ss) {
-				t.Fatalf("decapsulate mismatch: %v", err)
-			}
-		})
+func TestDecapsulateThroughAgent(t *testing.T) { decapThroughAgent(t, "MLKEM768-X25519") }
+
+// TestDecapMcEliece: a Classic McEliece public key (in the list reply and
+// as the binding's peer static key) is 1.3 MiB. The test names stay short:
+// the temp dir holds the agent socket, and macOS limits a unix socket path
+// to 104 bytes.
+func TestDecapMcEliece(t *testing.T) { decapThroughAgent(t, "mceliece8192128-X25519") }
+
+func decapThroughAgent(t *testing.T, scheme string) {
+	c, _ := serve(t, nil)
+	k := genKey(t, keyfile.KindKEM, scheme)
+	if err := c.Add(k.Kind, k.Scheme, "", k.Private, Constraints{}); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := c.List()
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("list: %d, %v", len(ids), err)
+	}
+	fp := ids[0].Fingerprint
+	s := schemes.ByName(scheme)
+	pub, err := s.UnmarshalBinaryPublicKey(ids[0].Public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct, ss, err := s.Encapsulate(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.decapsulate(fp, ct, "host:1", Binding{PeerStatic: ids[0].Public})
+	if err != nil || string(got) != string(ss) {
+		t.Fatalf("decapsulate mismatch: %v", err)
 	}
 }
 
