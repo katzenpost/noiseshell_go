@@ -1,6 +1,6 @@
 # noisesh protocol specification
 
-Status: phase 2a draft, 2026-12-09. Sections 1 to 5 and 7 to 9 describe
+Status: phase 2b draft, 2026-12-09. Sections 1 to 5 and 7 to 10 describe
 what the Go reference implementation puts on the wire and on disk today;
 sections 1 to 4 and 7 are fixed by test vectors. Section 6 is still open.
 Nothing is frozen until phase 6 (PLAN section 10). This directory is the language-neutral
@@ -281,7 +281,9 @@ closes the connection.
 Session request bodies (the `params` of `request` with these kinds):
 
 ```cddl
-pty         = {0: term: tstr, 1: cols: uint, 2: rows: uint, ? 3: xpixels: uint, ? 4: ypixels: uint}
+pty         = {0: term: tstr, 1: cols: uint, 2: rows: uint, ? 3: xpixels: uint, ? 4: ypixels: uint, ? 5: modes}
+modes       = {* opcode => uint}              ; RFC 4254 section 8 opcodes 1-18, 30-42, 50-62, 70-75, 90-93, 128, 129
+opcode      = uint .size 1
 env         = {0: name: tstr, 1: value: tstr}
 shell       = {}
 exec        = {0: command: tstr}
@@ -334,12 +336,14 @@ are phase 4, `echo_ack` is phase 5.
 ### 5.1 session
 
 Opened by the client with empty `params`. Requests, in the order a client
-sends them: any number of `env`, then exactly one of `exec` or `shell`.
+sends them: any number of `env`, at most one `pty`, then exactly one of
+`exec` or `shell`; `winch` any time after `pty` while the command runs.
 The server answers `env` with `true` when the name is on its allowlist
 (`accept_env`, default `GIT_PROTOCOL`) and `false` otherwise, and a
-client treats `false` as "ignored". A second `exec` or `shell`, a `pty`
-before phase 2b, `subsystem`, and `exit_status`/`exit_signal` from the
-client are answered `false`. `signal` is answered with whether the signal
+client treats `false` as "ignored". A second `exec` or `shell`, a second
+`pty`, a `pty` or `winch` with a zero dimension, a `winch` without a
+`pty`, `subsystem`, and `exit_status`/`exit_signal` from the client are
+answered `false`. `signal` is answered with whether the signal
 was delivered.
 
 `exec.command` runs as `<login shell> -c <command>`; `shell` runs the
@@ -354,6 +358,18 @@ receives no exit request; the server sends the process `SIGHUP`, then
 `SIGKILL` after `HangupGrace`. Exit codes a client reports: the status;
 `128 + signal number` for `exit_signal`; `255` when the channel ended
 without either (as ssh does). Reference: `session`.
+
+With a `pty` the command runs as the session leader of a pseudo-terminal
+of the requested size, `TERM` set from `term`, and the terminal's line
+discipline set from `modes`: each opcode is an RFC 4254 section 8
+terminal mode, its value a control character for the `V*` opcodes (1 to
+18), 0 or 1 for the flag opcodes (30 to 93) and a baud rate for 128 and
+129. The client fills the map from its own terminal so the remote shell
+starts with the same settings; opcodes a platform lacks are skipped on
+both sides, and modes the map does not mention keep the pty's defaults.
+The terminal's output travels as `data`; `stderr` frames are not used on
+a pty session. `eof` from the client is accepted and has no effect on the
+terminal. Reference: `term`, `session`.
 
 ## 6. File mode
 
@@ -462,3 +478,37 @@ of the base64 are percent-encoded. `host add` pins the key under
 `host:port` and writes `protocols/<name>.toml` for the protocol string.
 `host add -` reads the line from stdin, for keys (Classic McEliece) whose
 line is too long for a command-line argument.
+
+## 10. Connection master
+
+Local to one machine and one user; not part of the network protocol, but
+specified so every implementation's `noisesh` can share a connection
+with the others'. The first `noisesh` to a tuple listens on
+
+```
+$XDG_RUNTIME_DIR/noisesh/master-<hex(BLAKE2b-128("noisesh-master-v1" || 0x00 || address || 0x00 || user || 0x00 || protocol_string || 0x00))>
+```
+
+with mode 0600, where `address` is the dialed `host:port`, `user` the
+remote account and `protocol_string` the canonical string of section 1.
+A later invocation of the same tuple connects and the exchange is records
+`u16be length || CBOR` of `{0: kind, 1: body}`:
+
+```cddl
+request = {0: command: tstr, ? 1: [* env], ? 2: pty}   ; kind 1, client to master, once, with fds 0, 1, 2 as SCM_RIGHTS on the same sendmsg
+winch   = {0: cols, 1: rows, ? 2: xpixels, ? 3: ypixels} ; kind 2, client to master, any number
+exit    = {0: code: uint, ? 1: error: tstr}             ; kind 3, master to client, once; ends the exchange
+```
+
+`env` and `pty` are the session request bodies of section 4. The master
+opens a `session` channel on its connection, runs it with the passed
+descriptors as the session's stdin, stdout and stderr (set non-blocking
+for the duration, as OpenSSH does), forwards each `winch` as a `winch`
+request, and answers `exit` with the code `session` reports (`error` set
+and code 255 when the channel ended without a status). The thin client
+owns its terminal: raw mode and the `pty` request's modes and size are
+its business. The master exits once its own session and every passed-in
+session have ended (OpenSSH's `ControlMaster auto` without
+`ControlPersist`); `-o ControlMaster=no` neither uses nor becomes one.
+A socket nothing listens on is removed by whoever finds it and the
+connection is made directly. Reference: `master`.
