@@ -53,6 +53,9 @@ $XDG_DATA_HOME/noisesh/keys/id_<scheme>.`,
 		if kind == "" || scheme == "" {
 			return fmt.Errorf("--%s and --%s are required", flagKind, flagScheme)
 		}
+		if err := kdf().Validate(); err != nil {
+			return err
+		}
 		k, err := keyfile.Generate(kind, scheme, nil)
 		if err != nil {
 			return err
@@ -159,6 +162,9 @@ func keyPasswdCommand() *cobra.Command {
 	oldPass := addPassFlags(cmd, flagPassFile, flagPassFD, flagNoPass, "current passphrase")
 	newPass := addPassFlags(cmd, flagNewPassFile, flagNewPassFD, flagNewNoPass, "new passphrase")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if err := kdf().Validate(); err != nil {
+			return err
+		}
 		path := args[0]
 		f, err := keyfile.Load(path)
 		if err != nil {

@@ -257,3 +257,22 @@ func TestProtocolImportDefaultsToXDG(t *testing.T) {
 		t.Fatalf("show %q", show)
 	}
 }
+
+// TestKeyNewRejectsKDFMemoryBelowEightP: --kdf-memory below 8 KiB per
+// Argon2id lane is refused (RFC 9106), and nothing is written.
+func TestKeyNewRejectsKDFMemoryBelowEightP(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "k")
+	min := strconv.Itoa(8 * keyfile.DefaultArgon2Threads)
+	low := strconv.Itoa(8*keyfile.DefaultArgon2Threads - 1)
+	_, err := run(t, "key", "new", "--kind", "nike", "--scheme", "x25519", "--out", out, "--no-passphrase", "--kdf-time", "1", "--kdf-memory", low)
+	if err == nil || !strings.Contains(err.Error(), "8*p") {
+		t.Fatalf("--kdf-memory %s: want an m_kib < 8*p error, got %v", low, err)
+	}
+	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("key file written despite the error: %v", err)
+	}
+	if _, err := run(t, "key", "new", "--kind", "nike", "--scheme", "x25519", "--out", out, "--no-passphrase", "--kdf-time", "1", "--kdf-memory", min); err != nil {
+		t.Fatalf("--kdf-memory %s: %v", min, err)
+	}
+}

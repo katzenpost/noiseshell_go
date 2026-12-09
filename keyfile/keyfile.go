@@ -311,6 +311,13 @@ func Decrypt(f *File, passphrase []byte) (*Key, error) {
 	return k, nil
 }
 
+// Validate reports whether Encrypt accepts p (zero fields meaning the
+// defaults), so a caller can refuse bad parameters before prompting for a
+// passphrase.
+func (p KDFParams) Validate() error {
+	return checkKDF(p.withDefaults())
+}
+
 func checkKDF(p KDFParams) error {
 	if p.Time == 0 || p.Time > MaxArgon2Time {
 		return fmt.Errorf("%w: argon2id t=%d outside 1..%d", ErrFormat, p.Time, MaxArgon2Time)
@@ -320,6 +327,13 @@ func checkKDF(p KDFParams) error {
 	}
 	if p.Threads == 0 || p.Threads > MaxArgon2Threads {
 		return fmt.Errorf("%w: argon2id p=%d outside 1..%d", ErrFormat, p.Threads, MaxArgon2Threads)
+	}
+	// RFC 9106 3.1: m must be at least 8*p KiB. golang.org/x/crypto/argon2
+	// silently raises a smaller m instead of failing, so such a file
+	// would derive a different key than RFC-conforming implementations
+	// (the Rust port) or fail to open there; refuse it both ways.
+	if uint64(p.MemoryKiB) < 8*uint64(p.Threads) {
+		return fmt.Errorf("%w: argon2id m_kib=%d below 8*p=%d KiB (RFC 9106 minimum for p=%d)", ErrFormat, p.MemoryKiB, 8*p.Threads, p.Threads)
 	}
 	return nil
 }

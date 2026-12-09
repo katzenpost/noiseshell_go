@@ -403,3 +403,45 @@ func genKeyT(t *testing.T, kind, scheme string) *Key {
 	}
 	return k
 }
+
+// TestKDFMemoryBelowEightP: RFC 9106 (and the Rust argon2 crate) require
+// m_kib >= 8*p; golang.org/x/crypto/argon2 silently raises a smaller m, so
+// a file written with one would not open elsewhere. Both directions refuse.
+func TestKDFMemoryBelowEightP(t *testing.T) {
+	key, err := Generate(KindNIKE, "x25519", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []KDFParams{
+		{Time: 1, MemoryKiB: 15, Threads: 2},
+		{Time: 1, MemoryKiB: 7, Threads: 1},
+		{Time: 1, MemoryKiB: 31, Threads: 4},
+	} {
+		_, err := Encrypt(key, []byte("p"), p, nil)
+		if !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "8*p") {
+			t.Fatalf("encrypt %+v: want an m_kib < 8*p error, got %v", p, err)
+		}
+		if err := p.Validate(); err == nil {
+			t.Fatalf("Validate %+v: accepted", p)
+		}
+	}
+	// The minimum itself is fine.
+	ok := KDFParams{Time: 1, MemoryKiB: 16, Threads: 2}
+	if err := ok.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Encrypt(key, []byte("p"), ok, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Decrypt(f, []byte("p")); err != nil {
+		t.Fatal(err)
+	}
+	// A header below the minimum is refused before any KDF work, as a
+	// format error rather than a wrong passphrase.
+	g := *f
+	g.KDF.MKiB = 15
+	if _, err := Decrypt(&g, []byte("p")); !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "8*p") {
+		t.Fatalf("decrypt m_kib=15 p=2: want an m_kib < 8*p error, got %v", err)
+	}
+}

@@ -315,7 +315,9 @@ ct  = XChaCha20-Poly1305(key, nonce, plaintext = private, aad)
 `DeriveKeyPair` seed (`kind = "kem"`); the public key is re-derived on
 decrypt and must equal `pub`. Defaults: `t = 3`, `m_kib = 65536`, `p = 4`
 (RFC 9106 second recommended set). A decoder refuses `t > 48`, `m_kib >
-1048576` or `p > 64` before deriving anything. An empty passphrase is a
+1048576` or `p > 64` before deriving anything, and both encoder and
+decoder refuse `m_kib < 8 * p` (RFC 9106; some implementations silently
+raise it instead, which would derive a different key). An empty passphrase is a
 valid input. Because the header is associated data, a wrong passphrase
 and a tampered header are the same failure.
 
