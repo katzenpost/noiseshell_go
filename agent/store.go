@@ -108,6 +108,11 @@ func (s *Store) Add(kind, scheme, comment string, private []byte, cons Constrain
 		zeroRaw(raw)
 		return "", err
 	}
+	if err := checkHosts(cons.Hosts, kind, backend.Scheme()); err != nil {
+		wipe(backend)
+		zeroRaw(raw)
+		return "", err
+	}
 	fp := keyfile.Fingerprint(backend.Scheme(), backend.Public())
 	id := &identity{
 		info:    IdentityInfo{Fingerprint: fp, Scheme: backend.Scheme(), Kind: kind, Comment: comment, Public: backend.Public()},

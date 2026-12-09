@@ -692,7 +692,10 @@ section 2), the peer's static public key, and the handshake hash so far
 (empty in this phase, because nyquist exposes no mid-handshake hash
 accessor, the same seam as the Split keys in section 2). The agent logs the
 binding and enforces the key's constraints: `dest` (the dialed host:port)
-or a protocol-string constraint matched against `binding.protocol_hash`;
+or a protocol-string constraint matched against `binding.protocol_hash`
+(an `add` is refused if its host list repeats a destination, also spelled
+differently, or has an entry that is neither host:port with a port in
+1..65535 nor a canonical protocol string of the key's own kind and scheme);
 `confirm`, which prompts on the agent's controlling terminal and refuses
 with none; and `lifetime`, after which the key is removed. A locked agent
 returns an empty `list` and refuses every operation but `unlock`; as with
