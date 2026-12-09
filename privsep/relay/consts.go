@@ -1,0 +1,29 @@
+package relay
+
+const (
+	// headerSize is the u64be stream id, u8 flag and u32be length.
+	headerSize = 13
+
+	// Flags of a frame.
+	flagOpen  = 0 // the stream now exists
+	flagData  = 1 // payload is stream bytes
+	flagFin   = 2 // the sender writes no more on the stream (half-close)
+	flagReset = 3 // the stream is finished in both directions
+
+	// MaxFramePayload bounds one data frame's payload. A QUIC stream
+	// carries Noise records of at most 65535 bytes plus a 2-byte length;
+	// the pump reads in chunks no larger than this.
+	MaxFramePayload = 64 * 1024
+
+	// StreamBufferLimit is how many unread bytes one virtual stream buffers
+	// before the frame reader pauses (back pressure, at the cost of
+	// head-of-line blocking across streams on the shared socketpair). It is
+	// the nativemux read buffer, so a stream rarely blocks before the
+	// multiplexer itself pauses.
+	StreamBufferLimit = 2 * 1024 * 1024
+
+	// controlStreamID is the stream the handshake ran on; it carries the
+	// multiplexer's control frames and exists on both ends without an open
+	// frame.
+	controlStreamID = 0
+)
