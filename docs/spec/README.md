@@ -294,6 +294,32 @@ closes the connection on receiving it. A frame for an unknown channel, a
 window overrun, a `reply` to no request or a malformed record is a
 protocol violation and closes the connection.
 
+**Coalescing (sender behaviour, PLAN 3.3a).** Frames wait in the sender's
+queues for one record. A record leaves when it is full, when the send
+clock fires (mosh's clock: the transport's RTT hint over 2, clamped to
+[20 ms, 250 ms] except that above 500 ms the clock is simply RTT/2, after
+an 8 ms collection delay following the first new frame), or at once when
+a **control frame** is queued: `open`, `open_ok`, `open_err`, `request`,
+`reply`, `global`, `global_reply`, `eof`, `eor`, `close`, `refused`,
+`ping`, `pong`. The data queued before the control frame leaves in the
+same record; `data`, `stderr` and `credit` alone wait for the clock. This
+keeps a small exec to one round trip per request on a transport whose
+clock is seconds (section 13) without changing how keystrokes and bulk
+bytes batch.
+
+A record is filled from three sources in order: first the frames with no
+ordering relation to any channel's frames (`credit`, `global`,
+`global_reply`, `ping`, `pong`), then the queued frames of `session`
+channels, then those of every other channel type, channels of one class
+taken in rotation. **Order within a channel is preserved**: `open`,
+`open_ok`, `open_err`, `data`, `stderr`, `eof`, `eor`, `close`, `request`
+and `reply` of one channel are sent in the order they were produced, so the
+`exit_status` request of 5.1 always follows the last output. A receiver
+may therefore not assume any order between channels, nor between a
+control frame and another channel's data, but may rely on the order of
+frames within a channel. The receiver side is unaffected: every order a
+sender may produce is a valid sequence of frames.
+
 Session request bodies (the `params` of `request` with these kinds):
 
 ```cddl
@@ -386,6 +412,23 @@ both sides, and modes the map does not mention keep the pty's defaults.
 The terminal's output travels as `data`; `stderr` frames are not used on
 a pty session. `eof` from the client is accepted and has no effect on the
 terminal. Reference: `term`, `session`.
+
+**Output pacing (PLAN 3.4, phase 5a).** The server never buffers a
+session's output beyond the channel's flow control: when the credit
+window (4.1) or the transport stream's window (4.2) is exhausted, the
+server stops reading the pipe or the pseudo-terminal, and the program
+blocks on its write as it would on a slow terminal. The server holds at
+most one window of output per channel, so its memory is bounded and a
+`signal` request, or a `^C` byte on a pty, reaches the program at once,
+the client's direction being uncongested; what the client then still
+receives is the window already in flight, nothing more. On nativemux the
+client's keystrokes and the control stream are unaffected by a flooding
+channel; on inbandmux they are sent ahead of other channels' queued data
+(4.1), but a flooding channel's own `reply`, `eof` and `exit_status` wait
+behind its own queued window, which is the ordering guarantee of this
+section. This is the mosh property the plan keeps (Ctrl-C works, memory
+is bounded) without mosh's skipping of intermediate screen states, which
+a byte stream cannot do. Reference: `session`, `mux/inbandmux`.
 
 ### 5.2 direct_tcp and forwarded_tcp
 
