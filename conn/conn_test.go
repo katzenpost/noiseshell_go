@@ -3,7 +3,10 @@ package conn
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"os"
+	"os/user"
 	"path/filepath"
 	"testing"
 	"time"
@@ -239,7 +242,11 @@ func TestHostKeyPolicies(t *testing.T) {
 	if asked != keyfile.Fingerprint("x25519", s.pub) {
 		t.Fatalf("confirmer saw %q", asked)
 	}
-	s.next(t) // the server side of the refused connection
+	// The server side of the refused connection never got message 3: it
+	// sees a client that hung up mid-handshake, not an unauthorized key.
+	if r := s.next(t); r.s != nil || !errors.Is(r.err, noise.ErrProtocolMismatch) {
+		t.Fatalf("server after host key refusal: %v %v", r.s, r.err)
+	}
 	// Ask, accepted and recorded.
 	kh := &MemoryKnownHosts{}
 	o = dialOpts(s, transport.NameTCP, id, kh, PolicyAsk)
@@ -274,7 +281,10 @@ func TestHostKeyPolicies(t *testing.T) {
 		if _, err := Dial(context.Background(), o); !errors.Is(err, ErrHostKeyChanged) || !errors.Is(err, noise.ErrPeerStatic) {
 			t.Fatalf("policy %s with changed key: %v", p, err)
 		}
-		s.next(t)
+		// The impostor never learned the client's static key.
+		if r := s.next(t); r.s != nil || !errors.Is(r.err, noise.ErrProtocolMismatch) {
+			t.Fatalf("impostor server saw: %v %v", r.s, r.err)
+		}
 	}
 	// A pinned key of another scheme is refused before dialing.
 	kh = &MemoryKnownHosts{}
@@ -285,35 +295,44 @@ func TestHostKeyPolicies(t *testing.T) {
 }
 
 func TestUnauthorizedClient(t *testing.T) {
-	id, _ := newKey(t)
-	_, otherPub := newKey(t)
-	s := startServer(t, transport.NameQUIC, "127.0.0.1:0", allowAll{"alice", otherPub})
-	c, err := Dial(context.Background(), dialOpts(s, transport.NameQUIC, id, nil, PolicyNone))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	r := s.next(t)
-	if !errors.Is(r.err, ErrNotAuthorized) {
-		t.Fatalf("server: %v", r.err)
-	}
-	// The server hung up after the handshake: the client's first open fails.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if _, err := c.Mux.Open(ctx, "session", nil); err == nil {
-		t.Fatal("open succeeded on a refused connection")
-	}
-	// Wrong user, right key.
-	o := dialOpts(s, transport.NameQUIC, id, nil, PolicyNone)
-	o.User = "bob"
-	s.auth = allowAll{"alice", id.Public()}
-	c2, err := Dial(context.Background(), o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c2.Close()
-	if r := s.next(t); !errors.Is(r.err, ErrNotAuthorized) {
-		t.Fatalf("wrong user: %v", r.err)
+	for _, tc := range []struct{ name, listen string }{{transport.NameQUIC, "127.0.0.1:0"}, {transport.NameTCP, "tcp:127.0.0.1:0"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, _ := newKey(t)
+			_, otherPub := newKey(t)
+			s := startServer(t, tc.name, tc.listen, allowAll{"alice", otherPub})
+			c, err := Dial(context.Background(), dialOpts(s, tc.name, id, nil, PolicyNone))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			r := s.next(t)
+			if !errors.Is(r.err, ErrNotAuthorized) {
+				t.Fatalf("server: %v", r.err)
+			}
+			// The server sent refused: the client's first open fails
+			// with ErrRefused, not with a transport error.
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if _, err := c.Mux.Open(ctx, "session", nil); !errors.Is(err, mux.ErrRefused) {
+				t.Fatalf("open on a refused connection: %v", err)
+			}
+			// Wrong user, right key: refused the same way, with no hint
+			// which of the two was wrong.
+			o := dialOpts(s, tc.name, id, nil, PolicyNone)
+			o.User = "bob"
+			s.auth = allowAll{"alice", id.Public()}
+			c2, err := Dial(context.Background(), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c2.Close()
+			if r := s.next(t); !errors.Is(r.err, ErrNotAuthorized) {
+				t.Fatalf("wrong user: %v", r.err)
+			}
+			if _, err := c2.Mux.Open(ctx, "session", nil); !errors.Is(err, mux.ErrRefused) {
+				t.Fatalf("open on a refused connection: %v", err)
+			}
+		})
 	}
 }
 
@@ -329,7 +348,7 @@ func TestFileStores(t *testing.T) {
 	if e, err := kh.Lookup("h:1"); err != nil || e == nil || e.Key[0] != 1 {
 		t.Fatalf("%v %v", e, err)
 	}
-	au := &FileAuthorizer{User: "alice", Path: filepath.Join(dir, config.AuthorizedFile)}
+	au := &FileAuthorizer{User: "alice", Path: filepath.Join(dir, config.AuthorizedFile), UID: os.Getuid()}
 	if err := au.Authorize("alice", "x25519", []byte{2}); !errors.Is(err, ErrNotAuthorized) {
 		t.Fatalf("empty file: %v", err)
 	}
@@ -339,6 +358,114 @@ func TestFileStores(t *testing.T) {
 	}
 	if err := au.Authorize("bob", "x25519", []byte{2}); !errors.Is(err, ErrNotAuthorized) {
 		t.Fatalf("other user: %v", err)
+	}
+}
+
+func TestStrictModes(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sub", config.AuthorizedFile)
+	data := &config.AuthorizedFileData{Keys: []config.AuthorizedKey{{Scheme: "x25519", Key: []byte{2}}}}
+	if err := config.SaveAuthorized(path, data); err != nil {
+		t.Fatal(err)
+	}
+	me := os.Getuid()
+	if err := StrictModes(path, me); err != nil {
+		t.Fatal(err)
+	}
+	if err := StrictModes(filepath.Join(dir, "sub", "missing.toml"), me); err != nil {
+		t.Fatalf("missing file must pass: %v", err)
+	}
+	// Owned by me, but the expected owner is someone else (and not root).
+	if me != 0 {
+		if err := StrictModes(path, me+1); !errors.Is(err, ErrStrictModes) {
+			t.Fatalf("wrong owner: %v", err)
+		}
+	}
+	// Group writable file.
+	os.Chmod(path, 0o620)
+	if err := StrictModes(path, me); !errors.Is(err, ErrStrictModes) {
+		t.Fatalf("group writable file: %v", err)
+	}
+	os.Chmod(path, 0o600)
+	// World writable directory.
+	os.Chmod(filepath.Dir(path), 0o777)
+	if err := StrictModes(path, me); !errors.Is(err, ErrStrictModes) {
+		t.Fatalf("world writable dir: %v", err)
+	}
+	os.Chmod(filepath.Dir(path), 0o700)
+	// A symlink in place of the file.
+	link := filepath.Join(dir, "sub", "link.toml")
+	os.Symlink(path, link)
+	if err := StrictModes(link, me); !errors.Is(err, ErrStrictModes) {
+		t.Fatalf("symlink: %v", err)
+	}
+	// The authorizer refuses when the modes are bad.
+	au := &FileAuthorizer{User: "alice", Path: path, UID: me}
+	os.Chmod(path, 0o666)
+	if err := au.Authorize("alice", "x25519", []byte{2}); !errors.Is(err, ErrStrictModes) {
+		t.Fatalf("authorize with bad modes: %v", err)
+	}
+}
+
+func TestUserAuthorizer(t *testing.T) {
+	root := t.TempDir()
+	homes := filepath.Join(root, "home")
+	sys := filepath.Join(root, "authorized.d")
+	me := os.Getuid()
+	lookup := func(name string) (*user.User, error) {
+		switch name {
+		case "alice", "bob":
+			return &user.User{Uid: fmt.Sprint(me), Gid: "1", Username: name, HomeDir: filepath.Join(homes, name)}, nil
+		}
+		return nil, user.UnknownUserError(name)
+	}
+	a := &UserAuthorizer{Lookup: lookup, SystemDir: sys}
+	keyA, keyB := []byte{0xa}, []byte{0xb}
+	save := func(path string, key []byte) {
+		t.Helper()
+		if err := config.SaveAuthorized(path, &config.AuthorizedFileData{Keys: []config.AuthorizedKey{{Scheme: "x25519", Key: key}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Nothing on disk: refused, not an error about files.
+	if err := a.Authorize("alice", "x25519", keyA); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("no files: %v", err)
+	}
+	// The user's own file.
+	save(config.UserAuthorizedPath(filepath.Join(homes, "alice")), keyA)
+	if err := a.Authorize("alice", "x25519", keyA); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Authorize("alice", "x25519", keyB); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("wrong key: %v", err)
+	}
+	// The operator's file, once present, is the only one consulted.
+	save(filepath.Join(sys, "alice.toml"), keyB)
+	if err := a.Authorize("alice", "x25519", keyB); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Authorize("alice", "x25519", keyA); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("user file honoured despite operator file: %v", err)
+	}
+	// Unknown account and names that are not plain file names.
+	for _, name := range []string{"carol", "../alice", "a/b", ".hidden", ""} {
+		if err := a.Authorize(name, "x25519", keyA); !errors.Is(err, ErrNoSuchUser) {
+			t.Fatalf("%q: %v", name, err)
+		}
+	}
+	// Bad modes on the operator's file refuse.
+	os.Chmod(filepath.Join(sys, "alice.toml"), 0o644|0o020)
+	if err := a.Authorize("alice", "x25519", keyB); !errors.Is(err, ErrStrictModes) {
+		t.Fatalf("group writable operator file: %v", err)
+	}
+	// The user's home file with bad directory modes refuses too.
+	os.Chmod(filepath.Dir(config.UserAuthorizedPath(filepath.Join(homes, "alice"))), 0o707)
+	os.Remove(filepath.Join(sys, "alice.toml"))
+	if err := a.Authorize("alice", "x25519", keyA); !errors.Is(err, ErrStrictModes) {
+		t.Fatalf("world writable config dir: %v", err)
+	}
+	if u, err := a.User("bob"); err != nil || u.Username != "bob" {
+		t.Fatalf("%v %v", u, err)
 	}
 }
 
