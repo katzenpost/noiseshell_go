@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -152,5 +154,74 @@ func TestAcceptCancelKeepsListener(t *testing.T) {
 	}
 	if n := runtime.NumGoroutine(); n > before {
 		t.Fatalf("%d goroutines left behind", n-before)
+	}
+}
+
+// Bind then ListenFile is Listen, for tcp and unix sockets; Unlink removes
+// a unix socket's path after Bind, which Close no longer does.
+func TestBindListenFileUnlink(t *testing.T) {
+	tr, _ := New(transport.Options{})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sock := filepath.Join(t.TempDir(), "s")
+	for _, addr := range []string{"tcp:127.0.0.1:0", "unix:" + sock} {
+		f, err := tr.Bind(ctx, addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := tr.ListenFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(l.Addr(), addr[:5]) {
+			t.Fatalf("addr %q for %q", l.Addr(), addr)
+		}
+		accepted := make(chan transport.Conn, 1)
+		go func() {
+			c, err := l.Accept(ctx)
+			if err != nil {
+				t.Error(err)
+			}
+			accepted <- c
+		}()
+		c, err := tr.Dial(ctx, l.Addr())
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := <-accepted
+		if s == nil {
+			t.FailNow()
+		}
+		c.Write([]byte("x"))
+		buf := make([]byte, 1)
+		if _, err := io.ReadFull(s, buf); err != nil || buf[0] != 'x' {
+			t.Fatalf("%q %v", buf, err)
+		}
+		c.Close()
+		s.Close()
+		l.Close()
+	}
+	// The unix socket file survives Close and goes with Unlink.
+	if _, err := os.Stat(sock); err != nil {
+		t.Fatalf("socket file removed by Close: %v", err)
+	}
+	if err := Unlink("unix:" + sock); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(sock); err == nil {
+		t.Fatal("Unlink left the socket file")
+	}
+	if err := Unlink("tcp:127.0.0.1:1"); err != nil {
+		t.Fatalf("Unlink of a tcp address: %v", err)
+	}
+	// A datagram socket is refused.
+	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	uf, _ := udp.(*net.UDPConn).File()
+	udp.Close()
+	if _, err := tr.ListenFile(uf); err == nil {
+		t.Fatal("udp socket accepted")
 	}
 }

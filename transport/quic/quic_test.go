@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -274,5 +275,55 @@ func TestConcurrentStreamsBeforeControl(t *testing.T) {
 		if err != nil || cs.ID() != ControlStreamID {
 			t.Fatalf("control stream %v %v", cs, err)
 		}
+	}
+}
+
+// Bind then ListenFile is Listen: a socket opened by one party serves QUIC
+// for another.
+func TestBindAndListenFile(t *testing.T) {
+	tr, _ := New(transport.Options{})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	f, err := tr.Bind(ctx, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := tr.ListenFile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	accepted := make(chan transport.Conn, 1)
+	go func() {
+		c, err := l.Accept(ctx)
+		if err != nil {
+			t.Error(err)
+		}
+		accepted <- c
+	}()
+	c, err := tr.Dial(ctx, l.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	s := <-accepted
+	if s == nil {
+		t.FailNow()
+	}
+	defer s.Close()
+	c.Write([]byte("hi"))
+	buf := make([]byte, 2)
+	if _, err := io.ReadFull(s, buf); err != nil || string(buf) != "hi" {
+		t.Fatalf("%q %v", buf, err)
+	}
+	// A non-UDP descriptor is refused.
+	tl, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tf, _ := tl.(*net.TCPListener).File()
+	tl.Close()
+	if _, err := tr.ListenFile(tf); !errors.Is(err, ErrNotUDP) {
+		t.Fatalf("tcp socket as quic: %v", err)
 	}
 }

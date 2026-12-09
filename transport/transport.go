@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"io"
+	"os"
 	"time"
 )
 
@@ -55,9 +56,16 @@ type Stream interface {
 }
 
 // Transport is what a registered constructor returns: it dials and listens.
+// Bind and ListenFile split Listen in two so that a privileged process can
+// open the socket and hand it to an unprivileged one as a descriptor (PLAN
+// section 4): Bind opens the listening socket for addr and returns it
+// without serving on it; ListenFile serves on such a socket, inherited or
+// not, and owns it from then on. Listen is Bind followed by ListenFile.
 type Transport interface {
 	Dialer
 	Listen(ctx context.Context, addr string) (Listener, error)
+	Bind(ctx context.Context, addr string) (*os.File, error)
+	ListenFile(f *os.File) (Listener, error)
 }
 
 // Options are the transport settings a [[host]] or [[listener]] entry can

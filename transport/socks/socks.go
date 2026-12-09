@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 
 	"golang.org/x/net/proxy"
 
@@ -69,5 +70,16 @@ func (t *Transport) Dial(ctx context.Context, addr string) (transport.Conn, erro
 
 // Listen implements transport.Transport by refusing.
 func (t *Transport) Listen(context.Context, string) (transport.Listener, error) {
+	return nil, ErrNoListener
+}
+
+// Bind implements transport.Transport by refusing.
+func (t *Transport) Bind(context.Context, string) (*os.File, error) {
+	return nil, ErrNoListener
+}
+
+// ListenFile implements transport.Transport by refusing.
+func (t *Transport) ListenFile(f *os.File) (transport.Listener, error) {
+	f.Close()
 	return nil, ErrNoListener
 }
