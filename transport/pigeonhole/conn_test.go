@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/katzenpost/katzenpost/pigeonservice/common/phtest"
-
 	"github.com/katzenpost/noiseshell_go/agent"
 	"github.com/katzenpost/noiseshell_go/channel"
 	"github.com/katzenpost/noiseshell_go/config"
@@ -46,7 +44,7 @@ func TestNoiseOverPigeonhole(t *testing.T) {
 	if testing.Short() {
 		t.Skip("the send clock on a 30 s RTT makes this a half-minute test")
 	}
-	net := phtest.NewNetwork()
+	net := newMemNet()
 	net.Latency = 20 * time.Millisecond
 	server := NewWith(net, &MemStore{}, 10*time.Millisecond)
 	client := NewWith(net, &MemStore{}, 10*time.Millisecond)

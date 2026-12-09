@@ -16,6 +16,14 @@ const (
 	// DefaultPollInterval is how often a reader asks for a box that is
 	// not there yet; the mixnet's own latency dominates.
 	DefaultPollInterval = 5 * time.Second
+	// RetryInterval is how long a failed box write or read waits before
+	// the next attempt.
+	RetryInterval = 2 * time.Second
+	// DialTimeout bounds connecting to kpclientd and its handshake.
+	DialTimeout = time.Minute
+	// LocalRequestTimeout bounds a daemon request that needs no mixnet
+	// traffic (deriving a capability).
+	LocalRequestTimeout = 30 * time.Second
 	// lengthPrefixSize is the u16be length inside a box.
 	lengthPrefixSize = 2
 	// maxBoxData is the most data the u16be box length can describe.
@@ -44,8 +52,4 @@ const (
 	tempSuffix  = ".tmp"
 	// connIDSize is the random id of a connection's state entry, in bytes.
 	connIDSize = 16
-
-	// ThinLogLevel is the thin client's own log level; its output goes to
-	// its File or is disabled.
-	ThinLogLevel = "ERROR"
 )

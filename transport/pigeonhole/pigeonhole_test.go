@@ -12,17 +12,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/katzenpost/katzenpost/pigeonservice/common/phtest"
-
 	"github.com/katzenpost/noiseshell_go/noise"
 	"github.com/katzenpost/noiseshell_go/transport"
 )
 
 // pair is a listener and a dialer on one in-memory mixnet with their own
 // stores, polling fast.
-func pair(t *testing.T) (net *phtest.Network, server, client *Transport, lis transport.Listener) {
+func pair(t *testing.T) (net *memNet, server, client *Transport, lis transport.Listener) {
 	t.Helper()
-	net = phtest.NewNetwork()
+	net = newMemNet()
 	server = NewWith(net, &MemStore{}, 10*time.Millisecond)
 	client = NewWith(net, &MemStore{}, 10*time.Millisecond)
 	l, err := server.Listen(context.Background(), "")
@@ -207,7 +205,7 @@ func TestResume(t *testing.T) {
 }
 
 func TestListenerRestartKeepsAddress(t *testing.T) {
-	net := phtest.NewNetwork()
+	net := newMemNet()
 	store := &MemStore{}
 	server := NewWith(net, store, 10*time.Millisecond)
 	client := NewWith(net, &MemStore{}, 10*time.Millisecond)
@@ -252,7 +250,7 @@ func TestListenerRestartKeepsAddress(t *testing.T) {
 }
 
 func TestConcurrentDialersShareRendezvous(t *testing.T) {
-	net := phtest.NewNetwork()
+	net := newMemNet()
 	server := NewWith(net, &MemStore{}, 10*time.Millisecond)
 	l, err := server.Listen(context.Background(), "")
 	if err != nil {
@@ -320,7 +318,7 @@ func TestFileStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A transport over the file store survives a "restart" of the listener.
-	net := phtest.NewNetwork()
+	net := newMemNet()
 	a := NewWith(net, s, 10*time.Millisecond)
 	l, _ := a.Listen(context.Background(), "")
 	addr := l.Addr()
@@ -340,7 +338,7 @@ func TestNewNeedsOptions(t *testing.T) {
 	if _, err := New(transport.Options{Daemon: "/nonexistent"}); !errors.Is(err, ErrNoStateDir) {
 		t.Fatalf("no state dir: %v", err)
 	}
-	if _, err := NewWith(phtest.NewNetwork(), &MemStore{}, 0).ListenFile(nil); !errors.Is(err, ErrNoFD) {
+	if _, err := NewWith(newMemNet(), &MemStore{}, 0).ListenFile(nil); !errors.Is(err, ErrNoFD) {
 		t.Fatal("ListenFile accepted")
 	}
 }

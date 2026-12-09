@@ -109,11 +109,11 @@ its own uid (checked on every connection) and at most 32 connections at once.
 
 `transport = "pigeonhole"` carries a connection over the Katzenpost mixnet
 (spec section 13): two Pigeonhole streams per connection, reached through
-the Go thin client and a local `kpclientd`, whose unix socket the entry
-names with `daemon`; `state_dir` holds the persisted capabilities and
-indices (a listener's address survives a restart). The server prints its
-address (`pigeonhole:...`) at startup; hand it to the client's `[[host]]`
-entry. Read the caveats before using it:
+a local `kpclientd` (whose socket the entry names with `daemon`) by way
+of our own `thinclient` package; `state_dir` holds the persisted
+capabilities and indices (a listener's address survives a restart).
+The server prints its address (`pigeonhole:...`) at startup; hand it to
+the client's `[[host]]` entry. Read the caveats before using it:
 
 - **Latency.** One box write or read is about 25 s across the mixnet
   (research/05), so `Caps().RTTHint` is 30 s, a pqXX handshake takes
@@ -126,21 +126,26 @@ entry. Read the caveats before using it:
   ciphertext, which authenticates both ends, but a holder can inject
   garbage that ends another dialer's connection. Run one listener per
   client (`listen` labels differ) where that matters.
-- **Dependency.** The thin client lives in the `katzenpost` monorepo. The
-  import adds 83 modules and about 190 packages to the build (among them
-  a terminal UI toolkit, prometheus and protobuf pulled in by the thin
-  client's config and logging packages) and 12 MB to each binary; the
-  CTIDH cgo legs were already present through hpqc. The alternative,
-  should that be judged too much, is a minimal CBOR client against the
-  documented thin-client wire protocol (length-prefixed CBOR request and
-  response structs over the daemon socket), which this repository does
-  not implement.
+- **Dependency.** The daemon is reached through `thinclient`, a client of
+  this repository that speaks kpclientd's wire protocol (length-prefixed
+  CBOR request and response maps over the daemon socket) as of katzenpost
+  v0.0.113 and implements only the handshake and the Pigeonhole requests
+  the transport needs. It replaced an import of the `katzenpost` monorepo's
+  Go thin client (a terminal UI toolkit, prometheus, protobuf and
+  websocket libraries among its dependencies); dropping it took the
+  build from 140 to 57 modules, `noisesh` from 556 to 374 packages and
+  its stripped binary from 19.9 to 11.8 MB. The price is wire
+  compatibility: the daemon protocol is pre-1.0 and unversioned, so a
+  kpclientd from another release may not understand these messages;
+  `thinclient`'s tests check its encodings against the upstream
+  thin_client test vectors.
 - **Privilege separation.** The transport role opens the listener itself
   before its sandbox; the thin client's connection to `kpclientd` is then
   the only descriptor it needs. A kpclientd restart is not survived under
   Capsicum (the redial would need a new socket).
 
-Tests run against an in-memory mixnet (`phtest`); set
+Tests run against an in-memory mixnet and an in-process fake kpclientd
+(`thinclient/thintest`); set
 `NOISESH_TEST_KPCLIENTD=/path/to/kpclientd.sock` to also run the live test.
 
 ## Map
@@ -152,7 +157,8 @@ Tests run against an in-memory mixnet (`phtest`); set
 - `protocol` — `[protocol]` table to canonical Noise string and back, validated against hpqc registries.
 - `noise` — XX / pqXX handshake from an instance via nyquist, Session, CipherState, per-stream keys, the hello payload.
 - `frame` — CBOR frame types, deterministic encoder, strict decoder.
-- `transport` — `Conn`, `Dialer`, `Listener`, `Multiplexed`, `Stream`, `Caps`; registry; `quic` (quic-go, TLS exporter binding, native streams), `tcp` (tcp: and unix: listeners), `socks` (SOCKS5 dialer; `sockstest` server for tests), `pigeonhole` (Katzenpost mixnet via the Go thin client and kpclientd; two BACAP streams per connection, rendezvous addresses, persisted indices).
+- `transport` — `Conn`, `Dialer`, `Listener`, `Multiplexed`, `Stream`, `Caps`; registry; `quic` (quic-go, TLS exporter binding, native streams), `tcp` (tcp: and unix: listeners), `socks` (SOCKS5 dialer; `sockstest` server for tests), `pigeonhole` (Katzenpost mixnet via `thinclient` and kpclientd; two BACAP streams per connection, rendezvous addresses, persisted indices).
+- `thinclient` — minimal client for kpclientd's thin-client wire protocol (katzenpost v0.0.113): length-prefixed CBOR framing, handshake, request correlation, the Pigeonhole primitives and geometry; `thintest` is an in-process fake daemon for tests; `testdata/vectors.json` holds the upstream encodings it is checked against.
 - `mux` — `Mux`, `Channel`, `Incoming` interfaces and the send clock; `inbandmux` (records with batched frames, credit windows); `nativemux` (one QUIC stream per channel); `muxtest` (the suite both pass).
 - `conn` — `Dial`/`Accept`: handshake, hello, known_hosts with StrictHostKeyChecking semantics, authorized.toml, mux selection.
 - `session` — the session channel: server (exec/shell/pty/env/winch/signal, exit status) and client (stdio piping, pty request, exit code).
@@ -190,8 +196,9 @@ our own protocol confined to a per-user root directory, `-L`, `-R` and
 `-D` forward TCP ports (no unix socket forwarding), and the `pigeonhole`
 transport reaches a server through the Katzenpost mixnet (see below).
 Depends on hpqc v0.0.96, nyquist v0.0.13, quic-go v0.66.0, creack/pty
-v1.1.24, go-landlock v0.11.2 and, for the pigeonhole transport,
-katzenpost v0.0.113. No security review. Interoperates with:
+v1.1.24 and go-landlock v0.11.2; the pigeonhole transport speaks to
+kpclientd (katzenpost v0.0.113's wire protocol) without importing it. No
+security review. Interoperates with:
 nothing yet (no other implementation exists). Test vectors: key files
 (`keyfile/testdata`), XX handshake transcripts and per-stream keys
 (`noise/testdata`), frame and hello encodings (`docs/spec/README.md`),
