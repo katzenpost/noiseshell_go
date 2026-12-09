@@ -7,38 +7,33 @@ import (
 	"io"
 	"sync"
 
+	"github.com/katzenpost/noiseshell_go/chanfsm"
 	"github.com/katzenpost/noiseshell_go/frame"
 	"github.com/katzenpost/noiseshell_go/mux"
 )
 
-// channel is one in-band channel. All fields are guarded by m.mu; cond is
-// bound to it and wakes readers and writers.
+// channel is one in-band channel. Its lifecycle is a chanfsm.State; all
+// fields are guarded by m.mu, under which the machine is stepped and its
+// effects executed (sending is appending to the mux's pending queue, which
+// never blocks). cond is bound to m.mu and wakes readers and writers.
 type channel struct {
 	m      *Mux
 	id     uint32 // our id: the peer puts it in frames to us
 	peerID uint32 // the peer's id: we put it in frames to the peer
 	typ    string
 	cond   *sync.Cond
-	opened chan error // Open waits here; nil for accepted channels
-	isOpen bool
+	st     chanfsm.State
+	opened chan error // Open waits here; one slot, one OpenDone
 
 	// Receive side.
 	rbuf, ebuf bytes.Buffer
 	recvWindow uint32 // bytes the peer may still send
 	consumed   uint32 // read by the user, not yet credited back
-	peerEOF    bool
-	localEOR   bool
 
 	// Send side.
 	sendWindow uint32
-	localEOF   bool
-	peerEOR    bool
-
-	localClosed, peerClosed bool
-	failed                  bool
 
 	reqs    chan *mux.Request
-	nextReq uint32
 	waiters map[uint32]chan *frame.Reply
 }
 
@@ -48,51 +43,136 @@ func (ch *channel) ID() uint32                    { return ch.id }
 func (ch *channel) Type() string                  { return ch.typ }
 func (ch *channel) Requests() <-chan *mux.Request { return ch.reqs }
 
-// receiveLocked appends peer bytes to buf after the window check.
-func (ch *channel) receiveLocked(buf *bytes.Buffer, b []byte) error {
+// stepLocked applies e and executes the effects. payload is the frame to
+// send if the machine sends one of its kind, or the frame that arrived.
+// It returns a Reject's error, or a Violation's (wrapping mux.ErrProtocol)
+// for the caller to fail the mux with.
+func (ch *channel) stepLocked(e chanfsm.Event, payload frame.Frame) error {
+	m := ch.m
+	var effs []chanfsm.Effect
+	ch.st, effs = ch.st.Step(e)
+	for _, eff := range effs {
+		switch eff.Kind {
+		case chanfsm.SendFrame:
+			// A local event's payload is the frame to send; a peer
+			// event's is the one that arrived.
+			f := payload
+			if f == nil || f.Kind() != eff.Frame || !e.Kind.Local() {
+				f = ch.controlFrame(eff.Frame)
+			} else if r, ok := f.(*frame.Request); ok {
+				r.ID = eff.ReqID
+			}
+			if err := m.enqueueLocked(f); err != nil {
+				return err
+			}
+		case chanfsm.CloseWrite:
+			// No native stream to half-close.
+		case chanfsm.Release:
+			if m.channels[ch.id] == ch {
+				delete(m.channels, ch.id)
+			}
+		case chanfsm.OpenDone:
+			ch.opened <- eff.Err // one slot, one OpenDone
+		case chanfsm.Deliver:
+			if err := ch.deliverLocked(payload); err != nil {
+				return err
+			}
+		case chanfsm.Discard:
+			// We said we read no more; the bytes count against the window
+			// but go nowhere.
+			switch f := payload.(type) {
+			case *frame.Data:
+				ch.creditLocked(uint32(len(f.Bytes)))
+			case *frame.Stderr:
+				ch.creditLocked(uint32(len(f.Bytes)))
+			}
+		case chanfsm.Wake:
+			ch.cond.Broadcast()
+		case chanfsm.FailWaiters:
+			for id, w := range ch.waiters {
+				close(w)
+				delete(ch.waiters, id)
+			}
+			close(ch.reqs)
+			ch.cond.Broadcast()
+		case chanfsm.Reject:
+			return eff.Err
+		case chanfsm.Violation:
+			return fmt.Errorf("%w (channel %d)", eff.Err, ch.id)
+		}
+	}
+	return nil
+}
+
+// controlFrame builds the frames the machine sends on its own.
+func (ch *channel) controlFrame(k frame.Kind) frame.Frame {
+	switch k {
+	case frame.KindEOF:
+		return &frame.EOF{Ch: ch.peerID}
+	case frame.KindEOR:
+		return &frame.EOR{Ch: ch.peerID}
+	case frame.KindClose:
+		return &frame.Close{Ch: ch.peerID}
+	}
+	panic(fmt.Sprintf("inbandmux: no payload for %v", k))
+}
+
+func (ch *channel) deliverLocked(payload frame.Frame) error {
+	m := ch.m
+	switch f := payload.(type) {
+	case *frame.Data:
+		ch.rbuf.Write(f.Bytes)
+		ch.cond.Broadcast()
+	case *frame.Stderr:
+		ch.ebuf.Write(f.Bytes)
+		ch.cond.Broadcast()
+	case *frame.Credit:
+		if uint64(ch.sendWindow)+uint64(f.N) > uint64(m.window) {
+			return fmt.Errorf("%w: credit overflow on channel %d", mux.ErrProtocol, ch.id)
+		}
+		ch.sendWindow += f.N
+		ch.cond.Broadcast()
+	case *frame.Request:
+		id := f.ID
+		req := mux.NewRequest(f.Kind_, f.Params, func(ok bool, params frame.Params) error {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.isClosed() {
+				return m.closeErr
+			}
+			return ch.stepLocked(chanfsm.Event{Kind: chanfsm.LocalReply, ReqID: id}, &frame.Reply{Ch: ch.peerID, ID: id, OK: ok, Params: params})
+		})
+		select {
+		case ch.reqs <- req:
+		default:
+			return ch.stepLocked(chanfsm.Event{Kind: chanfsm.LocalReply, ReqID: id}, &frame.Reply{Ch: ch.peerID, ID: id, OK: false})
+		}
+	case *frame.Reply:
+		if w, ok := ch.waiters[f.ID]; ok {
+			delete(ch.waiters, f.ID)
+			w <- f // one slot
+		}
+	}
+	return nil
+}
+
+// receiveLocked takes peer bytes after the window check.
+func (ch *channel) receiveLocked(f frame.Frame, b []byte) error {
 	if len(b) > int(ch.recvWindow) {
 		return fmt.Errorf("%w: channel %d: %d bytes exceed window %d", mux.ErrProtocol, ch.id, len(b), ch.recvWindow)
 	}
 	ch.recvWindow -= uint32(len(b))
-	if ch.localEOR || ch.failed {
-		// We said we read no more; the bytes count against the window
-		// but go nowhere.
-		ch.creditLocked(uint32(len(b)))
-		return nil
-	}
-	buf.Write(b)
-	ch.cond.Broadcast()
-	return nil
+	return ch.stepLocked(chanfsm.Event{Kind: chanfsm.DataReceived, Frame: f.Kind()}, f)
 }
 
 // creditLocked accounts n consumed bytes and sends credit past the threshold.
 func (ch *channel) creditLocked(n uint32) {
 	ch.consumed += n
-	if ch.consumed >= ch.m.window/mux.CreditThresholdDivisor && !ch.peerClosed && !ch.localClosed {
+	if ch.consumed >= ch.m.window/mux.CreditThresholdDivisor && !ch.st.PeerClosed && !ch.st.LocalClosed {
 		_ = ch.m.enqueueLocked(&frame.Credit{Ch: ch.peerID, N: ch.consumed})
 		ch.recvWindow += ch.consumed
 		ch.consumed = 0
 	}
-}
-
-// failLocked ends the channel: every waiter wakes and sees an error.
-func (ch *channel) failLocked() {
-	if ch.failed {
-		return
-	}
-	ch.failed = true
-	for id, w := range ch.waiters {
-		close(w)
-		delete(ch.waiters, id)
-	}
-	close(ch.reqs)
-	if ch.opened != nil && !ch.isOpen {
-		select {
-		case ch.opened <- mux.ErrClosed:
-		default:
-		}
-	}
-	ch.cond.Broadcast()
 }
 
 func (ch *channel) read(buf *bytes.Buffer, p []byte) (int, error) {
@@ -103,7 +183,7 @@ func (ch *channel) read(buf *bytes.Buffer, p []byte) (int, error) {
 		switch {
 		case m.isClosed():
 			return 0, m.closeErr
-		case ch.peerEOF || ch.peerClosed || ch.localEOR || ch.failed:
+		case !ch.st.Readable():
 			return 0, io.EOF
 		}
 		ch.cond.Wait()
@@ -115,31 +195,25 @@ func (ch *channel) read(buf *bytes.Buffer, p []byte) (int, error) {
 
 func (ch *channel) Read(p []byte) (int, error) { return ch.read(&ch.rbuf, p) }
 
-func (ch *channel) write(mk func([]byte) frame.Frame, p []byte) (int, error) {
+func (ch *channel) write(k frame.Kind, p []byte) (int, error) {
 	m := ch.m
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	written := 0
 	for len(p) > 0 {
-		for ch.sendWindow == 0 && !ch.peerEOR && !ch.failed && !ch.localEOF && !m.isClosed() {
+		for ch.sendWindow == 0 && ch.st.Writable() == nil && !m.isClosed() {
 			ch.cond.Wait()
 		}
-		switch {
-		case m.isClosed():
+		if m.isClosed() {
 			return written, m.closeErr
-		case ch.failed || ch.localEOF || ch.localClosed:
-			return written, mux.ErrClosed
-		case ch.peerEOR:
-			return written, mux.ErrPeerStoppedReading
 		}
-		n := len(p)
-		if n > int(ch.sendWindow) {
-			n = int(ch.sendWindow)
+		n := min(len(p), int(ch.sendWindow), m.maxData)
+		b := append([]byte(nil), p[:n]...)
+		var f frame.Frame = &frame.Data{Ch: ch.peerID, Bytes: b}
+		if k == frame.KindStderr {
+			f = &frame.Stderr{Ch: ch.peerID, Bytes: b}
 		}
-		if n > m.maxData {
-			n = m.maxData
-		}
-		if err := m.enqueueLocked(mk(append([]byte(nil), p[:n]...))); err != nil {
+		if err := ch.stepLocked(chanfsm.Event{Kind: chanfsm.LocalData, Frame: k}, f); err != nil {
 			return written, err
 		}
 		ch.sendWindow -= uint32(n)
@@ -149,35 +223,29 @@ func (ch *channel) write(mk func([]byte) frame.Frame, p []byte) (int, error) {
 	return written, nil
 }
 
-func (ch *channel) Write(p []byte) (int, error) {
-	return ch.write(func(b []byte) frame.Frame { return &frame.Data{Ch: ch.peerID, Bytes: b} }, p)
-}
+func (ch *channel) Write(p []byte) (int, error) { return ch.write(frame.KindData, p) }
 
 // stderr is the extended-data view of a channel.
 type stderr struct{ ch *channel }
 
-func (s stderr) Read(p []byte) (int, error) { return s.ch.read(&s.ch.ebuf, p) }
-func (s stderr) Write(p []byte) (int, error) {
-	return s.ch.write(func(b []byte) frame.Frame { return &frame.Stderr{Ch: s.ch.peerID, Bytes: b} }, p)
-}
+func (s stderr) Read(p []byte) (int, error)  { return s.ch.read(&s.ch.ebuf, p) }
+func (s stderr) Write(p []byte) (int, error) { return s.ch.write(frame.KindStderr, p) }
 
 func (ch *channel) Stderr() io.ReadWriter { return stderr{ch} }
 
-// CloseWrite sends eof.
-func (ch *channel) CloseWrite() error {
+// local steps a local event under the lock.
+func (ch *channel) local(e chanfsm.Event) error {
 	m := ch.m
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.isClosed() {
 		return m.closeErr
 	}
-	if ch.localEOF || ch.localClosed || ch.failed {
-		return nil
-	}
-	ch.localEOF = true
-	ch.cond.Broadcast()
-	return m.enqueueLocked(&frame.EOF{Ch: ch.peerID})
+	return ch.stepLocked(e, nil)
 }
+
+// CloseWrite sends eof.
+func (ch *channel) CloseWrite() error { return ch.local(chanfsm.Event{Kind: chanfsm.LocalEOF}) }
 
 // CloseRead sends eor; buffered and later data is discarded.
 func (ch *channel) CloseRead() error {
@@ -187,57 +255,38 @@ func (ch *channel) CloseRead() error {
 	if m.isClosed() {
 		return m.closeErr
 	}
-	if ch.localEOR || ch.localClosed || ch.failed {
-		return nil
+	err := ch.stepLocked(chanfsm.Event{Kind: chanfsm.LocalEOR}, nil)
+	if !ch.st.Readable() {
+		ch.rbuf.Reset()
+		ch.ebuf.Reset()
 	}
-	ch.localEOR = true
-	ch.rbuf.Reset()
-	ch.ebuf.Reset()
-	ch.cond.Broadcast()
-	return m.enqueueLocked(&frame.EOR{Ch: ch.peerID})
+	return err
 }
 
 // Close sends close and ends both directions locally at once.
 func (ch *channel) Close() error {
-	m := ch.m
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.isClosed() {
-		return nil
+	if err := ch.local(chanfsm.Event{Kind: chanfsm.LocalClose}); err != nil && !ch.m.isClosed() {
+		return err
 	}
-	if ch.localClosed {
-		return nil
-	}
-	ch.localClosed = true
-	err := m.enqueueLocked(&frame.Close{Ch: ch.peerID})
-	ch.failLocked()
-	if ch.peerClosed {
-		delete(m.channels, ch.id)
-	}
-	return err
+	return nil
 }
 
 // Request implements mux.Channel.
 func (ch *channel) Request(ctx context.Context, kind string, params frame.Params) (bool, frame.Params, error) {
 	m := ch.m
+	w := make(chan *frame.Reply, 1)
+	f := &frame.Request{Ch: ch.peerID, Kind_: kind, Params: params}
 	m.mu.Lock()
 	if m.isClosed() {
 		m.mu.Unlock()
 		return false, nil, m.closeErr
 	}
-	if ch.failed || ch.localClosed {
+	if err := ch.stepLocked(chanfsm.Event{Kind: chanfsm.LocalRequest}, f); err != nil {
 		m.mu.Unlock()
-		return false, nil, mux.ErrClosed
-	}
-	ch.nextReq++
-	id := ch.nextReq
-	w := make(chan *frame.Reply, 1)
-	ch.waiters[id] = w
-	err := m.enqueueLocked(&frame.Request{Ch: ch.peerID, ID: id, Kind_: kind, Params: params})
-	m.mu.Unlock()
-	if err != nil {
 		return false, nil, err
 	}
+	ch.waiters[f.ID] = w
+	m.mu.Unlock()
 	select {
 	case r, ok := <-w:
 		if !ok {
@@ -248,9 +297,12 @@ func (ch *channel) Request(ctx context.Context, kind string, params frame.Params
 		}
 		return r.OK, r.Params, nil
 	case <-ctx.Done():
-		// The waiter stays registered (buffered) so the late reply is
-		// taken and dropped rather than treated as a reply to an unknown
-		// request, which would fail the connection.
+		// The late reply is dropped by the machine rather than taken for
+		// a reply to an unknown request, which would fail the connection.
+		m.mu.Lock()
+		delete(ch.waiters, f.ID)
+		ch.stepLocked(chanfsm.Event{Kind: chanfsm.LocalCancelRequest, ReqID: f.ID}, nil)
+		m.mu.Unlock()
 		return false, nil, ctx.Err()
 	}
 }
