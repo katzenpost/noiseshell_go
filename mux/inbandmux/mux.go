@@ -37,6 +37,7 @@ type Mux struct {
 	rekeys         atomic.Int64 // send-side rekeys so far; tests read it
 	rekeyRecv      bool         // a rekey frame was seen in the record being processed
 	pingWaiters    []chan struct{}
+	trace          atomic.Pointer[func(ch uint32, f frame.Frame)] // test tap, SetTrace
 
 	// Policy, settable before use (tests shrink them).
 	window          uint32
@@ -450,6 +451,9 @@ func (m *Mux) channelLocked(id uint32) (*channel, error) {
 
 // dispatchLocked applies one received frame. Caller holds mu.
 func (m *Mux) dispatchLocked(f frame.Frame) error {
+	if fn := m.trace.Load(); fn != nil {
+		(*fn)(frameChannel(f), f)
+	}
 	switch f := f.(type) {
 	case *frame.Open:
 		in := &incoming{m: m, peerID: f.Ch, typ: f.Type, window: f.Window, params: f.Params}
@@ -650,4 +654,37 @@ func (in *incoming) Reject(code uint32, msg string) error {
 		return m.closeErr
 	}
 	return m.enqueueLocked(&frame.OpenErr{Ch: in.peerID, Code: code, Msg: msg})
+}
+
+// SetTrace sets a tap that sees every frame received, with the channel id
+// it names (0 for connection frames); for tests of wire order.
+func (m *Mux) SetTrace(fn func(ch uint32, f frame.Frame)) { m.trace.Store(&fn) }
+
+// frameChannel is the channel id a frame names, or 0.
+func frameChannel(f frame.Frame) uint32 {
+	switch f := f.(type) {
+	case *frame.Open:
+		return f.Ch
+	case *frame.OpenOK:
+		return f.Ch
+	case *frame.OpenErr:
+		return f.Ch
+	case *frame.Data:
+		return f.Ch
+	case *frame.Stderr:
+		return f.Ch
+	case *frame.Credit:
+		return f.Ch
+	case *frame.EOF:
+		return f.Ch
+	case *frame.EOR:
+		return f.Ch
+	case *frame.Close:
+		return f.Ch
+	case *frame.Request:
+		return f.Ch
+	case *frame.Reply:
+		return f.Ch
+	}
+	return 0
 }

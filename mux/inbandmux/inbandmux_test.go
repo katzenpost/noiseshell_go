@@ -222,3 +222,12 @@ func TestRemainderAfterFullRecord(t *testing.T) {
 		t.Fatal("the frame after the full record was never sent")
 	}
 }
+
+// TestSessionExitOrder: exit_status and exit_signal come after the last
+// data and eof and before close.
+func TestSessionExitOrder(t *testing.T) {
+	ma, mb, _, _ := pair(t, transport.Caps{RTTHint: time.Millisecond})
+	var tr muxtest.Trace
+	ma.SetTrace(tr.Record)
+	muxtest.SessionExitOrder(t, ma, mb, &tr)
+}

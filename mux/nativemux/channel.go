@@ -255,6 +255,7 @@ func (ch *channel) readLoop() {
 		}
 		frames, err := ch.r.next()
 		if err != nil {
+			ch.m.traceRecv(ch.id, nil)
 			// The stream ended under us: a FIN or reset without the
 			// peer's close before it, or our own release.
 			ch.mu.Lock()
@@ -269,6 +270,7 @@ func (ch *channel) readLoop() {
 			return
 		}
 		for _, f := range frames {
+			ch.m.traceRecv(ch.id, f)
 			e, ok := event(f)
 			if !ok {
 				ch.m.fail(fmt.Errorf("%w: unexpected frame %T on channel %d", mux.ErrProtocol, f, ch.id))

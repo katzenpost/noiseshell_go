@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/katzenpost/noiseshell_go/chanfsm"
@@ -33,6 +34,9 @@ type Mux struct {
 	closeOnce   sync.Once
 	loops       sync.WaitGroup
 	pingWaiters []chan struct{}
+
+	// trace is the test tap of SetTrace.
+	trace atomic.Pointer[func(ch uint32, f frame.Frame)]
 
 	// rekeyInterval is the per-stream time budget; tests shrink it with
 	// setRekeyInterval. Guarded by mu.
@@ -380,3 +384,15 @@ func (in *incoming) Reject(code uint32, msg string) error {
 	}
 	return in.ch.send(chanfsm.Event{Kind: chanfsm.LocalReject}, &frame.OpenErr{Ch: in.ch.id, Code: code, Msg: msg})
 }
+
+// traceRecv passes a frame received on channel ch (nil: its stream ended)
+// to the test tap, if one is set.
+func (m *Mux) traceRecv(ch uint32, f frame.Frame) {
+	if fn := m.trace.Load(); fn != nil {
+		(*fn)(ch, f)
+	}
+}
+
+// SetTrace sets a tap that sees every frame received on a channel stream,
+// and nil when the stream ends; for tests of wire order.
+func (m *Mux) SetTrace(fn func(ch uint32, f frame.Frame)) { m.trace.Store(&fn) }

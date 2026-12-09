@@ -193,3 +193,12 @@ func (m *Mux) setRekeyInterval(d time.Duration) {
 	m.rekeyInterval = d
 	m.mu.Unlock()
 }
+
+// TestSessionExitOrder: exit_status and exit_signal come after the last
+// data and eof and before close, and the stream's FIN after close.
+func TestSessionExitOrder(t *testing.T) {
+	ma, mb := pair(t)
+	var tr muxtest.Trace
+	ma.SetTrace(tr.Record)
+	muxtest.SessionExitOrder(t, ma, mb, &tr)
+}
