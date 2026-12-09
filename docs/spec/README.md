@@ -1,9 +1,10 @@
 # noisesh protocol specification
 
-Status: phase 4b draft, 2026-12-09. Sections 1 to 12 describe what the Go
+Status: phase 4c draft, 2026-12-09. Sections 1 to 13 describe what the Go
 reference implementation puts on the wire and on disk today; sections 1
 to 4, 6 and 7 are fixed by test vectors.
-Sections 10 to 12 are local protocols, not on the network.
+Sections 10 to 12 are local protocols, not on the network; section 13 is
+the mixnet transport.
 Nothing is frozen until phase 6 (PLAN section 10). This directory is the language-neutral
 specification that `noiseshell_go`, `noiseshell_lean` and `noiseshell_rust`
 all implement (PLAN D6, section 13). Frame layouts are written in CDDL
@@ -970,3 +971,77 @@ with a random 16-byte salt and the key file's default parameters (section
 7), compared in constant time, and the nth failed `unlock` since the last
 good one is answered after n × 100 ms (n capped at 100).
 Reference: `agent`.
+## 13. Pigeonhole transport
+
+The `pigeonhole` transport (phase 4c) carries a connection over two
+Katzenpost Pigeonhole streams, one per direction, reached through the Go
+thin client and a local kpclientd. Everything above the transport is
+unchanged: the handshake, records and frames are those of sections 2 to 6,
+and a `Conn` is a byte stream (PLAN D9). What the transport defines:
+
+**Boxes.** Each stream box is `u16be length || data || zero padding` to the
+network's box size (`GetPigeonholeGeometry().MaxPlaintextPayloadLength`,
+1549 bytes on the current mixnet). `Caps().RecordSizeHint` is the box size
+minus 2, so a full Noise record fills one box; `Caps().RTTHint` is 30 s.
+
+**Address.** `pigeonhole:<base64url, unpadded>` of a CBOR rendezvous
+descriptor:
+
+```cddl
+rendezvous = {0: version: uint, 1: write_cap: bstr, 2: first: bstr}
+```
+
+`write_cap` is the BACAP write capability of the listener's rendezvous
+stream and `first` its first message box index (both in hpqc's binary
+form); `version` is 1. Whoever holds the address can append to that stream.
+
+**Connect.** A dialer creates two streams, D (it writes) and L (it reads),
+and appends one connect box to the rendezvous stream:
+
+```cddl
+connect = {0: version: uint, 1: d_read_cap: bstr, 2: d_first: bstr, 3: l_write_cap: bstr, 4: l_first: bstr}
+```
+
+A write over a box another dialer placed first is a silent no-op in
+Pigeonhole, so the dialer reads the box back and, if it is not its own,
+advances to the next index (at most 64 times). The listener's `Accept`
+polls the rendezvous stream from its saved index and turns each connect
+box into a connection (writing L, reading D); a malformed box is skipped.
+The connect box carries no secret: the streams carry Noise ciphertext,
+which authenticates both ends. Anyone with the address can write connect
+boxes or inject into another dialer's L stream (a Noise decryption failure
+ends that connection), so a listener address is best handed to one client
+at a time.
+
+**State.** The transport persists, through a `StateStore` (a directory of
+`0600` files, `<key>.cbor`, written beside and renamed), the listener's
+rendezvous capability and read index (so its address survives a restart
+and accepted connect boxes are not re-read), each dialer's position in a
+rendezvous stream, and each connection's capabilities and next indices
+after every box (`Resume(id)` rebuilds a `Conn`). Reference:
+`transport/pigeonhole`.
+
+**Config.** A `[[host]]` or `[[listener]]` with `transport = "pigeonhole"`
+names the kpclientd socket and the state directory; the listener's
+`listen` is a label for its persisted state (default `default`):
+
+```toml
+[[host]]
+name      = "hidden"
+address   = "pigeonhole:..."           # the server's printed address
+transport = "pigeonhole"
+daemon    = "/var/run/kpclientd.sock"
+state_dir = "/home/d/.local/state/noisesh/pigeonhole"   # absolute; "~" is not expanded
+
+[[listener]]
+transport = "pigeonhole"
+listen    = "main"
+protocol  = "pq-default"
+daemon    = "/var/run/kpclientd.sock"
+state_dir = "/var/db/noisesh/pigeonhole"
+```
+
+Under privilege separation the transport role opens the listener itself
+before its sandbox (there is no socket to inherit); the broker spawns it
+with the entry's `daemon` and `state_dir`, and the connection is relayed
+to the session as a bare stream (section 11.2).

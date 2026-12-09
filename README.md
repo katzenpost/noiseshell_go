@@ -105,6 +105,44 @@ prompts on the agent's terminal, which a daemonised agent does not have:
 run `noisesh-agent -D` in a terminal for confirm keys. The agent serves only
 its own uid (checked on every connection) and at most 32 connections at once.
 
+## Pigeonhole transport
+
+`transport = "pigeonhole"` carries a connection over the Katzenpost mixnet
+(spec section 13): two Pigeonhole streams per connection, reached through
+the Go thin client and a local `kpclientd`, whose unix socket the entry
+names with `daemon`; `state_dir` holds the persisted capabilities and
+indices (a listener's address survives a restart). The server prints its
+address (`pigeonhole:...`) at startup; hand it to the client's `[[host]]`
+entry. Read the caveats before using it:
+
+- **Latency.** One box write or read is about 25 s across the mixnet
+  (research/05), so `Caps().RTTHint` is 30 s, a pqXX handshake takes
+  minutes, timers stretch to match, and the send clock batches up to
+  15 s of output per record (PLAN 3.3a). An interactive shell is
+  unrealistic; `noisesh host command` and `noisesh file` are the use cases.
+- **Addresses are capabilities.** Whoever holds a listener address can
+  append connect boxes to its rendezvous stream and read other dialers'
+  connect boxes; those carry only capabilities to streams of Noise
+  ciphertext, which authenticates both ends, but a holder can inject
+  garbage that ends another dialer's connection. Run one listener per
+  client (`listen` labels differ) where that matters.
+- **Dependency.** The thin client lives in the `katzenpost` monorepo. The
+  import adds 83 modules and about 190 packages to the build (among them
+  a terminal UI toolkit, prometheus and protobuf pulled in by the thin
+  client's config and logging packages) and 12 MB to each binary; the
+  CTIDH cgo legs were already present through hpqc. The alternative,
+  should that be judged too much, is a minimal CBOR client against the
+  documented thin-client wire protocol (length-prefixed CBOR request and
+  response structs over the daemon socket), which this repository does
+  not implement.
+- **Privilege separation.** The transport role opens the listener itself
+  before its sandbox; the thin client's connection to `kpclientd` is then
+  the only descriptor it needs. A kpclientd restart is not survived under
+  Capsicum (the redial would need a new socket).
+
+Tests run against an in-memory mixnet (`phtest`); set
+`NOISESH_TEST_KPCLIENTD=/path/to/kpclientd.sock` to also run the live test.
+
 ## Map
 
 - `cmd/noisesh` — client: `[user@]host [command]`, `-l -p -i -o SendEnv= -o StrictHostKeyChecking= -o ControlMaster= -t -tt -T -q -v -G -N -n -F -L -R -D`, hidden `--passphrase-fd`; raw mode and winch on a tty; connection master or thin client. `noisesh file <ls|get|put|rm|mkdir|stat> [-r] [user@]host[:path] ...` is file mode (a host literally named `file` is written `user@file` or `file:port`).
@@ -114,7 +152,7 @@ its own uid (checked on every connection) and at most 32 connections at once.
 - `protocol` — `[protocol]` table to canonical Noise string and back, validated against hpqc registries.
 - `noise` — XX / pqXX handshake from an instance via nyquist, Session, CipherState, per-stream keys, the hello payload.
 - `frame` — CBOR frame types, deterministic encoder, strict decoder.
-- `transport` — `Conn`, `Dialer`, `Listener`, `Multiplexed`, `Stream`, `Caps`; registry; `quic` (quic-go, TLS exporter binding, native streams), `tcp` (tcp: and unix: listeners), `socks` (SOCKS5 dialer; `sockstest` server for tests).
+- `transport` — `Conn`, `Dialer`, `Listener`, `Multiplexed`, `Stream`, `Caps`; registry; `quic` (quic-go, TLS exporter binding, native streams), `tcp` (tcp: and unix: listeners), `socks` (SOCKS5 dialer; `sockstest` server for tests), `pigeonhole` (Katzenpost mixnet via the Go thin client and kpclientd; two BACAP streams per connection, rendezvous addresses, persisted indices).
 - `mux` — `Mux`, `Channel`, `Incoming` interfaces and the send clock; `inbandmux` (records with batched frames, credit windows); `nativemux` (one QUIC stream per channel); `muxtest` (the suite both pass).
 - `conn` — `Dial`/`Accept`: handshake, hello, known_hosts with StrictHostKeyChecking semantics, authorized.toml, mux selection.
 - `session` — the session channel: server (exec/shell/pty/env/winch/signal, exit status) and client (stdio piping, pty request, exit code).
@@ -142,15 +180,18 @@ specification, with CDDL and test vectors as they appear, is
 
 ## Status
 
-Pre-alpha, phase 4b of the plan in `docs/PLAN.md`: exec and pty sessions
+Pre-alpha, phase 4c of the plan in `docs/PLAN.md`: exec and pty sessions
 work end to end over `quic`, `tcp` and `socks` with rsync and git,
 concurrent invocations share a connection, the server is
 privilege-separated by default with per-platform sandboxes,
 `noisesh-agent` holds identity keys and performs the handshake's static
 operations, file mode (`noisesh file`) transfers files and trees over
-our own protocol confined to a per-user root directory, and `-L`, `-R`
-and `-D` forward TCP ports (no unix socket forwarding). Depends on hpqc v0.0.96,
-nyquist v0.0.13, quic-go v0.66.0, creack/pty v1.1.24, go-landlock v0.11.2. No security review. Interoperates with:
+our own protocol confined to a per-user root directory, `-L`, `-R` and
+`-D` forward TCP ports (no unix socket forwarding), and the `pigeonhole`
+transport reaches a server through the Katzenpost mixnet (see below).
+Depends on hpqc v0.0.96, nyquist v0.0.13, quic-go v0.66.0, creack/pty
+v1.1.24, go-landlock v0.11.2 and, for the pigeonhole transport,
+katzenpost v0.0.113. No security review. Interoperates with:
 nothing yet (no other implementation exists). Test vectors: key files
 (`keyfile/testdata`), XX handshake transcripts and per-stream keys
 (`noise/testdata`), frame and hello encodings (`docs/spec/README.md`),
@@ -175,6 +216,7 @@ make fmt-check # gofmt
 make lint      # golangci-lint if installed, otherwise skipped
 go test -race ./mux/... ./conn ./session ./master ./term ./filemode ./forward
 NOISESH_TEST_TOR_SOCKS=127.0.0.1:9050 go test ./transport/socks -run TestTor   # against a running Tor
+NOISESH_TEST_KPCLIENTD=/run/kpclientd.sock go test ./transport/pigeonhole -run TestLive   # against a running kpclientd (minutes)
 ```
 
 CI runs the same on Ubuntu, macOS and FreeBSD (`.github/workflows/go.yml`).
