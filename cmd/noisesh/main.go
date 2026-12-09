@@ -27,6 +27,7 @@ import (
 	"github.com/katzenpost/noiseshell_go/internal/version"
 	"github.com/katzenpost/noiseshell_go/master"
 	"github.com/katzenpost/noiseshell_go/mux"
+	"github.com/katzenpost/noiseshell_go/noise"
 	"github.com/katzenpost/noiseshell_go/session"
 	"github.com/katzenpost/noiseshell_go/sshcompat"
 	"github.com/katzenpost/noiseshell_go/term"
@@ -133,15 +134,28 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 	if remoteUser == "" {
 		remoteUser = localUser()
 	}
-	paths, err := identityPaths(inv.Identities, host.Identity, proto.Scheme())
+	var identity noise.StaticKey
+	knownHostsPath := filepath.Join(cfgDir, config.KnownHostsFile)
+	agentKey, agentClose, agentFP, err := agentIdentity(inv, proto, host.Address, host.Identity, knownHostsPath)
 	if err != nil {
 		return sshcompat.ExitConnectionError, err
 	}
-	identity, idPath, err := loadIdentity(paths, proto.Scheme(), inv.PassphraseFD)
-	if err != nil {
-		return sshcompat.ExitConnectionError, err
+	if agentKey != nil {
+		defer agentClose()
+		identity = agentKey
+		log.Debug("identity", "agent", agentFP)
+	} else {
+		paths, err := identityPaths(inv.Identities, host.Identity, proto.Scheme())
+		if err != nil {
+			return sshcompat.ExitConnectionError, err
+		}
+		id, idPath, err := loadIdentity(paths, proto.Scheme(), inv.PassphraseFD)
+		if err != nil {
+			return sshcompat.ExitConnectionError, err
+		}
+		identity = id
+		log.Debug("identity", "file", idPath)
 	}
-	log.Debug("identity", "file", idPath)
 	policyName := defaultPolicy
 	if v := inv.OptionValues(optionStrictHostKeyChecking); len(v) > 0 {
 		policyName = v[len(v)-1]

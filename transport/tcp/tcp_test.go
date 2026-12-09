@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katzenpost/noiseshell_go/internal/testutil"
 	"github.com/katzenpost/noiseshell_go/transport"
 )
 
@@ -80,7 +81,7 @@ func TestTCPLoopback(t *testing.T) {
 }
 
 func TestUnixSocket(t *testing.T) {
-	roundTrip(t, SchemeUnix+filepath.Join(t.TempDir(), "s"))
+	roundTrip(t, SchemeUnix+filepath.Join(testutil.ShortTempDir(t), "s"))
 }
 
 func TestListenAddrCarriesScheme(t *testing.T) {
@@ -163,7 +164,7 @@ func TestBindListenFileUnlink(t *testing.T) {
 	tr, _ := New(transport.Options{})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	sock := filepath.Join(t.TempDir(), "s")
+	sock := filepath.Join(testutil.ShortTempDir(t), "s")
 	for _, addr := range []string{"tcp:127.0.0.1:0", "unix:" + sock} {
 		f, err := tr.Bind(ctx, addr)
 		if err != nil {

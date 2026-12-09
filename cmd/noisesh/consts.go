@@ -6,6 +6,9 @@ const (
 	// on; everything else is accepted and ignored.
 	optionSendEnv               = "SendEnv"
 	optionStrictHostKeyChecking = "StrictHostKeyChecking"
+	// optionIdentityAgent selects the agent socket: a path, or "none" to
+	// use an on-disk identity file instead.
+	optionIdentityAgent = "IdentityAgent"
 
 	// defaultPolicy is StrictHostKeyChecking when -o does not set it: ssh's
 	// default, which prompts on a terminal and refuses without one.

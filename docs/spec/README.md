@@ -1,8 +1,9 @@
 # noisesh protocol specification
 
-Status: phase 3a draft, 2026-12-09. Sections 1 to 5 and 7 to 11 describe
+Status: phase 3b draft, 2026-12-09. Sections 1 to 5 and 7 to 12 describe
 what the Go reference implementation puts on the wire and on disk today;
 sections 1 to 4 and 7 are fixed by test vectors. Section 6 is still open.
+Sections 10 to 12 are local protocols, not on the network.
 Nothing is frozen until phase 6 (PLAN section 10). This directory is the language-neutral
 specification that `noiseshell_go`, `noiseshell_lean` and `noiseshell_rust`
 all implement (PLAN D6, section 13). Frame layouts are written in CDDL
@@ -653,3 +654,68 @@ with this.
 
 The session role is not sandboxed: it runs the user's own programs with the
 user's authority.
+
+## 12. Agent protocol
+
+`noisesh-agent` holds decrypted identity keys and performs a handshake's
+static key operations so `noisesh` never reads the private key (PLAN
+section 5, 5.1, D4). It is local to one machine and one user, not part of
+the network protocol, but specified so every implementation's client and
+agent interoperate. The socket is `$XDG_RUNTIME_DIR/noisesh/agent.sock`
+(mode 0600), overridable with `NOISESH_AUTH_SOCK`. The agent owns the path
+as a connection master does (section 10): it holds a flock on
+`agent.sock.lock` for its whole life and removes a socket file only while
+holding it, after a connect fails, and only if it is a socket. Both ends
+check the peer's uid (LOCAL_PEERCRED / SO_PEERCRED) on every connection
+and refuse any other uid; at most 32 connections are served at once.
+`noisesh-agent` with no arguments daemonises as ssh-agent does and prints
+`NOISESH_AUTH_SOCK` and `NOISESH_AGENT_PID` for `eval`; `-D` stays in the
+foreground and `-k` stops the agent, after checking that
+`NOISESH_AGENT_PID` is the pid the kernel reports for the socket's peer
+(SO_PEERCRED on Linux, LOCAL_PEERCRED on FreeBSD, LOCAL_PEERPID on
+macOS). There is no agent
+forwarding.
+
+Messages are `u32be length || CBOR`, at most `MaxMessage` (32 MiB, room
+for Classic McEliece public keys) bytes; a request is a map
+`{0: op, …}` and a response `{0: ok, 1: err, 2: secret, 3: identities}`. Operations:
+
+```cddl
+op           = uint .size 1
+list         = {0: 1}                                   ; -> {identities}
+add          = {0: 2, 2: scheme, 3: kind, 4: comment, 5: private, 10: constraints}
+remove       = {0: 3, 1: fingerprint}
+remove_all   = {0: 4}
+lock         = {0: 5, 11: passphrase}
+unlock       = {0: 6, 11: passphrase}
+dh           = {0: 7, 1: fingerprint, 6: peer, 8: dest, 9: binding}   ; -> {secret}
+decapsulate  = {0: 8, 1: fingerprint, 7: ciphertext, 8: dest, 9: binding} ; -> {secret}
+
+binding      = {? 0: protocol_hash, ? 1: peer_static, ? 2: handshake_hash}
+constraints  = {? 0: [* host], ? 1: confirm: bool, ? 2: lifetime_seconds: uint .size 4}  ; 0 or absent: no lifetime
+identity     = {0: fingerprint, 1: scheme, 2: kind, 3: comment, 4: public}
+```
+
+`add` carries the decrypted private material (`noisesh-agent add` decrypts
+the key file client-side, like ssh-add); the agent re-derives the public
+key and keys the identity by its fingerprint (section 7). A reply never
+carries private material. `dh` and `decapsulate` carry the session binding
+(PLAN D4): the protocol instance hash (the prologue's first 32 bytes,
+section 2), the peer's static public key, and the handshake hash so far
+(empty in this phase, because nyquist exposes no mid-handshake hash
+accessor, the same seam as the Split keys in section 2). The agent logs the
+binding and enforces the key's constraints: `dest` (the dialed host:port)
+or a protocol-string constraint matched against `binding.protocol_hash`
+(an `add` is refused if its host list repeats a destination, also spelled
+differently, or has an entry that is neither host:port with a port in
+1..65535 nor a canonical protocol string of the key's own kind and scheme);
+`confirm`, which prompts on the agent's controlling terminal (failing after
+30 s without an answer) and refuses
+with none; and `lifetime`, after which the key is removed. A locked agent
+returns an empty `list` and refuses every operation but `unlock`; as with
+ssh-agent, locking hides the keys but does not remove them from the
+agent's memory. The lock passphrase is kept as Argon2id(passphrase, salt)
+with a random 16-byte salt and the key file's default parameters (section
+7), compared in constant time, and the nth failed `unlock` since the last
+good one is answered after n × 100 ms (n capped at 100).
+Reference: `agent`.

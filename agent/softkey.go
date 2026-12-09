@@ -67,3 +67,22 @@ func (s *softKEM) Public() []byte { return s.pub }
 func (s *softKEM) Decapsulate(ct []byte) ([]byte, error) {
 	return s.scheme.Decapsulate(s.priv, ct)
 }
+
+// Wipe zeroes the NIKE private key (hpqc's PrivateKey.Reset).
+func (s *softNIKE) Wipe() {
+	if s.priv != nil {
+		s.priv.Reset()
+	}
+}
+
+// Wipe zeroes the KEM private key where its hpqc type can (a Reset
+// method) and drops the reference. hpqc's kem.PrivateKey has no Reset in
+// its interface and its scheme types do not implement one, so for most
+// KEM schemes the expanded private key stays in memory until the garbage
+// collector reuses it; the agent zeroes the seed it was derived from.
+func (s *softKEM) Wipe() {
+	if r, ok := s.priv.(interface{ Reset() }); ok {
+		r.Reset()
+	}
+	s.priv = nil
+}

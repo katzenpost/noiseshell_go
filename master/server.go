@@ -8,14 +8,13 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"sync"
-	"syscall"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/katzenpost/noiseshell_go/channel"
 	"github.com/katzenpost/noiseshell_go/session"
+	"github.com/katzenpost/noiseshell_go/unixsock"
 )
 
 // Handler runs one passed-in session on the master's connection and
@@ -25,57 +24,31 @@ type Handler func(ctx context.Context, req Request, stdio session.Stdio, resize 
 
 // Server is a listening master.
 type Server struct {
-	path      string
-	l         *net.UnixListener
-	lock      *os.File // the owner flock, held until Close
-	closeLock sync.Once
+	path string
+	l    *unixsock.Listener // owns the path (flock) until Close
 
 	mu     sync.Mutex
 	active int
 	idle   chan struct{} // closed and replaced whenever active drops to 0
 }
 
-// Listen becomes the master for path: it takes the owner lock (ErrInUse if
-// another master holds it), removes a stale socket file left by a master
-// that died (only after a connect to it fails) and binds the socket. The
-// lock is held until Close.
+// Listen becomes the master for path through unixsock.Listen: it takes the
+// owner lock (ErrInUse if another master holds it), removes a stale socket
+// file left by a master that died (only after a connect to it fails) and
+// binds the socket. The lock is held until Close.
 func Listen(path string) (*Server, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
-	}
-	lock, err := lockOwner(path)
-	if err != nil {
-		return nil, err
-	}
-	l, err := listenUnix(path)
-	if errors.Is(err, syscall.EADDRINUSE) {
-		if err = removeStale(path); err == nil {
-			l, err = listenUnix(path)
-		}
-	}
-	if err == nil {
-		if err = os.Chmod(path, SocketMode); err != nil {
-			l.Close()
-		}
+	l, err := unixsock.Listen(path, SocketMode)
+	if errors.Is(err, unixsock.ErrInUse) {
+		return nil, fmt.Errorf("%w: %v", ErrInUse, err)
 	}
 	if err != nil {
-		unlockOwner(lock, path)
 		return nil, err
 	}
-	return &Server{path: path, l: l, lock: lock, idle: make(chan struct{})}, nil
+	return &Server{path: path, l: l, idle: make(chan struct{})}, nil
 }
 
 // ErrInUse: another master already listens on the socket.
 var ErrInUse = errors.New("master: another master owns the socket")
-
-func listenUnix(path string) (*net.UnixListener, error) {
-	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
-	if err != nil {
-		return nil, err
-	}
-	l.SetUnlinkOnClose(true)
-	return l, nil
-}
 
 // Path is the socket path.
 func (s *Server) Path() string { return s.path }
@@ -133,9 +106,7 @@ func (s *Server) WaitIdle(ctx context.Context) {
 // Close stops listening, removes the socket and the lock file, and then
 // releases the owner lock.
 func (s *Server) Close() error {
-	err := s.l.Close()
-	s.closeLock.Do(func() { unlockOwner(s.lock, s.path) })
-	return err
+	return s.l.Close()
 }
 
 // serveOne receives the request and descriptors, runs the session and

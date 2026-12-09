@@ -21,3 +21,11 @@ type KEMBackend interface {
 	Backend
 	Decapsulate(ct []byte) ([]byte, error)
 }
+
+// Wiper is a Backend that holds private key material of its own and can
+// zero it. The store wipes a backend when its identity is removed,
+// replaced or expires, after the operations in flight on it have ended;
+// the backend is not used again.
+type Wiper interface {
+	Wipe()
+}
