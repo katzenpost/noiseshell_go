@@ -232,13 +232,20 @@ func (h *Handshake) classify(err error) error {
 // Session and wipes nyquist's copies.
 func (h *Handshake) finish() error {
 	st := h.hs.GetStatus()
+	k1, k2, err := h.rec.splitKeys()
+	if err == nil && len(st.CipherStates) == 2 {
+		err = verifySplitKeys(h.cipher, st.CipherStates[0], st.CipherStates[1], k1, k2)
+	} else if err == nil {
+		err = errSplitKeyMismatch
+	}
 	for _, cs := range st.CipherStates {
 		if cs != nil {
 			cs.Reset()
 		}
 	}
-	k1, k2, err := h.rec.splitKeys()
 	if err != nil {
+		util.ExplicitBzero(k1)
+		util.ExplicitBzero(k2)
 		return err
 	}
 	var rs []byte
