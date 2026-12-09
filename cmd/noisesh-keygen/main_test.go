@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/katzenpost/noiseshell_go/config"
@@ -148,8 +149,16 @@ func TestKeyNewPassphraseFD(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Close()
+	defer r.Close()
+	// readPassFD closes the descriptor it is given, as the CLI contract
+	// says; hand it a duplicate so r's own finalizer cannot later close a
+	// reused descriptor number.
+	fd, err := syscall.Dup(int(r.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
 	out := filepath.Join(dir, "k")
-	if _, err := run(t, append([]string{"key", "new", "--kind", "nike", "--scheme", "x25519", "--out", out, "--passphrase-fd", strconv.Itoa(int(r.Fd()))}, fastKDF...)...); err != nil {
+	if _, err := run(t, append([]string{"key", "new", "--kind", "nike", "--scheme", "x25519", "--out", out, "--passphrase-fd", strconv.Itoa(fd)}, fastKDF...)...); err != nil {
 		t.Fatal(err)
 	}
 	f, err := keyfile.Load(out)
