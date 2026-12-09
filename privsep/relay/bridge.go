@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"os"
@@ -54,6 +55,31 @@ func bridgeFramed(ctx context.Context, real transport.Conn, sp *os.File) error {
 	}()
 
 	var wg sync.WaitGroup
+	// A session-side open: open a real stream, answer with its id, splice.
+	// The splice ends on its own when either side closes, so it is not
+	// tracked by wg.
+	f.mu.Lock()
+	f.onOpenRequest = func(token uint64) {
+		s, err := mx.OpenStream(ctx)
+		if err != nil {
+			f.fw.write(token, flagOpenReply, nil)
+			return
+		}
+		fs, err := f.registerStream(s.ID())
+		if err != nil {
+			s.Close()
+			f.fw.write(token, flagOpenReply, nil)
+			return
+		}
+		var id [openReplySize]byte
+		binary.BigEndian.PutUint64(id[:], s.ID())
+		if err := f.fw.write(token, flagOpenReply, id[:]); err != nil {
+			s.Close()
+			return
+		}
+		spliceStream(s, fs)
+	}
+	f.mu.Unlock()
 	// Control stream: the real connection's own Read/Write is stream 0.
 	wg.Add(2)
 	go func() { defer wg.Done(); io.Copy(f.ctrl, real); f.ctrl.CloseWrite() }()

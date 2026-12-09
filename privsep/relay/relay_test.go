@@ -232,7 +232,85 @@ func TestPlainConnAndFrameLimit(t *testing.T) {
 	if _, ok := fc.(transport.Multiplexed); !ok {
 		t.Fatal("framed conn must be multiplexed")
 	}
-	if _, err := fc.(*framedConn).OpenStream(context.Background()); err != ErrNoOpenStream {
+	// With nobody on the other end to open the real stream, a session-side
+	// open waits for its context.
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := fc.(*framedConn).OpenStream(ctx); err != context.DeadlineExceeded {
 		t.Fatalf("OpenStream: %v", err)
 	}
+}
+
+// TestServerOpensChannel: the session side opens a channel (as a
+// forwarded_tcp open does), which the relay turns into a real stream the
+// transport opens, and bytes flow both ways with half-close.
+func TestServerOpensChannel(t *testing.T) {
+	cm, sm := setup(t, transport.NameQUIC, "127.0.0.1:0", true)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	accepted := make(chan mux.Channel, 1)
+	go func() {
+		in, err := cm.Accept(ctx)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if in.Type() != "forwarded_tcp" {
+			t.Errorf("type %s", in.Type())
+		}
+		ch, err := in.Accept()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		accepted <- ch
+	}()
+	sch, err := sm.Open(ctx, "forwarded_tcp", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cch := <-accepted
+	data := make([]byte, 3<<20)
+	rand.Read(data)
+	go func() { sch.Write(data); sch.CloseWrite() }()
+	got, err := io.ReadAll(cch)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("server to client: %d bytes %v", len(got), err)
+	}
+	go func() { cch.Write(data[:1<<20]); cch.CloseWrite() }()
+	got, err = io.ReadAll(sch)
+	if err != nil || !bytes.Equal(got, data[:1<<20]) {
+		t.Fatalf("client to server: %d bytes %v", len(got), err)
+	}
+	// Several at once, mixed with client-opened ones.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			in, err := cm.Accept(ctx)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			ch, _ := in.Accept()
+			io.Copy(ch, ch)
+			ch.Close()
+		}()
+		go func() {
+			defer wg.Done()
+			ch, err := sm.Open(ctx, "forwarded_tcp", nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			go func() { ch.Write(data[:100000]); ch.CloseWrite() }()
+			got, err := io.ReadAll(ch)
+			if err != nil || !bytes.Equal(got, data[:100000]) {
+				t.Errorf("echo %d %v", len(got), err)
+			}
+			ch.Close()
+		}()
+	}
+	wg.Wait()
 }
