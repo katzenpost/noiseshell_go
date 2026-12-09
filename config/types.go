@@ -34,6 +34,10 @@ type Host struct {
 	Protocol  string `toml:"protocol,omitempty"`
 	// Proxy is the SOCKS5 proxy URL for the socks transport.
 	Proxy string `toml:"proxy,omitempty"`
+	// Daemon is the kpclientd unix socket and StateDir the directory of
+	// persisted indices, for the pigeonhole transport.
+	Daemon   string `toml:"daemon,omitempty"`
+	StateDir string `toml:"state_dir,omitempty"`
 }
 
 // Server is noiseshd.toml.
@@ -125,9 +129,31 @@ func (s *Server) EnvAccepted(name string) bool {
 // its own protocol instance, so an operator can migrate without a flag day.
 type Listener struct {
 	Transport string `toml:"transport"`
-	// Listen is "tcp:host:port", "unix:/path" or, for quic, "host:port".
+	// Listen is "tcp:host:port", "unix:/path", for quic "host:port", for
+	// pigeonhole a label naming the listener's persisted state.
 	Listen   string `toml:"listen"`
 	Protocol string `toml:"protocol"`
+	// Daemon and StateDir are the pigeonhole transport's kpclientd socket
+	// and state directory.
+	Daemon   string `toml:"daemon,omitempty"`
+	StateDir string `toml:"state_dir,omitempty"`
+}
+
+// TransportOptions are the listener's transport settings.
+func (l *Listener) TransportOptions() TransportOptions {
+	return TransportOptions{Daemon: l.Daemon, StateDir: l.StateDir}
+}
+
+// TransportOptions are the per-entry transport settings shared by hosts and
+// listeners, mirrored into transport.Options by the caller (config does not
+// import transport).
+type TransportOptions struct {
+	Proxy, Daemon, StateDir string
+}
+
+// TransportOptions are the host's transport settings.
+func (h *Host) TransportOptions() TransportOptions {
+	return TransportOptions{Proxy: h.Proxy, Daemon: h.Daemon, StateDir: h.StateDir}
 }
 
 // ProtocolFile is one protocols/*.toml file.

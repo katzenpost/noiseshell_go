@@ -120,7 +120,7 @@ func (b *Broker) Listen(ctx context.Context) ([]*Endpoint, error) {
 			b.closeAll()
 			return nil, err
 		}
-		tr, err := ctor(transport.Options{})
+		tr, err := ctor(transport.Options{Daemon: lc.Daemon, StateDir: lc.StateDir})
 		if err != nil {
 			b.closeAll()
 			return nil, err
