@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -200,5 +201,78 @@ func TestBindingFailures(t *testing.T) {
 	// handshake) is an error too, not a panic.
 	if _, err := exportBinding(&tls.ConnectionState{}); !errors.Is(err, ErrNoBinding) {
 		t.Fatalf("zero TLS state: %v", err)
+	}
+}
+
+// TestConcurrentStreamsBeforeControl opens many streams from both sides at
+// once on fresh connections, before either side touched the control
+// stream. Stream ids are assigned by QUIC (RFC 9000 section 2.1: the low
+// two bits are initiator and direction), not by quic-go convention; the
+// test asserts what the mux relies on: the control stream is id 0 on both
+// sides, every other stream has the initiator's parity, ids are distinct
+// and both ends see the same id for the same stream.
+func TestConcurrentStreamsBeforeControl(t *testing.T) {
+	const n = 32
+	c, s := pair(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	type opened struct {
+		id  uint64
+		err error
+	}
+	open := func(conn transport.Conn, results chan<- opened) {
+		st, err := conn.(transport.Multiplexed).OpenStream(ctx)
+		if err != nil {
+			results <- opened{err: err}
+			return
+		}
+		id := st.(interface{ ID() uint64 }).ID()
+		// The id travels in the data so the peer can compare.
+		_, err = st.Write([]byte{byte(id), byte(id >> 8)})
+		results <- opened{id: id, err: err}
+	}
+	accept := func(conn transport.Conn, results chan<- opened) {
+		st, err := conn.(transport.Multiplexed).AcceptStream(ctx)
+		if err != nil {
+			results <- opened{err: err}
+			return
+		}
+		var b [2]byte
+		if _, err := io.ReadFull(st, b[:]); err != nil {
+			results <- opened{err: err}
+			return
+		}
+		id := st.(interface{ ID() uint64 }).ID()
+		if uint64(b[0])|uint64(b[1])<<8 != id {
+			err = fmt.Errorf("stream %d carries the opener's id %d", id, uint64(b[0])|uint64(b[1])<<8)
+		}
+		results <- opened{id: id, err: err}
+	}
+	for _, dir := range []struct {
+		opener, acceptor transport.Conn
+		parity           uint64
+	}{{c, s, 0}, {s, c, 1}} {
+		opens, accepts := make(chan opened, n), make(chan opened, n)
+		for range n {
+			go open(dir.opener, opens)
+			go accept(dir.acceptor, accepts)
+		}
+		seen := map[uint64]bool{}
+		for range n {
+			o, a := <-opens, <-accepts
+			if o.err != nil || a.err != nil {
+				t.Fatalf("open %v accept %v", o.err, a.err)
+			}
+			if o.id == ControlStreamID || o.id%4 != dir.parity || seen[o.id] {
+				t.Fatalf("stream id %d (parity %d, control %d)", o.id, dir.parity, ControlStreamID)
+			}
+			seen[o.id] = true
+		}
+	}
+	for _, conn := range []transport.Conn{c, s} {
+		cs, err := conn.(*Conn).control()
+		if err != nil || cs.ID() != ControlStreamID {
+			t.Fatalf("control stream %v %v", cs, err)
+		}
 	}
 }
