@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -101,6 +102,10 @@ type fixture struct {
 	daemon    *exec.Cmd
 	daemonErr bytes.Buffer
 	logMu     sync.Mutex
+	// noPrivsep runs the daemon with every role in one process; the
+	// default is the privilege-separated daemon (PLAN section 4).
+	noPrivsep bool
+	transPID  int // the transport role's pid, from the startup log (privsep)
 }
 
 func localUser(t *testing.T) string {
@@ -148,9 +153,15 @@ func xdgEnv(cfgHome, dataHome string) []string {
 	return env
 }
 
-// start builds the server and client configuration, starts noiseshd and
-// records its host key on the client side.
+// start builds a privilege-separated daemon fixture (the default).
 func start(t *testing.T, transportName string, proto protoSpec) *fixture {
+	return startMode(t, transportName, proto, false)
+}
+
+// startMode builds the server and client configuration, starts noiseshd
+// (privilege-separated unless noPrivsep) and records its host key on the
+// client side.
+func startMode(t *testing.T, transportName string, proto protoSpec, noPrivsep bool) *fixture {
 	t.Helper()
 	if bins.buildErr != nil {
 		t.Fatal(bins.buildErr)
@@ -160,6 +171,7 @@ func start(t *testing.T, transportName string, proto protoSpec) *fixture {
 		t:         t,
 		transport: transportName,
 		proto:     proto,
+		noPrivsep: noPrivsep,
 		serverCfg: filepath.Join(root, "server-config"),
 		clientCfg: filepath.Join(root, "client-config"),
 		clientDat: filepath.Join(root, "client-data"),
@@ -248,7 +260,11 @@ func (f *fixture) authorize(pubPath string) {
 func (f *fixture) startDaemon(cfgPath string) {
 	f.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, bins.noiseshd, "--config", cfgPath, "--no-privsep", "-v")
+	args := []string{"--config", cfgPath, "-v"}
+	if f.noPrivsep {
+		args = append(args, "--no-privsep")
+	}
+	cmd := exec.CommandContext(ctx, bins.noiseshd, args...)
 	cmd.Env = xdgEnv(f.serverCfg, filepath.Dir(f.serverCfg))
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
@@ -281,6 +297,13 @@ func (f *fixture) startDaemon(cfgPath string) {
 				select {
 				case ready <- hl:
 				default:
+				}
+			}
+			if _, rest, ok := strings.Cut(line, "role=transport pid="); ok {
+				if n, err := strconv.Atoi(strings.Fields(rest)[0]); err == nil {
+					f.logMu.Lock()
+					f.transPID = n
+					f.logMu.Unlock()
 				}
 			}
 		}
@@ -337,9 +360,16 @@ func (f *fixture) dest() string { return f.user + "@" + hostName }
 
 // each runs fn for every transport with the classical protocol.
 func each(t *testing.T, fn func(t *testing.T, f *fixture)) {
-	for _, tr := range []string{transport.NameQUIC, transport.NameTCP, transport.NameSOCKS} {
-		t.Run(tr, func(t *testing.T) {
-			fn(t, start(t, tr, classical))
+	for _, m := range []struct {
+		name      string
+		noPrivsep bool
+	}{{"privsep", false}, {"no-privsep", true}} {
+		t.Run(m.name, func(t *testing.T) {
+			for _, tr := range []string{transport.NameQUIC, transport.NameTCP, transport.NameSOCKS} {
+				t.Run(tr, func(t *testing.T) {
+					fn(t, startMode(t, tr, classical, m.noPrivsep))
+				})
+			}
 		})
 	}
 }
