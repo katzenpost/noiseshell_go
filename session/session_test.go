@@ -341,3 +341,44 @@ func TestPTYShell(t *testing.T) {
 		t.Fatalf("pty with zero size accepted: %v %v", ok, err)
 	}
 }
+
+// TestPTYHangupReachesProcessGroup: on a pty the command is the session
+// leader (Setsid), so its pid is its process group; the client's close
+// hangs up the whole group, background children included.
+func TestPTYHangupReachesProcessGroup(t *testing.T) {
+	m := pair(t, ServerOptions{User: "u", Shell: "/bin/sh"})
+	c, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch, err := m.Open(c, channel.TypeSession, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := channel.EncodeRequest(&channel.PTY{Term: "dumb", Cols: 80, Rows: 24})
+	if ok, _, err := ch.Request(c, channel.RequestPTY, p); err != nil || !ok {
+		t.Fatalf("pty: %v %v", ok, err)
+	}
+	p, _ = channel.EncodeRequest(&channel.Exec{Command: "sleep 100 & echo pid=$!; wait"})
+	if ok, _, err := ch.Request(c, channel.RequestExec, p); err != nil || !ok {
+		t.Fatalf("exec: %v %v", ok, err)
+	}
+	r := bufio.NewReader(ch)
+	pid := 0
+	for pid == 0 {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i := strings.Index(line, "pid="); i >= 0 {
+			pid, _ = strconv.Atoi(strings.TrimSpace(line[i+4:]))
+		}
+	}
+	ch.Close()
+	deadline := time.Now().Add(10 * time.Second)
+	for syscall.Kill(pid, 0) != syscall.ESRCH {
+		if time.Now().After(deadline) {
+			syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatal("the background child on the pty never got SIGHUP")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
