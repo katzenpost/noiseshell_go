@@ -70,9 +70,9 @@ type Conn struct {
 // Pair creates a connected socketpair: a Conn for this process and the
 // raw descriptor to hand to a child (exec.Cmd.ExtraFiles).
 func Pair() (*Conn, *os.File, error) {
-	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	fds, err := socketpair()
 	if err != nil {
-		return nil, nil, fmt.Errorf("ipc: socketpair: %w", err)
+		return nil, nil, err
 	}
 	parent := os.NewFile(uintptr(fds[0]), "ipc-parent")
 	child := os.NewFile(uintptr(fds[1]), "ipc-child")
@@ -88,9 +88,9 @@ func Pair() (*Conn, *os.File, error) {
 // for handing one to each of two children (the transport and the key
 // share such a pair, which the broker keeps no end of).
 func RawPair() (*os.File, *os.File, error) {
-	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	fds, err := socketpair()
 	if err != nil {
-		return nil, nil, fmt.Errorf("ipc: socketpair: %w", err)
+		return nil, nil, err
 	}
 	return os.NewFile(uintptr(fds[0]), "ipc-a"), os.NewFile(uintptr(fds[1]), "ipc-b"), nil
 }
@@ -286,4 +286,17 @@ func Decode(body []byte, out any) error {
 		return fmt.Errorf("%w: %v", ErrBody, err)
 	}
 	return nil
+}
+
+// socketpair creates a connected AF_UNIX stream pair with close-on-exec set
+// on both ends portably (SOCK_CLOEXEC is not defined on macOS, so it is set
+// with fcntl instead; os/exec clears it for the ends it hands to a child).
+func socketpair() ([2]int, error) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		return fds, fmt.Errorf("ipc: socketpair: %w", err)
+	}
+	unix.CloseOnExec(fds[0])
+	unix.CloseOnExec(fds[1])
+	return fds, nil
 }
