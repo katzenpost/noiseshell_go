@@ -320,7 +320,7 @@ func TestPartialBatchNotCounted(t *testing.T) {
 	}
 	ma.mu.Lock()
 	ma.rekeyInterval = 0 // every sent record would rekey
-	ma.pending = append(ma.pending, b)
+	ma.ctrl = append(ma.ctrl, b)
 	ma.pendBytes += len(b)
 	ma.mu.Unlock()
 	if err := ma.flushRecords(false); err != nil {
@@ -331,8 +331,8 @@ func TestPartialBatchNotCounted(t *testing.T) {
 	if ma.sentSinceRekey != 0 {
 		t.Fatalf("sentSinceRekey %d after a batch was put back", ma.sentSinceRekey)
 	}
-	if len(ma.pending) != 1 || !bytes.Equal(ma.pending[0], b) {
-		t.Fatalf("pending changed: %d frames", len(ma.pending))
+	if len(ma.ctrl) != 1 || !bytes.Equal(ma.ctrl[0], b) {
+		t.Fatalf("pending changed: %d frames", len(ma.ctrl))
 	}
 }
 
@@ -343,5 +343,177 @@ func TestMaxDataAtLeastOne(t *testing.T) {
 		if ma.maxData < 1 {
 			t.Fatalf("hint %d: maxData %d", hint, ma.maxData)
 		}
+	}
+}
+
+// A control frame leaves at once, with the data queued before it in the
+// same record, while data alone waits for the clock (phase 5a).
+func TestControlFramesFlushNow(t *testing.T) {
+	// A 2 s RTT hint makes the send clock 1 s; the collection delay is
+	// stretched too, so any wait would show.
+	ma, mb, ca, _ := pair(t, transport.Caps{RTTHint: 2 * time.Second})
+	ma.collectionDelay, mb.collectionDelay = 500*time.Millisecond, 500*time.Millisecond
+	start := time.Now()
+	a, b := muxtest.OpenPair(t, ma, mb, "session") // open and open_ok are control frames
+	if d := time.Since(start); d > promptBound {
+		t.Fatalf("open took %v on a 1 s send clock", d)
+	}
+	go func() {
+		for req := range b.Requests() {
+			req.Reply(true, nil)
+		}
+	}()
+	before := ca.writes.Load()
+	if _, err := a.Write([]byte("queued")); err != nil {
+		t.Fatal(err)
+	}
+	start = time.Now()
+	ok, _, err := a.Request(muxtest.Ctx(t), "k", nil)
+	if err != nil || !ok {
+		t.Fatalf("%v %v", ok, err)
+	}
+	if d := time.Since(start); d > promptBound {
+		t.Fatalf("request round trip %v on a 1 s send clock", d)
+	}
+	if n := ca.writes.Load() - before; n != 1 {
+		t.Fatalf("data and request left in %d records, want 1", n)
+	}
+	got := make([]byte, 6)
+	if _, err := io.ReadFull(b, got); err != nil || string(got) != "queued" {
+		t.Fatalf("%q %v", got, err)
+	}
+	// Data alone still waits for the clock.
+	before = ca.writes.Load()
+	a.Write([]byte("later"))
+	time.Sleep(200 * time.Millisecond)
+	if n := ca.writes.Load() - before; n != 0 {
+		t.Fatalf("data left in %d records before the clock", n)
+	}
+	if err := ma.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(b, got[:5]); err != nil || string(got[:5]) != "later" {
+		t.Fatalf("%q %v", got[:5], err)
+	}
+}
+
+// promptBound is how long an immediate flush may take end to end in a test.
+const promptBound = 100 * time.Millisecond
+
+// A keystroke on the session channel and a ping overtake a file channel's
+// queued bulk data on a slow transport; order within each channel holds.
+func TestInteractivePriority(t *testing.T) {
+	ma, mb, ca, _ := pair(t, transport.Caps{RTTHint: time.Millisecond})
+	fa, fb := muxtest.OpenPair(t, ma, mb, "file")
+	sa, sb := muxtest.OpenPair(t, ma, mb, "session")
+	const perRecord = 10 * time.Millisecond
+	ca.delay = perRecord // one record per perRecord: a window of bulk takes 32 of them
+	bulk := make([]byte, mux.InitialWindow)
+	for i := range bulk {
+		bulk[i] = byte(i)
+	}
+	var fileRead atomic.Int64
+	go func() {
+		buf := make([]byte, 64<<10)
+		for {
+			n, err := fb.Read(buf)
+			fileRead.Add(int64(n))
+			if err != nil {
+				return
+			}
+		}
+	}()
+	go fa.Write(bulk)
+	time.Sleep(3 * perRecord) // a few records are on the wire
+	start := time.Now()
+	if _, err := sa.Write([]byte("k")); err != nil {
+		t.Fatal(err)
+	}
+	one := make([]byte, 1)
+	if _, err := io.ReadFull(sb, one); err != nil || one[0] != 'k' {
+		t.Fatalf("%q %v", one, err)
+	}
+	keyAfter, keyFile := time.Since(start), fileRead.Load()
+	start = time.Now()
+	if err := ma.Ping(muxtest.Ctx(t)); err != nil {
+		t.Fatal(err)
+	}
+	pingAfter, pingFile := time.Since(start), fileRead.Load()
+	if keyFile >= int64(len(bulk)) || pingFile >= int64(len(bulk)) {
+		t.Fatalf("the bulk data (%d bytes) had drained before the keystroke (%d read) or the ping (%d read)", len(bulk), keyFile, pingFile)
+	}
+	// Each waits at most for the record in flight plus the clock.
+	if bound := 2*perRecord + mux.FlushFloor + mux.CollectionDelay + 50*time.Millisecond; keyAfter > bound || pingAfter > bound {
+		t.Fatalf("keystroke after %v, ping after %v, bound %v", keyAfter, pingAfter, bound)
+	}
+	// The whole bulk still arrives intact and in order.
+	deadline := time.After(muxtest.Timeout)
+	for fileRead.Load() < int64(len(bulk)) {
+		select {
+		case <-deadline:
+			t.Fatalf("bulk stalled at %d of %d", fileRead.Load(), len(bulk))
+		case <-time.After(perRecord):
+		}
+	}
+}
+
+// The coalescer's queues hold at most the credit windows: a writer that
+// outruns a slow reader is blocked, not buffered (output pacing, PLAN 3.4).
+func TestQueueBoundedByWindow(t *testing.T) {
+	ma, mb, ca, _ := pair(t, transport.Caps{RTTHint: time.Millisecond})
+	const window = 256 << 10
+	ma.window, mb.window = window, window
+	a, b := muxtest.OpenPair(t, ma, mb, "file")
+	ca.delay = 2 * time.Millisecond
+	const total = 4 << 20
+	var maxQueued int
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			ma.mu.Lock()
+			if ma.pendBytes > maxQueued {
+				maxQueued = ma.pendBytes
+			}
+			closed := ma.isClosed()
+			ma.mu.Unlock()
+			if closed {
+				return
+			}
+			select {
+			case <-done:
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}()
+	go func() {
+		a.Write(make([]byte, total))
+		a.CloseWrite()
+	}()
+	// A reader slower than the transport, so the window is what limits.
+	buf := make([]byte, 16<<10)
+	n := 0
+	for {
+		m, err := b.Read(buf)
+		n += m
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	ma.Close()
+	<-done
+	if n != total {
+		t.Fatalf("read %d of %d", n, total)
+	}
+	if bound := window + frame.MaxFrameSize; maxQueued > bound {
+		t.Fatalf("queue reached %d bytes, bound %d", maxQueued, bound)
+	}
+	if maxQueued < window/4 {
+		t.Fatalf("queue peaked at %d bytes: the writer never filled it, so the bound was not exercised", maxQueued)
 	}
 }

@@ -142,8 +142,14 @@ func TestChannelIDsAreStreamIDs(t *testing.T) {
 
 func TestPingPongAndFlush(t *testing.T) {
 	ma, mb := pair(t)
+	start := time.Now()
 	if err := ma.Ping(muxtest.Ctx(t)); err != nil {
 		t.Fatal(err)
+	}
+	// Control frames leave at once (phase 5a); on a loopback that is well
+	// under the send clock's floor.
+	if d := time.Since(start); d > mux.FlushCeilingBase {
+		t.Fatalf("ping round trip %v", d)
 	}
 	if err := mb.Flush(); err != nil {
 		t.Fatal(err)

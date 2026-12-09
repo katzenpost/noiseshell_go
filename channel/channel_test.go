@@ -116,3 +116,11 @@ func TestRegistry(t *testing.T) {
 		t.Fatal("custom opener not called")
 	}
 }
+
+// The in-band coalescer sends this type's frames first; the two packages
+// cannot share the constant because channel imports mux.
+func TestSessionIsThePriorityType(t *testing.T) {
+	if TypeSession != mux.PriorityType {
+		t.Fatalf("channel.TypeSession %q, mux.PriorityType %q", TypeSession, mux.PriorityType)
+	}
+}

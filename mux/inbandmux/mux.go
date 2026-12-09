@@ -21,9 +21,18 @@ type Mux struct {
 	sess *noise.Session
 
 	// mu guards everything below and the channels' state; the conds share it.
-	mu             sync.Mutex
-	pending        [][]byte // encoded frames awaiting a record
+	mu sync.Mutex
+	// The coalescer's queues (PLAN 3.3a; phase 5a). ctrl holds encoded
+	// frames with no ordering relation to any channel's data and is
+	// drained first; hot and bulk list the channels with queued frames,
+	// those of mux.PriorityType before the rest, each rotated to the back
+	// when a record fills before it is empty. pendBytes counts every
+	// queued byte; urgent is set by a frame mux.FlushesNow says about and
+	// makes the next record leave without waiting for the clock.
+	ctrl           [][]byte
+	hot, bulk      []*channel
 	pendBytes      int
+	urgent         bool
 	channels       map[uint32]*channel
 	nextID         uint32
 	incoming       chan *incoming
@@ -93,19 +102,55 @@ func New(conn transport.Conn, sess *noise.Session) *Mux {
 
 var _ mux.Mux = (*Mux)(nil)
 
-// enqueue encodes f onto the pending queue. Caller holds mu.
+// enqueueLocked encodes f onto the control queue, which the coalescer
+// drains ahead of every channel queue. It is for frames whose order
+// against a channel's frames does not matter: credit, global,
+// global_reply, ping, pong and the open_err for an open never offered to
+// the application. A channel's own frames go through
+// enqueueChannelLocked. Caller holds mu.
 func (m *Mux) enqueueLocked(f frame.Frame) error {
 	b, err := frame.Marshal(f)
 	if err != nil {
 		return err
 	}
-	m.pending = append(m.pending, b)
-	m.pendBytes += len(b)
+	m.ctrl = append(m.ctrl, b)
+	m.queuedLocked(f.Kind(), len(b))
+	return nil
+}
+
+// enqueueChannelLocked appends f to ch's queue, behind the channel's
+// earlier frames (open, data, stderr, eof, eor, close, request and reply
+// keep their order within a channel, so an exit_status request still
+// follows the last output), and lists the channel for the coalescer.
+// Caller holds mu.
+func (m *Mux) enqueueChannelLocked(ch *channel, f frame.Frame) error {
+	b, err := frame.Marshal(f)
+	if err != nil {
+		return err
+	}
+	ch.outq = append(ch.outq, b)
+	if !ch.listed {
+		ch.listed = true
+		if ch.typ == mux.PriorityType {
+			m.hot = append(m.hot, ch)
+		} else {
+			m.bulk = append(m.bulk, ch)
+		}
+	}
+	m.queuedLocked(f.Kind(), len(b))
+	return nil
+}
+
+// queuedLocked accounts a queued frame and wakes the coalescer.
+func (m *Mux) queuedLocked(k frame.Kind, n int) {
+	m.pendBytes += n
+	if mux.FlushesNow(k) {
+		m.urgent = true
+	}
 	select {
 	case m.kick <- struct{}{}:
 	default:
 	}
-	return nil
 }
 
 func (m *Mux) enqueue(f frame.Frame) error {
@@ -264,7 +309,8 @@ func (m *Mux) newChannelLocked(typ string) *channel {
 // sendLoop is the coalescer (PLAN 3.3a): it waits for pending frames,
 // then flushes a record after the collection delay but no sooner than
 // one send interval after the previous record, or immediately when a
-// record's worth is pending or Flush is called.
+// record's worth is pending, a control frame was queued (mux.FlushesNow)
+// or Flush is called.
 func (m *Mux) sendLoop() {
 	defer m.loops.Done()
 	var (
@@ -285,11 +331,13 @@ func (m *Mux) sendLoop() {
 			return
 		case <-m.kick:
 			m.mu.Lock()
+			urgent := m.urgent
+			m.urgent = false
 			full := m.pendBytes+arrayHeaderMax >= m.recordPlaintext
 			m.mu.Unlock()
-			if full {
+			if urgent || full {
 				stopTimer()
-				if err := m.flushRecords(false); err != nil {
+				if err := m.flushRecords(urgent); err != nil {
 					m.fail(err)
 					return
 				}
@@ -299,9 +347,10 @@ func (m *Mux) sendLoop() {
 			// or frames enqueued while flushing, whose kick coalesced into
 			// this one) gets the timer; without this re-check a kick lost
 			// while flushing left a partial record stranded until the next
-			// enqueue.
+			// enqueue. An urgent frame queued meanwhile left its kick in
+			// the channel, so the next iteration flushes it.
 			m.mu.Lock()
-			have := len(m.pending) > 0
+			have := m.pendBytes > 0
 			m.mu.Unlock()
 			if have && timer == nil {
 				next := time.Now().Add(m.collectionDelay)
@@ -331,35 +380,21 @@ func (m *Mux) sendLoop() {
 	}
 }
 
-// flushRecords sends full records while enough is pending and, if all is
-// set, a final partial record with the rest.
+// flushRecords sends records while a record's worth is queued and, if all
+// is set, a final partial record with the rest; otherwise the remainder
+// waits for the clock, not counted toward the rekey budget.
 func (m *Mux) flushRecords(all bool) error {
 	for {
 		m.mu.Lock()
-		var items [][]byte
-		size := arrayHeaderMax
-		for len(m.pending) > 0 && len(items) < MaxFramesPerRecord {
-			it := m.pending[0]
-			if size+len(it) > m.recordPlaintext {
-				break
-			}
-			items = append(items, it)
-			size += len(it)
-			m.pending = m.pending[1:]
-			m.pendBytes -= len(it)
-		}
-		if len(m.pending) == 0 {
-			m.pending = nil
-		}
-		partial := len(m.pending) == 0 || len(items) == 0
-		if partial && !all && len(items) > 0 {
-			// Put the frames back, uncounted; they wait for the clock.
-			m.pending = append(items, m.pending...)
-			for _, it := range items {
-				m.pendBytes += len(it)
-			}
+		if !all && m.pendBytes+arrayHeaderMax < m.recordPlaintext {
 			m.mu.Unlock()
 			return nil
+		}
+		items, size := m.buildRecordLocked()
+		more := m.pendBytes > 0
+		if !more {
+			// Whatever made the flush urgent has left with this record.
+			m.urgent = false
 		}
 		rekey := false
 		if len(items) > 0 {
@@ -390,10 +425,55 @@ func (m *Mux) flushRecords(all bool) error {
 			}
 			m.rekeys.Add(1)
 		}
-		if partial {
+		if !more {
 			return nil
 		}
 	}
+}
+
+// buildRecordLocked takes the frames of one record off the queues: the
+// control queue first, then the interactive channels, then the rest, so a
+// credit, a keystroke and a chunk of file data leave together (PLAN 3.3a)
+// with the keystroke never behind the chunk. Caller holds mu.
+func (m *Mux) buildRecordLocked() (items [][]byte, size int) {
+	size = arrayHeaderMax
+	// take moves the leading frames of q that fit into the record and
+	// returns how many.
+	take := func(q [][]byte) int {
+		n := 0
+		for n < len(q) && len(items) < MaxFramesPerRecord && size+len(q[n]) <= m.recordPlaintext {
+			items = append(items, q[n])
+			size += len(q[n])
+			m.pendBytes -= len(q[n])
+			n++
+		}
+		return n
+	}
+	m.ctrl = m.ctrl[take(m.ctrl):]
+	if len(m.ctrl) == 0 {
+		m.ctrl = nil
+	}
+	m.hot = drainChannels(m.hot, take)
+	m.bulk = drainChannels(m.bulk, take)
+	return items, size
+}
+
+// drainChannels fills the record from the listed channels in order. A
+// channel emptied leaves the list; the first one the record has no room
+// for goes to the back, for fairness among channels of one priority, and
+// ends the pass.
+func drainChannels(list []*channel, take func([][]byte) int) []*channel {
+	for len(list) > 0 {
+		ch := list[0]
+		ch.outq = ch.outq[take(ch.outq):]
+		if len(ch.outq) > 0 {
+			return append(list[1:], ch)
+		}
+		ch.outq = nil
+		ch.listed = false
+		list = list[1:]
+	}
+	return nil
 }
 
 // recvLoop reads records, decrypts, splits and dispatches.
