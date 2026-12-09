@@ -17,6 +17,7 @@ require (
 require (
 	codeberg.org/vula/highctidh v1.0.2026101300 // indirect
 	filippo.io/mlkem768 v0.0.0-20260214141301-2e7bebc7d88d // indirect
+	github.com/creack/pty v1.1.24 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/katzenpost/chacha20 v0.0.1 // indirect
 	github.com/katzenpost/circl v1.3.8-0.20260413165442-e2d217fd59f5 // indirect

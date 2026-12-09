@@ -22,6 +22,13 @@ type Request struct {
 	// Env is sent as env requests before exec; refused names are reported
 	// under debug logging and otherwise ignored, as ssh does.
 	Env []channel.Env
+	// PTY, when set, is requested before exec or shell; a refusal is an
+	// error (ErrRefused). With a pty the remote's output all arrives as
+	// data and Stdio.Stderr is unused.
+	PTY *channel.PTY
+	// Resize delivers terminal size changes to forward as winch requests
+	// while the command runs; nil forwards none.
+	Resize <-chan channel.Winch
 }
 
 // Errors of Run.
@@ -64,6 +71,19 @@ func Run(ctx context.Context, m mux.Mux, req Request, stdio Stdio, log *slog.Log
 		}
 		if !ok {
 			log.Debug("env refused by server", "name", e.Name)
+		}
+	}
+	if req.PTY != nil {
+		p, err := channel.EncodeRequest(req.PTY)
+		if err != nil {
+			return ExitNoStatus, err
+		}
+		ok, _, err := ch.Request(ctx, channel.RequestPTY, p)
+		if err != nil {
+			return ExitNoStatus, err
+		}
+		if !ok {
+			return ExitNoStatus, fmt.Errorf("%w: %s", ErrRefused, channel.RequestPTY)
 		}
 	}
 	var body channel.Body = &channel.Shell{}
@@ -109,6 +129,20 @@ func Run(ctx context.Context, m mux.Mux, req Request, stdio Stdio, log *slog.Log
 		}()
 	} else {
 		ch.CloseWrite()
+	}
+
+	if req.Resize != nil {
+		go func() {
+			for w := range req.Resize {
+				p, err := channel.EncodeRequest(&w)
+				if err != nil {
+					continue
+				}
+				if _, _, err := ch.Request(ctx, channel.RequestWinch, p); err != nil {
+					return
+				}
+			}
+		}()
 	}
 
 	drained := make(chan struct{})

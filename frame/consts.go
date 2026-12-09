@@ -12,9 +12,10 @@ const (
 	MaxFrameSize = MaxPayload + maxOverhead
 
 	// Decoder depth and cardinality limits. The envelope is one map, a body
-	// is one map, and params is one more; the rest is slack.
+	// is one map, and params is one more; the rest is slack. maxMapPairs
+	// must hold a pty request's modes map (about fifty RFC 4254 opcodes).
 	maxNestedLevels  = 8
-	maxMapPairs      = 32
+	maxMapPairs      = 128
 	maxArrayElements = 16
 )
 

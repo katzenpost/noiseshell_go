@@ -23,6 +23,7 @@ import (
 	"github.com/katzenpost/noiseshell_go/mux/inbandmux"
 	"github.com/katzenpost/noiseshell_go/noise"
 	"github.com/katzenpost/noiseshell_go/protocol"
+	"github.com/katzenpost/noiseshell_go/term"
 	"github.com/katzenpost/noiseshell_go/transport"
 )
 
@@ -293,3 +294,50 @@ func TestRunCancelled(t *testing.T) {
 // serverGoroutineSlack allows for the hung-up server session, which ends
 // after HangupGrace, still winding down.
 const serverGoroutineSlack = 0
+
+// A shell on a pty: the echo comes back as data, winch resizes the
+// terminal, exit propagates.
+func TestPTYShell(t *testing.T) {
+	m := pair(t, ServerOptions{User: "u", Shell: "/bin/sh"})
+	in, out := io.Pipe()
+	var got bytes.Buffer
+	resize := make(chan channel.Winch, 1)
+	ptyReq := &channel.PTY{Term: "dumb", Cols: 80, Rows: 24, Modes: map[uint8]uint32{term.OpECHO: 1, term.OpICANON: 1, term.OpONLCR: 1}}
+	done := make(chan int, 1)
+	go func() {
+		code, err := Run(ctx(t), m, Request{PTY: ptyReq, Resize: resize}, Stdio{Stdin: in, Stdout: &got}, nil)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- code
+	}()
+	resize <- channel.Winch{Cols: 100, Rows: 40}
+	// stty reports the size the winch set; the shell echoes the typed
+	// line (ECHO on) and exits with the given status.
+	time.Sleep(300 * time.Millisecond)
+	out.Write([]byte("stty size; echo marker-$((40+2))\n"))
+	time.Sleep(300 * time.Millisecond)
+	out.Write([]byte("exit 6\n"))
+	code := <-done
+	s := got.String()
+	if code != 6 {
+		t.Fatalf("code %d output %q", code, s)
+	}
+	if !strings.Contains(s, "40 100") || !strings.Contains(s, "marker-42") || !strings.Contains(s, "exit 6") {
+		t.Fatalf("output %q", s)
+	}
+	// winch before a pty exists and a pty of zero size are refused.
+	ch, err := m.Open(ctx(t), channel.TypeSession, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ch.Close()
+	p, _ := channel.EncodeRequest(&channel.Winch{Cols: 1, Rows: 1})
+	if ok, _, err := ch.Request(ctx(t), channel.RequestWinch, p); err != nil || ok {
+		t.Fatalf("winch before pty: %v %v", ok, err)
+	}
+	p, _ = channel.EncodeRequest(&channel.PTY{Term: "dumb"})
+	if ok, _, err := ch.Request(ctx(t), channel.RequestPTY, p); err != nil || ok {
+		t.Fatalf("pty with zero size accepted: %v %v", ok, err)
+	}
+}

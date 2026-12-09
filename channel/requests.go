@@ -17,13 +17,15 @@ type Body interface {
 	RequestKind() string
 }
 
-// PTY asks for a pseudo-terminal. Terminal modes are phase 2.
+// PTY asks for a pseudo-terminal. Modes are RFC 4254 section 8 terminal
+// modes, opcode to value (term.Modes); absent means the server's defaults.
 type PTY struct {
-	Term    string `cbor:"0,keyasint"`
-	Cols    uint32 `cbor:"1,keyasint"`
-	Rows    uint32 `cbor:"2,keyasint"`
-	XPixels uint32 `cbor:"3,keyasint,omitempty"`
-	YPixels uint32 `cbor:"4,keyasint,omitempty"`
+	Term    string           `cbor:"0,keyasint"`
+	Cols    uint32           `cbor:"1,keyasint"`
+	Rows    uint32           `cbor:"2,keyasint"`
+	XPixels uint32           `cbor:"3,keyasint,omitempty"`
+	YPixels uint32           `cbor:"4,keyasint,omitempty"`
+	Modes   map[uint8]uint32 `cbor:"5,keyasint,omitempty"`
 }
 
 // Env sets one environment variable for the session.

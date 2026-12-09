@@ -14,11 +14,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
 
 	"github.com/katzenpost/noiseshell_go/channel"
 	"github.com/katzenpost/noiseshell_go/mux"
 	"github.com/katzenpost/noiseshell_go/sessionfsm"
+	"github.com/katzenpost/noiseshell_go/term"
 )
 
 // ServerOptions configures Serve.
@@ -66,6 +68,9 @@ type server struct {
 	opts ServerOptions
 	log  *slog.Logger
 	env  []string
+
+	pty  *channel.PTY // the pty request, if any, before start
+	ptmx *os.File     // the pty master once started
 
 	st      sessionfsm.Server
 	command string       // the exec string; empty for the shell
@@ -230,8 +235,22 @@ func (s *server) handle(ctx context.Context, req *mux.Request) {
 	case *channel.Signal:
 		s.cur = req
 		s.step(ctx, sessionfsm.Event{Kind: sessionfsm.SignalRequested, Signal: b.Name})
-	case *channel.PTY, *channel.Winch, *channel.Subsystem:
-		// Phase 2b (pty, winch); subsystems are not defined in v1.
+	case *channel.PTY:
+		if s.st.Phase != sessionfsm.Setup || s.pty != nil || b.Cols == 0 || b.Rows == 0 {
+			req.Reply(false, nil)
+			break
+		}
+		s.pty = b
+		req.Reply(true, nil)
+	case *channel.Winch:
+		if s.ptmx == nil || b.Cols == 0 || b.Rows == 0 {
+			req.Reply(false, nil)
+			break
+		}
+		err := pty.Setsize(s.ptmx, winsize(b.Cols, b.Rows, b.XPixels, b.YPixels))
+		req.Reply(err == nil, nil)
+	case *channel.Subsystem:
+		// Subsystems are not defined in v1.
 		req.Reply(false, nil)
 	default:
 		// exit_status and exit_signal only travel server to client.
@@ -252,7 +271,7 @@ func (s *server) shell() string {
 }
 
 // childEnv builds the child's environment: a fixed base plus accepted env
-// requests.
+// requests and TERM for a pty.
 func (s *server) childEnv() []string {
 	home := s.opts.Home
 	if home == "" {
@@ -268,6 +287,9 @@ func (s *server) childEnv() []string {
 		envLogname + "=" + s.opts.User,
 		envShell + "=" + s.shell(),
 		envPath + "=" + path,
+	}
+	if s.pty != nil {
+		env = append(env, term.EnvTerm+"="+s.pty.Term)
 	}
 	return append(env, s.env...)
 }
@@ -285,6 +307,9 @@ func (s *server) start(ctx context.Context, command string) error {
 	}
 	cmd.Env = s.childEnv()
 	cmd.Dir, _ = os.UserHomeDir()
+	if s.pty != nil {
+		return s.startPTY(cmd, command)
+	}
 	var p [3][2]*os.File // stdin, stdout, stderr: read and write ends
 	for i := range p {
 		r, w, err := os.Pipe()
@@ -342,6 +367,59 @@ func (s *server) copyIO(stdin, stdout, stderr *os.File) {
 		io.Copy(stdin, s.ch)
 		stdin.Close()
 	}()
+}
+
+func winsize(cols, rows, x, y uint32) *pty.Winsize {
+	return &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows), X: uint16(x), Y: uint16(y)}
+}
+
+// startPTY runs the command as the session leader of a new pseudo-terminal
+// sized and configured from the pty request; output and input both travel
+// as channel data.
+func (s *server) startPTY(cmd *exec.Cmd, command string) error {
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		return err
+	}
+	if err := pty.Setsize(ptmx, winsize(s.pty.Cols, s.pty.Rows, s.pty.XPixels, s.pty.YPixels)); err != nil {
+		ptmx.Close()
+		tty.Close()
+		return err
+	}
+	if len(s.pty.Modes) > 0 {
+		if err := term.ApplyModes(int(tty.Fd()), term.Modes(s.pty.Modes)); err != nil {
+			s.log.Debug("terminal modes", "err", err)
+		}
+	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = tty, tty, tty
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+	if err := cmd.Start(); err != nil {
+		ptmx.Close()
+		tty.Close()
+		return err
+	}
+	tty.Close()
+	s.log.Debug("started on pty", "command", command, "pid", cmd.Process.Pid, "term", s.pty.Term)
+	s.cmd = cmd
+	s.ptmx = ptmx
+	s.outputs = []*os.File{ptmx}
+	s.watch(cmd)
+	s.beginIO = func() {
+		s.tasks.Add(2)
+		go func() {
+			// Client data to the terminal.
+			defer s.tasks.Done()
+			io.Copy(ptmx, s.ch)
+		}()
+		go func() {
+			// Terminal output to the client; the read fails (EIO or EOF)
+			// once the child and everything holding the slave have gone.
+			defer s.tasks.Done()
+			s.drain(s.ch, ptmx)
+			s.events <- sessionfsm.Event{Kind: sessionfsm.OutputDrained}
+		}()
+	}
+	return nil
 }
 
 // watch reports the command's exit as an event.
