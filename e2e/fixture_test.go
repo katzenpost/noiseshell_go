@@ -336,6 +336,20 @@ func (f *fixture) startDaemon(cfgPath string) {
 	}
 }
 
+// transportPID waits for the transport role's spawn line, which the
+// daemon may log after the host line start waits for.
+func (f *fixture) transportPID() int {
+	for deadline := time.Now().Add(startupWait); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		f.logMu.Lock()
+		pid := f.transPID
+		f.logMu.Unlock()
+		if pid != 0 {
+			return pid
+		}
+	}
+	return 0
+}
+
 // result of one noisesh run.
 type result struct {
 	stdout, stderr []byte

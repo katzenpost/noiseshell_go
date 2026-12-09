@@ -19,7 +19,8 @@ func TestTransportKillEndsSession(t *testing.T) {
 		t.Skip("needs the privilege-separated daemon (run unprivileged, or NOISESH_TEST_ROOT=1)")
 	}
 	f := start(t, transport.NameTCP, classical)
-	if f.transPID == 0 {
+	pid := f.transportPID()
+	if pid == 0 {
 		t.Fatal("no transport pid in the startup log")
 	}
 	done := make(chan result, 1)
@@ -27,7 +28,7 @@ func TestTransportKillEndsSession(t *testing.T) {
 		done <- f.noisesh(nil, "-o", "ControlMaster=no", f.dest(), "sleep 30")
 	}()
 	time.Sleep(2 * time.Second) // let the handshake and exec start
-	p, err := os.FindProcess(f.transPID)
+	p, err := os.FindProcess(pid)
 	if err != nil {
 		t.Fatal(err)
 	}
