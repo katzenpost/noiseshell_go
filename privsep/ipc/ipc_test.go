@@ -256,3 +256,26 @@ func TestNewRejectsNonSocket(t *testing.T) {
 		t.Fatal("regular file accepted")
 	}
 }
+
+// TestPublicKeySizedMessage sends a body as large as a Classic McEliece
+// public key (mceliece8192128-X25519), which Config, KeyInfoReply and
+// Authorize carry.
+func TestPublicKeySizedMessage(t *testing.T) {
+	a, b := pair(t)
+	type keyMsg struct {
+		Key []byte `cbor:"0,keyasint"`
+	}
+	key := bytes.Repeat([]byte{7}, 1357856)
+	errc := make(chan error, 1)
+	go func() { errc <- a.Send(tHello, keyMsg{Key: key}) }()
+	var got keyMsg
+	if _, err := b.Expect(tHello, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-errc; err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got.Key, key) {
+		t.Fatal("key mangled")
+	}
+}
