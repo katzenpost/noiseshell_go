@@ -38,6 +38,9 @@ const (
 	hostName    = "srv"
 	cmdTimeout  = 90 * time.Second
 	startupWait = 30 * time.Second
+	// maxArgLen is the longest host line passed as an argument; longer
+	// ones (Classic McEliece) go through stdin.
+	maxArgLen = 64 << 10
 )
 
 func TestMain(m *testing.M) {
@@ -70,6 +73,7 @@ type protoSpec struct {
 var (
 	classical = protoSpec{"noise", "x25519", "nike"}
 	pq        = protoSpec{"pqnoise", "MLKEM768-X25519", "kem"}
+	mceliece  = protoSpec{"pqnoise", "mceliece8192128-X25519", "kem"}
 )
 
 // fixture is one running noiseshd and a client configuration that reaches it.
@@ -107,6 +111,17 @@ func keygen(t *testing.T, cfgHome, dataHome string, args ...string) string {
 		t.Fatalf("noisesh-keygen %v: %v\n%s", args, err, out)
 	}
 	return string(out)
+}
+
+// keygenStdin is keygen with stdin.
+func keygenStdin(t *testing.T, cfgHome, dataHome, stdin string, args ...string) {
+	t.Helper()
+	cmd := exec.Command(bins.keygen, args...)
+	cmd.Env = xdgEnv(cfgHome, dataHome)
+	cmd.Stdin = strings.NewReader(stdin)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("noisesh-keygen %v: %v\n%s", args, err, out)
+	}
 }
 
 // xdgEnv is a minimal environment with the XDG homes set.
@@ -179,7 +194,11 @@ func start(t *testing.T, transportName string, proto protoSpec) *fixture {
 	f.startDaemon(cfgPath)
 
 	// Client side: pin the host key, write config.toml.
-	keygen(t, f.clientCfg, f.clientDat, "host", "add", f.hostLine, "--name", protoName)
+	if len(f.hostLine) > maxArgLen {
+		keygenStdin(t, f.clientCfg, f.clientDat, f.hostLine, "host", "add", "-", "--name", protoName)
+	} else {
+		keygen(t, f.clientCfg, f.clientDat, "host", "add", f.hostLine, "--name", protoName)
+	}
 	clientToml := fmt.Sprintf("[defaults]\nprotocol = %q\n\n[[host]]\nname = %q\naddress = %q\ntransport = %q\nprotocol = %q\n", protoName, hostName, f.address, transportName, protoName)
 	if f.proxy != nil {
 		clientToml += fmt.Sprintf("proxy = %q\n", f.proxy.URL())
@@ -238,6 +257,8 @@ func (f *fixture) startDaemon(cfgPath string) {
 	ready := make(chan string, 1)
 	go func() {
 		sc := bufio.NewScanner(stderr)
+		// A Classic McEliece host line is about 2 MB.
+		sc.Buffer(nil, 8<<20)
 		for sc.Scan() {
 			line := sc.Text()
 			f.logMu.Lock()

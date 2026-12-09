@@ -115,3 +115,17 @@ func TestPQProtocolAndPassphrase(t *testing.T) {
 		t.Fatalf("no passphrase: %d %q", r.code, r.stderr)
 	}
 }
+
+// TestMcEliece runs pqXX with the largest Classic McEliece KEM, whose
+// handshake messages (about 1.3 MiB) need the u32 Noise framing.
+func TestMcEliece(t *testing.T) {
+	for _, tr := range []string{transport.NameQUIC, transport.NameTCP} {
+		t.Run(tr, func(t *testing.T) {
+			f := start(t, tr, mceliece)
+			r := f.noisesh(nil, f.dest(), "echo", "mceliece")
+			if r.code != 0 || string(r.stdout) != "mceliece\n" {
+				t.Fatalf("mceliece exec: code %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
+			}
+		})
+	}
+}
