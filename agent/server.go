@@ -130,11 +130,13 @@ func (s *Server) handle(req *request) response {
 		s.store.RemoveAll()
 		return response{OK: true}
 	case opLock:
+		defer util.ExplicitBzero(req.Passphrase)
 		if err := s.store.Lock(req.Passphrase); err != nil {
 			return fail(err)
 		}
 		return response{OK: true}
 	case opUnlock:
+		defer util.ExplicitBzero(req.Passphrase)
 		if err := s.store.Unlock(req.Passphrase); err != nil {
 			return fail(err)
 		}

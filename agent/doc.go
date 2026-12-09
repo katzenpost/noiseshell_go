@@ -15,6 +15,14 @@
 // hybrid key's legs can later live in different holders, though the MVP
 // keeps every leg in software.
 //
+// Locking (Store.Lock) has ssh-agent's semantics: it hides the identities
+// and refuses every operation but unlock, but the decrypted keys stay in
+// memory while locked; only remove, remove-all, expiry and agent exit
+// zero them. The lock passphrase is kept only as an Argon2id output (the
+// key file KDF and its default parameters) under a random salt, compared
+// in constant time, and failed unlocks are answered after a growing delay
+// as ssh-agent's are.
+//
 // Store holds the identities; Server serves them over the unix socket and
 // never writes private material onto it; Client dials the socket, offers
 // the CLI operations, and provides a noise static key (Client.StaticKey)

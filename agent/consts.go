@@ -52,6 +52,11 @@ const (
 	// ReapInterval is how often the store removes expired identities even
 	// when idle.
 	ReapInterval = 30 * time.Second
+	// UnlockBackoffStep and MaxUnlockFailures are ssh-agent's unlock
+	// backoff: the nth failed unlock since the last good one is answered
+	// after n steps, n capped at MaxUnlockFailures (10 seconds).
+	UnlockBackoffStep = 100 * time.Millisecond
+	MaxUnlockFailures = 100
 	// dialTimeout bounds a client's connect to the agent.
 	dialTimeout = 2 * time.Second
 

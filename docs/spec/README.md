@@ -695,5 +695,10 @@ binding and enforces the key's constraints: `dest` (the dialed host:port)
 or a protocol-string constraint matched against `binding.protocol_hash`;
 `confirm`, which prompts on the agent's controlling terminal and refuses
 with none; and `lifetime`, after which the key is removed. A locked agent
-returns an empty `list` and refuses every operation but `unlock`.
+returns an empty `list` and refuses every operation but `unlock`; as with
+ssh-agent, locking hides the keys but does not remove them from the
+agent's memory. The lock passphrase is kept as Argon2id(passphrase, salt)
+with a random 16-byte salt and the key file's default parameters (section
+7), compared in constant time, and the nth failed `unlock` since the last
+good one is answered after n × 100 ms (n capped at 100).
 Reference: `agent`.

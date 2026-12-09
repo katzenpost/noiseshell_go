@@ -91,6 +91,12 @@ noisesh-agent list
 noisesh local uname -a                       # the handshake's DH runs in the agent
 ```
 
+`noisesh-agent lock` works as ssh-agent's does: it hides the keys and
+refuses every operation until `unlock`, but the decrypted keys stay in the
+agent's memory; `remove`, `remove-all`, a key's lifetime or stopping the
+agent are what clear them. The lock passphrase is kept only as an Argon2id
+hash, and failed unlocks are answered after a growing delay.
+
 ## Map
 
 - `cmd/noisesh` — client: `[user@]host [command]`, `-l -p -i -o SendEnv= -o StrictHostKeyChecking= -o ControlMaster= -t -tt -T -q -v -G -N -n -F`, hidden `--passphrase-fd`; raw mode and winch on a tty; connection master or thin client.

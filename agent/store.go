@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
@@ -55,18 +56,36 @@ type identity struct {
 
 // Store holds decrypted identity keys in memory with ssh-agent's
 // constraints. It is safe for concurrent use.
+//
+// Locking hides the identities and refuses every operation but unlock, as
+// ssh-agent's lock does; the decrypted keys stay in memory while locked.
+// The lock passphrase is kept only as an Argon2id output (the key file
+// KDF and parameters) under a random salt, compared in constant time.
 type Store struct {
-	mu       sync.Mutex
-	ids      map[string]*identity
-	locked   bool
-	lockHash [32]byte // BLAKE2b-256 of the lock passphrase
-	confirm  Confirmer
+	mu           sync.Mutex
+	ids          map[string]*identity
+	locked       bool
+	lockSalt     []byte // the lock's random Argon2id salt; nil when unlocked
+	lockVerifier []byte // Argon2id(passphrase, lockSalt); nil when unlocked
+	unlockFails  int    // failed unlocks since the last good one
+	confirm      Confirmer
+
+	// unlockMu serialises unlock attempts so the failure delay cannot be
+	// sidestepped by guessing on several connections at once.
+	unlockMu   sync.Mutex
+	lockKDF    keyfile.KDFParams
+	unlockStep time.Duration
 }
 
 // NewStore returns an empty store. confirm is consulted for confirm-required
 // keys; nil refuses them (no terminal).
 func NewStore(confirm Confirmer) *Store {
-	return &Store{ids: map[string]*identity{}, confirm: confirm}
+	return &Store{
+		ids:        map[string]*identity{},
+		confirm:    confirm,
+		lockKDF:    keyfile.DefaultKDF(),
+		unlockStep: UnlockBackoffStep,
+	}
 }
 
 // Add decrypts nothing (the key arrives already decrypted) and stores it
@@ -155,32 +174,68 @@ func (s *Store) RemoveAll() {
 }
 
 // Lock hides the identities and refuses operations until Unlock with the
-// same passphrase.
+// same passphrase. The keys stay in memory (ssh-agent semantics).
 func (s *Store) Lock(passphrase []byte) error {
+	salt := make([]byte, keyfile.SaltSize)
+	if _, err := rand.Read(salt); err != nil {
+		return err
+	}
+	verifier, err := keyfile.DeriveKey(passphrase, salt, s.lockKDF)
+	if err != nil {
+		return err
+	}
+	mlock(verifier)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.locked {
+		zeroRaw(verifier)
 		return errors.New("agent: already locked")
 	}
 	s.locked = true
-	s.lockHash = blake2b.Sum256(passphrase)
+	s.lockSalt, s.lockVerifier = salt, verifier
 	return nil
 }
 
-// Unlock restores access if the passphrase matches.
+// Unlock restores access if the passphrase matches. Attempts are
+// serialised, and each failure is answered only after a delay that grows
+// by one UnlockBackoffStep per failure since the last good unlock, up to
+// MaxUnlockFailures steps, as ssh-agent does.
 func (s *Store) Unlock(passphrase []byte) error {
+	s.unlockMu.Lock()
+	defer s.unlockMu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.locked {
+	locked, salt := s.locked, s.lockSalt
+	s.mu.Unlock()
+	if !locked {
 		return errors.New("agent: not locked")
 	}
-	h := blake2b.Sum256(passphrase)
-	if subtle.ConstantTimeCompare(h[:], s.lockHash[:]) != 1 {
-		return errors.New("agent: wrong passphrase")
+	got, err := keyfile.DeriveKey(passphrase, salt, s.lockKDF)
+	if err != nil {
+		return err
 	}
-	s.locked = false
-	util.ExplicitBzero(s.lockHash[:])
-	return nil
+	defer util.ExplicitBzero(got)
+	s.mu.Lock()
+	if s.locked && subtle.ConstantTimeCompare(got, s.lockVerifier) == 1 {
+		s.locked = false
+		zeroRaw(s.lockVerifier)
+		s.lockSalt, s.lockVerifier = nil, nil
+		s.unlockFails = 0
+		s.mu.Unlock()
+		return nil
+	}
+	if s.unlockFails < MaxUnlockFailures {
+		s.unlockFails++
+	}
+	delay := s.failDelayLocked()
+	s.mu.Unlock()
+	time.Sleep(delay)
+	return errors.New("agent: wrong passphrase")
+}
+
+// failDelayLocked is the delay before answering a failed unlock. Caller
+// holds mu.
+func (s *Store) failDelayLocked() time.Duration {
+	return time.Duration(min(s.unlockFails, MaxUnlockFailures)) * s.unlockStep
 }
 
 // DH performs a NIKE agreement with the named key after the constraint and
