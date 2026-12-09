@@ -1,6 +1,6 @@
 // Package pigeonhole is the transport over Katzenpost Pigeonhole channels
 // (PLAN sections 3.1 and 10, phase 4c; research/05 section 1), reached
-// through the Go thin client and a local kpclientd. It implements
+// through a local kpclientd by way of the thinclient package. It implements
 // transport.Conn as a byte stream (D9): the message framing of boxes is
 // hidden beneath it.
 //
@@ -26,7 +26,7 @@
 // Indices and capabilities persist through a StateStore (a directory of
 // files, or memory in tests) after every box, so a listener's address is
 // stable across restarts and a Conn can be rebuilt with Resume. The mixnet
-// behind the transport is the common.Pigeonhole interface of the katzenpost
-// pigeonservice: the thin client in production, an in-memory network in
-// tests.
+// behind the transport is the Pigeonhole interface (shaped like the
+// katzenpost pigeonservice seam): the thin client to kpclientd in
+// production, an in-memory network in tests.
 package pigeonhole

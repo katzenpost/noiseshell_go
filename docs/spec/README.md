@@ -974,10 +974,27 @@ Reference: `agent`.
 ## 13. Pigeonhole transport
 
 The `pigeonhole` transport (phase 4c) carries a connection over two
-Katzenpost Pigeonhole streams, one per direction, reached through the Go
-thin client and a local kpclientd. Everything above the transport is
+Katzenpost Pigeonhole streams, one per direction, reached through a local
+kpclientd. Everything above the transport is
 unchanged: the handshake, records and frames are those of sections 2 to 6,
 and a `Conn` is a byte stream (PLAN D9). What the transport defines:
+
+**Daemon protocol.** The transport reaches kpclientd through the
+`thinclient` package (phase 4d), which speaks the daemon's thin-client
+wire protocol: 4-byte big-endian length-prefixed CBOR maps, `Request`
+from the client and `Response` from the daemon, string keys as in the
+upstream Go struct tags; the handshake is the daemon's
+`ConnectionStatusEvent` (with the Pigeonhole geometry) and
+`NewPKIDocumentEvent`, then the client's `SessionToken` and its reply.
+The protocol is pinned to katzenpost v0.0.113 (`client/thin/
+thin_messages.go`, `thin_events.go`, `thin.go`, `pigeonhole.go`); it is
+pre-1.0 and unversioned on the wire, so the pin moves only with a tested
+daemon release. Of it the transport uses `NewKeypair`, `EncryptWrite`,
+`EncryptRead` and `StartResendingEncryptedMessage` (reads with
+`no_retry_on_box_id_not_found`, so polling is the transport's), and
+`CancelResendingEncryptedMessage` when a caller gives up; capabilities
+and indices travel in hpqc's binary form. Encodings are checked against
+the upstream thin_client test vectors (`thinclient/testdata`).
 
 **Boxes.** Each stream box is `u16be length || data || zero padding` to the
 network's box size (`GetPigeonholeGeometry().MaxPlaintextPayloadLength`,

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/katzenpost/hpqc/bacap"
-	"github.com/katzenpost/katzenpost/pigeonservice/common"
 
 	"github.com/katzenpost/noiseshell_go/transport"
 )
@@ -33,7 +32,7 @@ var (
 
 // Transport dials and listens over one mixnet backend and one state store.
 type Transport struct {
-	ph    common.Pigeonhole
+	ph    Pigeonhole
 	store StateStore
 	poll  time.Duration
 	rtt   time.Duration
@@ -45,7 +44,7 @@ var _ transport.Transport = (*Transport)(nil)
 
 // NewWith builds a Transport over any backend and store (tests use an
 // in-memory network); poll 0 is DefaultPollInterval.
-func NewWith(ph common.Pigeonhole, store StateStore, poll time.Duration) *Transport {
+func NewWith(ph Pigeonhole, store StateStore, poll time.Duration) *Transport {
 	if poll <= 0 {
 		poll = DefaultPollInterval
 	}
@@ -136,7 +135,7 @@ func (t *Transport) placeConnect(ctx context.Context, addr string, rwc *bacap.Wr
 	}
 	rrc := rwc.ReadCap()
 	for try := 0; try < MaxConnectRetries; try++ {
-		next, err := common.WriteRetry(ctx, t.ph, rwc, idx, box)
+		next, err := writeRetry(ctx, t.ph, rwc, idx, box)
 		if err != nil {
 			return err
 		}
@@ -313,8 +312,8 @@ func (l *Listener) Accept(ctx context.Context) (transport.Conn, error) {
 		l.mu.Lock()
 		idx := l.readIdx
 		l.mu.Unlock()
-		box, next, err := common.ReadWait(ctx, l.t.ph, l.rc, idx, l.t.poll)
-		if err != nil && !errors.Is(err, common.ErrTombstone) {
+		box, next, err := readWait(ctx, l.t.ph, l.rc, idx, l.t.poll)
+		if err != nil && !errors.Is(err, ErrTombstone) {
 			if l.ctx.Err() != nil {
 				return nil, errListenerClosed
 			}

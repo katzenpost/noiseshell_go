@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/katzenpost/hpqc/bacap"
-	"github.com/katzenpost/katzenpost/pigeonservice/common"
 
 	"github.com/katzenpost/noiseshell_go/transport"
 )
@@ -93,7 +92,7 @@ func (c *Conn) Write(p []byte) (int, error) {
 		c.mu.Lock()
 		idx := c.writeIdx
 		c.mu.Unlock()
-		next, err := common.WriteRetry(ctx, c.t.ph, c.writeCap, idx, box)
+		next, err := writeRetry(ctx, c.t.ph, c.writeCap, idx, box)
 		if err != nil {
 			return written, c.opError(err)
 		}
@@ -128,8 +127,8 @@ func (c *Conn) Read(p []byte) (int, error) {
 	ctx, cancel := c.ctx()
 	defer cancel()
 	for {
-		box, next, err := common.ReadWait(ctx, c.t.ph, c.readCap, idx, c.t.poll)
-		if errors.Is(err, common.ErrTombstone) {
+		box, next, err := readWait(ctx, c.t.ph, c.readCap, idx, c.t.poll)
+		if errors.Is(err, ErrTombstone) {
 			// A tombstoned box is skipped.
 			c.mu.Lock()
 			c.readIdx = next
