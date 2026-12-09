@@ -38,7 +38,7 @@ func checkPeer(c *net.UnixConn) error {
 }
 
 // lockOwner takes the exclusive, non-blocking flock on path+LockSuffix
-// that a master holds for its whole life. Holding it is what makes a
+// that a master holds for its whole life (unlockOwner releases it). Holding it is what makes a
 // master the socket's owner: a second master fails here with ErrInUse, and
 // a socket file found while holding it is not another live master's.
 func lockOwner(path string) (*os.File, error) {
@@ -59,7 +59,31 @@ func lockOwner(path string) (*os.File, error) {
 		}
 		return nil, fmt.Errorf("master: lock: %w", err)
 	}
+	// The previous owner unlinks the lock file before releasing it; a
+	// lock won on that unlinked file proves nothing, so the file we hold
+	// must still be the one at the path.
+	if !samePath(f, path+LockSuffix) {
+		f.Close()
+		return nil, ErrInUse
+	}
 	return f, nil
+}
+
+// samePath reports whether f is the file currently at path.
+func samePath(f *os.File, path string) bool {
+	a, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	b, err := os.Stat(path)
+	return err == nil && os.SameFile(a, b)
+}
+
+// unlockOwner removes the lock file and then releases the lock, so no
+// file is left behind and a new master locks a fresh one.
+func unlockOwner(f *os.File, path string) {
+	os.Remove(path + LockSuffix)
+	f.Close()
 }
 
 // removeStale removes the socket file at path, which the caller found in

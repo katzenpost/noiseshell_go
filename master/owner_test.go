@@ -89,3 +89,20 @@ func TestConnectChecksPeerUID(t *testing.T) {
 		t.Fatalf("connect to another uid's socket: %v", err)
 	}
 }
+
+// TestNoLockFileLeft: Close removes the lock file with the socket, and a
+// new master can start right after.
+func TestNoLockFileLeft(t *testing.T) {
+	dir := shortTempDir(t)
+	path := filepath.Join(dir, SocketPrefix+"clean")
+	for range 3 {
+		s, err := Listen(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Close()
+	}
+	if ents, _ := os.ReadDir(dir); len(ents) != 0 {
+		t.Fatalf("left behind: %v", ents)
+	}
+}

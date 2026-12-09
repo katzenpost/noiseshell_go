@@ -59,7 +59,7 @@ func Listen(path string) (*Server, error) {
 		}
 	}
 	if err != nil {
-		lock.Close()
+		unlockOwner(lock, path)
 		return nil, err
 	}
 	return &Server{path: path, l: l, lock: lock, idle: make(chan struct{})}, nil
@@ -130,11 +130,11 @@ func (s *Server) WaitIdle(ctx context.Context) {
 	}
 }
 
-// Close stops listening, removes the socket and then releases the owner
-// lock.
+// Close stops listening, removes the socket and the lock file, and then
+// releases the owner lock.
 func (s *Server) Close() error {
 	err := s.l.Close()
-	s.closeLock.Do(func() { s.lock.Close() })
+	s.closeLock.Do(func() { unlockOwner(s.lock, s.path) })
 	return err
 }
 
