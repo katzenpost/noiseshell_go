@@ -15,6 +15,9 @@ import (
 // the session). TCP, so the kernel resets the client at once; a killed QUIC
 // peer sends no close and the client would wait out the idle timeout.
 func TestTransportKillEndsSession(t *testing.T) {
+	if !privsepRunnable() {
+		t.Skip("needs the privilege-separated daemon (run unprivileged, or NOISESH_TEST_ROOT=1)")
+	}
 	f := start(t, transport.NameTCP, classical)
 	if f.transPID == 0 {
 		t.Fatal("no transport pid in the startup log")

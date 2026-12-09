@@ -153,9 +153,22 @@ func xdgEnv(cfgHome, dataHome string) []string {
 	return env
 }
 
-// start builds a privilege-separated daemon fixture (the default).
+// privsepRunnable reports whether the privilege-separated daemon can be
+// exercised here. It runs the four roles and, run unprivileged, serves the
+// invoking user from its XDG authorized file (what the tests set up). Run
+// as root it switches uid and reads the account's real authorized file, a
+// setup only the gated root-mode e2e provides (NOISESH_TEST_ROOT=1); so as
+// root without that env the fixtures use --no-privsep, keeping the
+// functional tests meaningful on a root CI while privsep is covered on the
+// unprivileged runners.
+func privsepRunnable() bool {
+	return os.Geteuid() != 0 || os.Getenv("NOISESH_TEST_ROOT") == "1"
+}
+
+// start builds a daemon fixture: privilege-separated (the default) when
+// that can run here, else single-process.
 func start(t *testing.T, transportName string, proto protoSpec) *fixture {
-	return startMode(t, transportName, proto, false)
+	return startMode(t, transportName, proto, !privsepRunnable())
 }
 
 // startMode builds the server and client configuration, starts noiseshd
@@ -360,10 +373,14 @@ func (f *fixture) dest() string { return f.user + "@" + hostName }
 
 // each runs fn for every transport with the classical protocol.
 func each(t *testing.T, fn func(t *testing.T, f *fixture)) {
-	for _, m := range []struct {
+	modes := []struct {
 		name      string
 		noPrivsep bool
-	}{{"privsep", false}, {"no-privsep", true}} {
+	}{{"privsep", false}, {"no-privsep", true}}
+	for _, m := range modes {
+		if !m.noPrivsep && !privsepRunnable() {
+			continue // privsep needs an unprivileged daemon or the root-mode env
+		}
 		t.Run(m.name, func(t *testing.T) {
 			for _, tr := range []string{transport.NameQUIC, transport.NameTCP, transport.NameSOCKS} {
 				t.Run(tr, func(t *testing.T) {
