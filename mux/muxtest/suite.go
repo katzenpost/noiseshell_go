@@ -29,6 +29,7 @@ func Suite(t *testing.T, f Factory) {
 	t.Run("OpenBothDirectionsAndInterleave", func(t *testing.T) { testInterleave(t, f) })
 	t.Run("OpenRejectedAndParams", func(t *testing.T) { testOpenRejected(t, f) })
 	t.Run("RequestReply", func(t *testing.T) { testRequestReply(t, f) })
+	t.Run("GlobalRequest", func(t *testing.T) { testGlobalRequest(t, f) })
 	t.Run("HalfClose", func(t *testing.T) { testHalfClose(t, f) })
 	t.Run("RequestOrderedAfterData", func(t *testing.T) { testRequestOrdered(t, f) })
 	t.Run("LargeWrite", func(t *testing.T) { testLargeWrite(t, f) })
@@ -475,5 +476,57 @@ func testOpenAbandoned(t *testing.T, f Factory) {
 	buf := make([]byte, 2)
 	if _, err := io.ReadFull(d, buf); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func testGlobalRequest(t *testing.T, f Factory) {
+	ma, mb := f(t)
+	// Both directions, with and without params, answered true and false;
+	// an unanswered kind is the application's business (it answers false).
+	go func() {
+		req := <-mb.Globals()
+		if req.Kind != "tcpip_forward" || !bytes.Equal(req.Params, frame.Params{0xa0}) {
+			t.Errorf("global %+v", req)
+		}
+		req.Reply(true, frame.Params{0xa1, 0x00, 0x19, 0x1f, 0x90})
+		req = <-mb.Globals()
+		req.Reply(false, nil)
+	}()
+	ok, reply, err := ma.Global(Ctx(t), "tcpip_forward", frame.Params{0xa0})
+	if err != nil || !ok || !bytes.Equal(reply, frame.Params{0xa1, 0x00, 0x19, 0x1f, 0x90}) {
+		t.Fatalf("%v %v %x", ok, err, reply)
+	}
+	ok, _, err = ma.Global(Ctx(t), "bogus", nil)
+	if err != nil || ok {
+		t.Fatalf("refused global: %v %v", ok, err)
+	}
+	go func() {
+		req := <-ma.Globals()
+		req.Reply(true, nil)
+	}()
+	if ok, _, err := mb.Global(Ctx(t), "cancel_tcpip_forward", nil); err != nil || !ok {
+		t.Fatalf("reverse global: %v %v", ok, err)
+	}
+	// A global request is independent of channels: one open and in use.
+	a, b := OpenPair(t, ma, mb, "session")
+	go func() {
+		req := <-mb.Globals()
+		req.Reply(true, nil)
+	}()
+	if ok, _, err := ma.Global(Ctx(t), "x", nil); err != nil || !ok {
+		t.Fatal(err)
+	}
+	a.Write([]byte("hi"))
+	buf := make([]byte, 2)
+	if _, err := io.ReadFull(b, buf); err != nil {
+		t.Fatal(err)
+	}
+	// Closing the mux closes Globals and fails a waiting Global.
+	ma.Close()
+	if _, ok := <-ma.Globals(); ok {
+		t.Fatal("Globals open after Close")
+	}
+	if _, _, err := ma.Global(Ctx(t), "x", nil); err == nil {
+		t.Fatal("Global after Close succeeded")
 	}
 }
