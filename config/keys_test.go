@@ -2,9 +2,11 @@ package config
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -137,5 +139,48 @@ func TestResolveHost(t *testing.T) {
 	}
 	if h := c.Resolve("::1", 9); h.Address != "[::1]:9" {
 		t.Fatalf("%+v", h)
+	}
+}
+
+// TestUpdateKnownHostsConcurrent: concurrent load-modify-save updates
+// (each with its own file handles, as separate noisesh processes have)
+// lose nothing and leave no temp file behind.
+func TestUpdateKnownHostsConcurrent(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, KnownHostsFile)
+	const n = 16
+	key := bytes.Repeat([]byte{7}, 32)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := UpdateKnownHosts(path, func(k *KnownHostsFileData) error {
+				k.Add(KnownHost{Address: fmt.Sprintf("h%d:1", i), Scheme: "x25519", Key: key})
+				return nil
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	kh, err := LoadKnownHosts(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range n {
+		if kh.Lookup(fmt.Sprintf("h%d:1", i)) == nil {
+			t.Errorf("host %d lost", i)
+		}
+	}
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		if e.Name() != KnownHostsFile && e.Name() != KnownHostsFile+lockSuffix {
+			t.Errorf("left behind: %s", e.Name())
+		}
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != PrivateFileMode {
+		t.Fatalf("mode %v %v", fi.Mode(), err)
 	}
 }

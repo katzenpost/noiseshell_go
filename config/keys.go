@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
+	"golang.org/x/sys/unix"
 )
 
 // KnownHostsFileData is known_hosts.toml: the pinned static key of every
@@ -100,7 +101,53 @@ func LoadKnownHosts(path string) (*KnownHostsFileData, error) {
 	return &k, nil
 }
 
-// SaveKnownHosts writes path atomically with PrivateFileMode.
+// UpdateKnownHosts loads path, applies fn and saves the result, holding an
+// exclusive flock on path+".lock" throughout, so concurrent updates from
+// several processes all land. fn's error aborts without saving.
+func UpdateKnownHosts(path string, fn func(*KnownHostsFileData) error) error {
+	unlock, err := lockFile(path + lockSuffix)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	k, err := LoadKnownHosts(path)
+	if err != nil {
+		return err
+	}
+	if err := fn(k); err != nil {
+		return err
+	}
+	return saveAtomic(path, k)
+}
+
+// lockFile takes an exclusive flock on path, creating it (and its
+// directory); the returned func releases it.
+func lockFile(path string) (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(path), DirMode); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, PrivateFileMode)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err = unix.Flock(int(f.Fd()), unix.LOCK_EX)
+		if err != unix.EINTR {
+			break
+		}
+	}
+	if err != nil {
+		f.Close()
+		return nil, fmt.Errorf("config: lock %s: %w", path, err)
+	}
+	return func() {
+		unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		f.Close()
+	}, nil
+}
+
+// SaveKnownHosts writes path atomically with PrivateFileMode. Use
+// UpdateKnownHosts for a load-modify-save.
 func SaveKnownHosts(path string, k *KnownHostsFileData) error {
 	return saveAtomic(path, k)
 }
@@ -131,8 +178,9 @@ func loadOptional(path string, v any) error {
 	return decodeStrict(f, v)
 }
 
-// saveAtomic writes beside path and renames into place, so a crash leaves
-// one complete file.
+// saveAtomic writes a uniquely named file beside path and renames it into
+// place, so a crash leaves one complete file and concurrent writers never
+// share a temp file.
 func saveAtomic(path string, v any) error {
 	b, err := toml.Marshal(v)
 	if err != nil {
@@ -141,13 +189,26 @@ func saveAtomic(path string, v any) error {
 	if err := os.MkdirAll(filepath.Dir(path), DirMode); err != nil {
 		return err
 	}
-	tmp := path + tempSuffix
-	if err := os.WriteFile(tmp, b, PrivateFileMode); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+tempPattern)
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	tmp := f.Name()
+	err = f.Chmod(PrivateFileMode)
+	if err == nil {
+		_, err = f.Write(b)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
 		os.Remove(tmp)
-		return err
 	}
-	return nil
+	return err
 }

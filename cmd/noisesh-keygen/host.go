@@ -129,12 +129,11 @@ makes the line about 2 MB, more than one command-line argument may hold.`,
 			return err
 		}
 		khPath := filepath.Join(dir, config.KnownHostsFile)
-		kh, err := config.LoadKnownHosts(khPath)
+		err = config.UpdateKnownHosts(khPath, func(kh *config.KnownHostsFileData) error {
+			kh.Add(config.KnownHost{Address: hl.Address, Scheme: hl.Protocol.Scheme(), Key: hl.Key})
+			return nil
+		})
 		if err != nil {
-			return err
-		}
-		kh.Add(config.KnownHost{Address: hl.Address, Scheme: hl.Protocol.Scheme(), Key: hl.Key})
-		if err := config.SaveKnownHosts(khPath, kh); err != nil {
 			return err
 		}
 		s, _ := hl.Protocol.String()

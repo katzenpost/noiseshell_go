@@ -38,8 +38,12 @@ const (
 	// for directories created for them.
 	PrivateFileMode os.FileMode = 0o600
 	DirMode         os.FileMode = 0o700
-	// tempSuffix names the file written beside the target before rename.
-	tempSuffix = ".tmp"
+	// tempPattern names the uniquely created file written beside the
+	// target before rename (os.CreateTemp pattern, after the base name).
+	tempPattern = ".*.tmp"
+	// lockSuffix names the lock file beside known_hosts that serialises
+	// its load-modify-save updates across processes.
+	lockSuffix = ".lock"
 )
 
 // DefaultAcceptEnv is the env allowlist when accept_env is absent:

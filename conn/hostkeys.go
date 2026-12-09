@@ -87,12 +87,10 @@ func (f *FileKnownHosts) Lookup(address string) (*config.KnownHost, error) {
 
 // Add implements KnownHosts.
 func (f *FileKnownHosts) Add(h config.KnownHost) error {
-	k, err := config.LoadKnownHosts(f.Path)
-	if err != nil {
-		return err
-	}
-	k.Add(h)
-	return config.SaveKnownHosts(f.Path, k)
+	return config.UpdateKnownHosts(f.Path, func(k *config.KnownHostsFileData) error {
+		k.Add(h)
+		return nil
+	})
 }
 
 // MemoryKnownHosts is an in-memory store for tests and for callers that
