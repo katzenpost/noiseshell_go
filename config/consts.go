@@ -1,5 +1,7 @@
 package config
 
+import "os"
+
 const (
 	// AppDir is the directory name under each XDG base directory.
 	AppDir = "noisesh"
@@ -28,4 +30,18 @@ const (
 	envRuntimeDir      = "XDG_RUNTIME_DIR"
 	fallbackConfigHome = ".config"
 	fallbackDataHome   = ".local/share"
+
+	// ProtocolFileSuffix is appended to a protocol name for its file in
+	// ProtocolsDir.
+	ProtocolFileSuffix = ".toml"
+	// PrivateFileMode is used for known_hosts and authorized files, DirMode
+	// for directories created for them.
+	PrivateFileMode os.FileMode = 0o600
+	DirMode         os.FileMode = 0o700
+	// tempSuffix names the file written beside the target before rename.
+	tempSuffix = ".tmp"
 )
+
+// DefaultAcceptEnv is the env allowlist when accept_env is absent:
+// GIT_PROTOCOL, which git sends with -o SendEnv=GIT_PROTOCOL.
+var DefaultAcceptEnv = []string{"GIT_PROTOCOL"}

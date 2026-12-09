@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	"github.com/katzenpost/noiseshell_go/protocol"
 )
@@ -37,6 +38,25 @@ type Host struct {
 // Server is noiseshd.toml.
 type Server struct {
 	Listeners []Listener `toml:"listener"`
+	// HostKey is the static private key file (unencrypted: an empty
+	// passphrase); default /etc/noisesh/host_key.
+	HostKey string `toml:"host_key,omitempty"`
+	// Protocols is the directory of protocol files; default
+	// /etc/noisesh/protocols.
+	Protocols string `toml:"protocols,omitempty"`
+	// AcceptEnv lists the environment variables an env request may set
+	// (sshd's AcceptEnv); default DefaultAcceptEnv.
+	AcceptEnv []string `toml:"accept_env,omitempty"`
+}
+
+// EnvAccepted reports whether an env request for name is honoured.
+func (s *Server) EnvAccepted(name string) bool {
+	for _, n := range s.AcceptEnv {
+		if n == name {
+			return true
+		}
+	}
+	return false
 }
 
 // Listener is one [[listener]] entry; a server may run several, each with
@@ -57,8 +77,17 @@ type ProtocolFile struct {
 // (PLAN D5: the server never falls back to the default port).
 var ErrNoListener = errors.New("config: no [[listener]] with a listen address; refusing to guess")
 
-// Validate enforces D5.
+// Validate enforces D5 and fills the defaults.
 func (s *Server) Validate() error {
+	if s.HostKey == "" {
+		s.HostKey = filepath.Join(SystemConfigDir, HostKeyFile)
+	}
+	if s.Protocols == "" {
+		s.Protocols = filepath.Join(SystemConfigDir, ProtocolsDir)
+	}
+	if s.AcceptEnv == nil {
+		s.AcceptEnv = append([]string(nil), DefaultAcceptEnv...)
+	}
 	if len(s.Listeners) == 0 {
 		return ErrNoListener
 	}
