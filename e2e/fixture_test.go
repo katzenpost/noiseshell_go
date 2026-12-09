@@ -107,6 +107,17 @@ type fixture struct {
 	// default is the privilege-separated daemon (PLAN section 4).
 	noPrivsep bool
 	transPID  int // the transport role's pid, from the startup log (privsep)
+	// fileRoot is the server's [file] root, a fresh directory per fixture.
+	fileRoot string
+}
+
+// startOptions parametrise a fixture beyond transport and protocol.
+type startOptions struct {
+	transport string
+	proto     protoSpec
+	noPrivsep bool
+	// fileToml is appended to the [file] table of the server config.
+	fileToml string
 }
 
 func localUser(t *testing.T) string {
@@ -177,6 +188,13 @@ func start(t *testing.T, transportName string, proto protoSpec) *fixture {
 // client side.
 func startMode(t *testing.T, transportName string, proto protoSpec, noPrivsep bool) *fixture {
 	t.Helper()
+	return startWith(t, startOptions{transport: transportName, proto: proto, noPrivsep: noPrivsep})
+}
+
+// startWith is startMode with every option.
+func startWith(t *testing.T, o startOptions) *fixture {
+	t.Helper()
+	transportName, proto, noPrivsep := o.transport, o.proto, o.noPrivsep
 	if bins.buildErr != nil {
 		t.Fatal(bins.buildErr)
 	}
@@ -190,6 +208,10 @@ func startMode(t *testing.T, transportName string, proto protoSpec, noPrivsep bo
 		clientCfg: filepath.Join(root, "client-config"),
 		clientDat: filepath.Join(root, "client-data"),
 		user:      localUser(t),
+		fileRoot:  filepath.Join(root, "file-root"),
+	}
+	if err := os.MkdirAll(f.fileRoot, 0o755); err != nil {
+		t.Fatal(err)
 	}
 	serverDir := filepath.Join(f.serverCfg, config.AppDir)
 	if err := os.MkdirAll(filepath.Join(serverDir, config.ProtocolsDir), 0o700); err != nil {
@@ -224,8 +246,8 @@ func startMode(t *testing.T, transportName string, proto protoSpec, noPrivsep bo
 		f.proxy = px
 		t.Cleanup(func() { px.Close() })
 	}
-	serverToml := fmt.Sprintf("host_key = %q\nprotocols = %q\n\n[[listener]]\ntransport = %q\nlisten = %q\nprotocol = %q\n",
-		hostKey, filepath.Join(serverDir, config.ProtocolsDir), listenTransport, listen, protoName)
+	serverToml := fmt.Sprintf("host_key = %q\nprotocols = %q\n\n[[listener]]\ntransport = %q\nlisten = %q\nprotocol = %q\n\n[file]\nroot = %q\n%s",
+		hostKey, filepath.Join(serverDir, config.ProtocolsDir), listenTransport, listen, protoName, f.fileRoot, o.fileToml)
 	cfgPath := filepath.Join(serverDir, config.ServerConfigFile)
 	if err := os.WriteFile(cfgPath, []byte(serverToml), 0o600); err != nil {
 		t.Fatal(err)
