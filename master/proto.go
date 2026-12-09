@@ -17,6 +17,9 @@ type Request struct {
 	Command string        `cbor:"0,keyasint"`
 	Env     []channel.Env `cbor:"1,keyasint,omitempty"`
 	PTY     *channel.PTY  `cbor:"2,keyasint,omitempty"`
+	// Predict is the thin client's --predict mode for the session the
+	// master runs for it; empty predicts nothing.
+	Predict string `cbor:"3,keyasint,omitempty"`
 }
 
 // Exit ends the exchange: the remote exit code, or an error message with

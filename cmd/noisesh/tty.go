@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"io"
 	"os"
 
 	"github.com/katzenpost/noiseshell_go/channel"
+	"github.com/katzenpost/noiseshell_go/predict"
 	"github.com/katzenpost/noiseshell_go/sshcompat"
 	"github.com/katzenpost/noiseshell_go/term"
 )
@@ -71,4 +73,45 @@ func terminalSession(ctx context.Context, stdin *os.File) (restore func(), resiz
 		}
 	}()
 	return restore, out
+}
+
+// predictMode is the session's predictive echo mode (phase 5b): --predict
+// when given, else adaptive (mosh's default) when the session has a pty
+// and the output is a terminal; nil predicts nothing.
+func predictMode(inv *sshcompat.Invocation, ptyReq *channel.PTY, stdout io.Writer) (*predict.Mode, error) {
+	if inv.Predict != "" {
+		m, err := predict.ParseMode(inv.Predict)
+		if err != nil {
+			return nil, err
+		}
+		if ptyReq == nil {
+			return nil, nil
+		}
+		return &m, nil
+	}
+	f, ok := stdout.(*os.File)
+	if ptyReq == nil || !ok || !term.IsTerminal(int(f.Fd())) {
+		return nil, nil
+	}
+	m := predict.Adaptive
+	return &m, nil
+}
+
+// modeName and parseMode carry a mode to the connection master.
+func modeName(m *predict.Mode) string {
+	if m == nil {
+		return ""
+	}
+	return m.String()
+}
+
+func parseMode(s string) (*predict.Mode, error) {
+	if s == "" {
+		return nil, nil
+	}
+	m, err := predict.ParseMode(s)
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
 }

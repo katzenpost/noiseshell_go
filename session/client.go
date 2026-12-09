@@ -12,6 +12,7 @@ import (
 
 	"github.com/katzenpost/noiseshell_go/channel"
 	"github.com/katzenpost/noiseshell_go/mux"
+	"github.com/katzenpost/noiseshell_go/predict"
 	"github.com/katzenpost/noiseshell_go/sessionfsm"
 )
 
@@ -29,6 +30,11 @@ type Request struct {
 	// Resize delivers terminal size changes to forward as winch requests
 	// while the command runs; nil forwards none.
 	Resize <-chan channel.Winch
+	// Predict, with a PTY and a mode other than predict.Never, turns on
+	// predictive local echo (phase 5b): the PTY request asks for echo_ack
+	// markers and Stdout gets the server's output with the predictions
+	// drawn over it. Nil, or Never, passes output through untouched.
+	Predict *predict.Mode
 }
 
 // Errors of Run.
@@ -73,6 +79,13 @@ func Run(ctx context.Context, m mux.Mux, req Request, stdio Stdio, log *slog.Log
 			log.Debug("env refused by server", "name", e.Name)
 		}
 	}
+	var pt *predict.Terminal
+	if req.PTY != nil && req.Predict != nil && *req.Predict != predict.Never && stdio.Stdout != nil {
+		pty := *req.PTY
+		pty.EchoAck = true
+		req.PTY = &pty
+		pt = predict.NewTerminal(stdio.Stdout, int(pty.Cols), int(pty.Rows), *req.Predict)
+	}
 	if req.PTY != nil {
 		p, err := channel.EncodeRequest(req.PTY)
 		if err != nil {
@@ -106,9 +119,12 @@ func Run(ctx context.Context, m mux.Mux, req Request, stdio Stdio, log *slog.Log
 	out.Add(2)
 	go func() {
 		defer out.Done()
-		if stdio.Stdout != nil {
+		switch {
+		case pt != nil:
+			copyPredicted(pt, ch)
+		case stdio.Stdout != nil:
 			io.Copy(stdio.Stdout, ch)
-		} else {
+		default:
 			io.Copy(io.Discard, ch)
 		}
 	}()
@@ -124,7 +140,11 @@ func Run(ctx context.Context, m mux.Mux, req Request, stdio Stdio, log *slog.Log
 		go func() {
 			// Local stdin EOF is eof on the channel; the reverse direction
 			// stays open.
-			io.Copy(ch, stdio.Stdin)
+			if pt != nil {
+				copyInput(pt, ch, stdio.Stdin)
+			} else {
+				io.Copy(ch, stdio.Stdin)
+			}
 			ch.CloseWrite()
 		}()
 	} else {
@@ -134,6 +154,9 @@ func Run(ctx context.Context, m mux.Mux, req Request, stdio Stdio, log *slog.Log
 	if req.Resize != nil {
 		go func() {
 			for w := range req.Resize {
+				if pt != nil {
+					pt.Resize(int(w.Cols), int(w.Rows))
+				}
 				p, err := channel.EncodeRequest(&w)
 				if err != nil {
 					continue
@@ -145,6 +168,12 @@ func Run(ctx context.Context, m mux.Mux, req Request, stdio Stdio, log *slog.Log
 		}()
 	}
 
+	if pt != nil {
+		stop := make(chan struct{})
+		defer close(stop)
+		go tickPredictions(ctx, m, pt, stop)
+		defer pt.Restore()
+	}
 	drained := make(chan struct{})
 	go func() {
 		out.Wait()

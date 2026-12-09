@@ -49,6 +49,7 @@ type Invocation struct {
 	Version         bool     // -V or --version
 	Help            bool     // -h or --help
 	PassphraseFD    int      // --passphrase-fd N, NoFD when absent
+	Predict         string   // --predict MODE, empty when absent
 
 	// Ignored lists accepted ssh flags noisesh does not act on, with their
 	// arguments, for a warning under -v.
@@ -93,6 +94,19 @@ func Parse(args []string) (*Invocation, error) {
 				return nil, fmt.Errorf("%w: bad file descriptor %q", ErrUsage, v)
 			}
 			inv.PassphraseFD = fd
+			i++
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, LongPredict); ok && (v == "" || v[0] == '=') {
+			if v == "" {
+				if i+1 >= len(args) {
+					return nil, fmt.Errorf("%w: %s requires an argument", ErrUsage, LongPredict)
+				}
+				v, i = args[i+1], i+1
+			} else {
+				v = v[1:]
+			}
+			inv.Predict = v
 			i++
 			continue
 		}
