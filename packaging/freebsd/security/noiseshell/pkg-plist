@@ -1,0 +1,19 @@
+bin/noisesh
+bin/noisesh-agent
+bin/noisesh-keygen
+sbin/noiseshd
+@sample %%ETCDIR%%/noiseshd.toml.sample
+@dir %%ETCDIR%%/authorized.d
+@dir %%ETCDIR%%/protocols
+share/bash-completion/completions/noisesh
+share/bash-completion/completions/noisesh-agent
+share/bash-completion/completions/noisesh-keygen
+share/bash-completion/completions/noiseshd
+share/fish/vendor_completions.d/noisesh-agent.fish
+share/fish/vendor_completions.d/noisesh-keygen.fish
+share/fish/vendor_completions.d/noisesh.fish
+share/fish/vendor_completions.d/noiseshd.fish
+share/zsh/site-functions/_noisesh
+share/zsh/site-functions/_noisesh-agent
+share/zsh/site-functions/_noisesh-keygen
+share/zsh/site-functions/_noiseshd
