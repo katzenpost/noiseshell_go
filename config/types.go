@@ -48,6 +48,12 @@ type Server struct {
 	// AcceptEnv lists the environment variables an env request may set
 	// (sshd's AcceptEnv); default DefaultAcceptEnv.
 	AcceptEnv []string `toml:"accept_env,omitempty"`
+	// Sandbox is the confinement policy, SandboxRequired (the default) or
+	// SandboxBestEffort.
+	Sandbox string `toml:"sandbox,omitempty"`
+	// SandboxAllowPartial acknowledges partial confinements under
+	// SandboxRequired, each "<role>-<code>", e.g. "transport-quic".
+	SandboxAllowPartial []string `toml:"sandbox_allow_partial,omitempty"`
 	// File is the [file] table: the file-mode root and policy.
 	File File `toml:"file,omitempty"`
 	// Forwarding is the [forwarding] table: sshd's AllowTcpForwarding and
@@ -142,6 +148,9 @@ var ErrNoListener = errors.New("config: no [[listener]] with a listen address; r
 // ErrFileRoot is a [file] root that is neither "~", "~/..." nor absolute.
 var ErrFileRoot = errors.New("config: [file] root must be \"~\", \"~/<dir>\" or an absolute path")
 
+// ErrSandboxPolicy is an unknown "sandbox" value.
+var ErrSandboxPolicy = errors.New("config: unknown sandbox policy")
+
 // Validate enforces D5 and fills the defaults.
 func (s *Server) Validate() error {
 	if s.HostKey == "" {
@@ -158,6 +167,13 @@ func (s *Server) Validate() error {
 	}
 	if s.File.Root != DefaultFileRoot && !strings.HasPrefix(s.File.Root, DefaultFileRoot+"/") && !filepath.IsAbs(s.File.Root) {
 		return fmt.Errorf("%w: %q", ErrFileRoot, s.File.Root)
+	}
+	switch s.Sandbox {
+	case "":
+		s.Sandbox = DefaultSandbox
+	case SandboxRequired, SandboxBestEffort:
+	default:
+		return fmt.Errorf("%w: %q (want %q or %q)", ErrSandboxPolicy, s.Sandbox, SandboxRequired, SandboxBestEffort)
 	}
 	if len(s.Listeners) == 0 {
 		return ErrNoListener

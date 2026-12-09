@@ -47,6 +47,10 @@ noisesh-keygen protocol new --kind pqnoise --kem MLKEM768-X25519 --name pq --out
 cat > /tmp/srv/noiseshd.toml <<'EOT'
 host_key  = "/tmp/srv/host_key"
 protocols = "/tmp/srv/protocols"
+# Sandbox policy (default sandbox = "required"): on FreeBSD the QUIC transport
+# is only partially confined and must be acknowledged; on macOS, which has no
+# sandbox mechanism, use sandbox = "best-effort" instead.
+sandbox_allow_partial = ["transport-quic"]
 [[listener]]
 transport = "quic"
 listen    = "127.0.0.1:7447"
@@ -105,6 +109,32 @@ prompts on the agent's terminal, which a daemonised agent does not have:
 run `noisesh-agent -D` in a terminal for confirm keys. The agent serves only
 its own uid (checked on every connection) and at most 32 connections at once.
 
+## Sandbox
+
+The key and transport roles confine themselves after setup (Capsicum on
+FreeBSD, Landlock with no_new_privs on Linux, pledge on OpenBSD), check
+the result (FreeBSD `cap_getmode`; Linux no_new_privs, the Landlock ABI
+and a refused probe open) and report it to the broker, which logs
+`sandbox status role=... mechanism=... mode=full|partial|none` at Info.
+`noiseshd.toml` sets the policy:
+
+```toml
+sandbox = "required"                        # the default; or "best-effort"
+sandbox_allow_partial = ["transport-quic"]  # acknowledged partial modes
+```
+
+Under `required` the server exits with an error if a role reports `none`
+(macOS, which has no mechanism) or a `partial` mode not listed in
+`sandbox_allow_partial`; `NOISESH_NO_SANDBOX=1` and `--no-privsep` are
+startup errors. The one partial mode on FreeBSD is a QUIC listener
+(`transport-quic`): capability mode forbids the `sendto` a UDP server
+needs, so that transport gets per-descriptor rights only; run the daemon
+in a jail. On Linux a kernel without Landlock is `key-no-landlock` and
+`transport-no-landlock`. `best-effort` logs every report and runs
+regardless. To check from outside on FreeBSD, `procstat -s <pid>` prints
+`C` in FLAGS for a process in capability mode (the role pids are in the
+`spawned` log lines). Details: spec section 11.5.
+
 ## Map
 
 - `cmd/noisesh` — client: `[user@]host [command]`, `-l -p -i -o SendEnv= -o StrictHostKeyChecking= -o ControlMaster= -t -tt -T -q -v -G -N -n -F -L -R -D`, hidden `--passphrase-fd`; raw mode and winch on a tty; connection master or thin client. `noisesh file <ls|get|put|rm|mkdir|stat> [-r] [user@]host[:path] ...` is file mode (a host literally named `file` is written `user@file` or `file:port`).
@@ -129,7 +159,7 @@ its own uid (checked on every connection) and at most 32 connections at once.
 - `keyfile` — Argon2id + XChaCha20-Poly1305 key files, hpqc public key PEM, fingerprints.
 - `agent` — key backend interfaces, the softkey backend, the Combine/NIKEAsKEM adapters, and the agent protocol, store, server and client.
 - `e2e` — end-to-end tests: built binaries over every transport, rsync, git.
-- `sandbox` — per-platform in-process confinement (Capsicum, Landlock, pledge) for the key and transport roles.
+- `sandbox` — per-platform in-process confinement (Capsicum, Landlock, pledge) for the key and transport roles, each verified and reported to the broker as full, partial or none.
 - `internal/cli`, `internal/version` — shared cobra root and version string.
 - `docs/PLAN.md` — the design; `docs/research/` — the research behind it; `docs/spec/` — the wire and on-disk specification with CDDL and vectors.
 - `completions/` — generated bash, zsh and fish completions (`make completions`).

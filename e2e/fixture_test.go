@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -107,6 +109,7 @@ type fixture struct {
 	// default is the privilege-separated daemon (PLAN section 4).
 	noPrivsep bool
 	transPID  int // the transport role's pid, from the startup log (privsep)
+	keyPID    int // the key role's pid, likewise
 	// fileRoot is the server's [file] root, a fresh directory per fixture.
 	fileRoot string
 }
@@ -194,6 +197,17 @@ func startMode(t *testing.T, transportName string, proto protoSpec, noPrivsep bo
 // startWith is startMode with every option.
 func startWith(t *testing.T, o startOptions) *fixture {
 	t.Helper()
+	f, cfgPath := setupServer(t, o, sandboxToml(o.transport, o.noPrivsep))
+	f.startDaemon(cfgPath)
+	f.setupClient()
+	return f
+}
+
+// setupServer writes the host key, protocol, authorized client identity
+// and noiseshd.toml (with extraToml at its top) and returns the config
+// path, without starting the daemon.
+func setupServer(t *testing.T, o startOptions, extraToml string) (*fixture, string) {
+	t.Helper()
 	transportName, proto, noPrivsep := o.transport, o.proto, o.noPrivsep
 	if bins.buildErr != nil {
 		t.Fatal(bins.buildErr)
@@ -246,28 +260,31 @@ func startWith(t *testing.T, o startOptions) *fixture {
 		f.proxy = px
 		t.Cleanup(func() { px.Close() })
 	}
-	serverToml := fmt.Sprintf("host_key = %q\nprotocols = %q\n\n[[listener]]\ntransport = %q\nlisten = %q\nprotocol = %q\n\n[file]\nroot = %q\n%s",
+	serverToml := extraToml + fmt.Sprintf("host_key = %q\nprotocols = %q\n\n[[listener]]\ntransport = %q\nlisten = %q\nprotocol = %q\n\n[file]\nroot = %q\n%s",
 		hostKey, filepath.Join(serverDir, config.ProtocolsDir), listenTransport, listen, protoName, f.fileRoot, o.fileToml)
 	cfgPath := filepath.Join(serverDir, config.ServerConfigFile)
 	if err := os.WriteFile(cfgPath, []byte(serverToml), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f.startDaemon(cfgPath)
+	return f, cfgPath
+}
 
-	// Client side: pin the host key, write config.toml.
+// setupClient pins the running daemon's host key and writes config.toml.
+func (f *fixture) setupClient() {
+	t := f.t
+	t.Helper()
 	if len(f.hostLine) > maxArgLen {
 		keygenStdin(t, f.clientCfg, f.clientDat, f.hostLine, "host", "add", "-", "--name", protoName)
 	} else {
 		keygen(t, f.clientCfg, f.clientDat, "host", "add", f.hostLine, "--name", protoName)
 	}
-	clientToml := fmt.Sprintf("[defaults]\nprotocol = %q\n\n[[host]]\nname = %q\naddress = %q\ntransport = %q\nprotocol = %q\n", protoName, hostName, f.address, transportName, protoName)
+	clientToml := fmt.Sprintf("[defaults]\nprotocol = %q\n\n[[host]]\nname = %q\naddress = %q\ntransport = %q\nprotocol = %q\n", protoName, hostName, f.address, f.transport, protoName)
 	if f.proxy != nil {
 		clientToml += fmt.Sprintf("proxy = %q\n", f.proxy.URL())
 	}
 	if err := os.WriteFile(filepath.Join(f.clientCfg, config.AppDir, config.ClientConfigFile), []byte(clientToml), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return f
 }
 
 // authorize appends the public key file to the server's authorized.toml.
@@ -333,6 +350,13 @@ func (f *fixture) startDaemon(cfgPath string) {
 				select {
 				case ready <- hl:
 				default:
+				}
+			}
+			if _, rest, ok := strings.Cut(line, "role=key pid="); ok {
+				if n, err := strconv.Atoi(strings.Fields(rest)[0]); err == nil {
+					f.logMu.Lock()
+					f.keyPID = n
+					f.logMu.Unlock()
 				}
 			}
 			if _, rest, ok := strings.Cut(line, "role=transport pid="); ok {
@@ -426,4 +450,51 @@ func each(t *testing.T, fn func(t *testing.T, f *fixture)) {
 			}
 		})
 	}
+}
+
+// sandboxedGOOS are the platforms with an in-process sandbox; elsewhere
+// (macOS) the roles report none and the daemon needs best-effort.
+var sandboxedGOOS = []string{"freebsd", "linux", "openbsd"}
+
+// sandboxToml is the sandbox policy a fixture runs under: the default,
+// required, wherever the roles can be confined, acknowledging the QUIC
+// transport's partial confinement on FreeBSD; best-effort for
+// --no-privsep and on platforms without a mechanism.
+func sandboxToml(transportName string, noPrivsep bool) string {
+	if noPrivsep || !slices.Contains(sandboxedGOOS, runtime.GOOS) {
+		return fmt.Sprintf("sandbox = %q\n", config.SandboxBestEffort)
+	}
+	if transportName == transport.NameQUIC {
+		return fmt.Sprintf("sandbox_allow_partial = [%q]\n", "transport-quic")
+	}
+	return ""
+}
+
+// daemonLog is the daemon's stderr so far.
+func (f *fixture) daemonLog() string {
+	f.logMu.Lock()
+	defer f.logMu.Unlock()
+	return f.daemonErr.String()
+}
+
+// runDaemon runs noiseshd on cfgPath with extra environment until it
+// exits or timeout passes, and returns its stderr and exit error. It is
+// for configurations the daemon must refuse at startup.
+func (f *fixture) runDaemon(cfgPath string, timeout time.Duration, extraEnv ...string) (string, error) {
+	f.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	args := []string{"--config", cfgPath}
+	if f.noPrivsep {
+		args = append(args, "--no-privsep")
+	}
+	cmd := exec.CommandContext(ctx, bins.noiseshd, args...)
+	cmd.Env = append(xdgEnv(f.serverCfg, filepath.Dir(f.serverCfg)), extraEnv...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		f.t.Fatalf("noiseshd still running after %v; it should have refused:\n%s", timeout, stderr.String())
+	}
+	return stderr.String(), err
 }

@@ -845,7 +845,8 @@ fatal) and reports a crypto failure on valid-sized input as `ok = false`,
 which fails one handshake rather than tearing the shared process down.
 
 Broker to transport: the broker sends one `config` (host key identity and
-the listener specs) before serving, then answers `authorize{user, scheme,
+the listener specs) before serving; the transport's first message is its
+`sandbox_status` (section 11.5); the broker then answers `authorize{user, scheme,
 key}` with `authorize_ok` carrying the transport's socketpair end, or
 `authorize_no`. A refusal is an ordinary reply, not a violation.
 
@@ -903,8 +904,53 @@ with this.
 | OpenBSD | `pledge("stdio")` | `pledge("stdio")` (compile-checked only) |
 | other | none (logged); outer containment only | none (logged) |
 
+Section 11.5 specifies how each role reports what it achieved and when
+the broker refuses to run.
+
 The session role is not sandboxed: it runs the user's own programs with the
 user's authority.
+
+### 11.5 Sandbox reports and policy
+
+Each sandboxed role (key, transport) verifies its own confinement after
+restricting itself and reports it once to the broker, right after start
+and before it serves anything, as `sandbox_status{role, mechanism, mode,
+reason, partial}` with `mode` one of `full`, `partial`, `none`. The
+transport sends it as its first message on the broker socket, which
+permits `sandbox_status` once and grants `authorize` only after the broker
+accepted the report; it starts accepting connections only after sending
+it. The key has a separate broker socket that carries this one message and
+is then closed.
+
+The report is verified, not inferred from the restriction call returning:
+
+| OS | mechanism | `full` means | otherwise |
+|---|---|---|---|
+| FreeBSD | `capsicum` | `cap_getmode` returns 1 and opening `/` is refused | `partial`, code `quic`, when a datagram listener keeps the transport out of capability mode |
+| Linux | `landlock` | `PR_GET_NO_NEW_PRIVS` is 1, the kernel reports a Landlock ABI ≥ 1 and opening `/` is refused | `partial`, code `no-landlock`, with no_new_privs and `RLIMIT_FSIZE=0` only |
+| OpenBSD | `pledge` | `pledge("stdio")` succeeded; a pledge cannot be queried, and a probe open would abort the process | — |
+| other | `none` | — | `none` |
+
+`NOISESH_NO_SANDBOX=1` makes every role report `none`.
+
+The broker logs each report at Info (Warn when less than full) and holds
+it to the server config's policy:
+
+```toml
+sandbox = "required"                        # default; or "best-effort"
+sandbox_allow_partial = ["transport-quic"]  # "<role>-<code>" acknowledgements
+```
+
+Under `required` the broker exits with an error, before serving any
+client, when a role reports `none`, or `partial` without its
+`<role>-<code>` in `sandbox_allow_partial`; `NOISESH_NO_SANDBOX=1` and
+`--no-privsep` are startup errors. An unknown acknowledgement is a startup
+error. Under `best-effort` every report is logged and the server runs. On
+FreeBSD a QUIC listener therefore needs `sandbox_allow_partial =
+["transport-quic"]` (and, recommended, a jail around the daemon); on a
+platform without a mechanism (macOS) the server needs `sandbox =
+"best-effort"`. From outside, FreeBSD's `procstat -s <pid>` shows `C` in
+the FLAGS column for a process in capability mode.
 
 ## 12. Agent protocol
 

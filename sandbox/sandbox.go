@@ -21,7 +21,8 @@ import (
 
 // EnvDisable turns the sandbox into a logged no-op when set to 1, for
 // diagnosing whether a confinement is what broke a role. It is not a
-// supported production setting.
+// supported production setting: under the broker's default
+// sandbox = "required" it is a startup error; only "best-effort" honours it.
 const EnvDisable = "NOISESH_NO_SANDBOX"
 
 // Descriptors are the live descriptor numbers a role keeps when it is
@@ -43,18 +44,97 @@ type Descriptors struct {
 	Datagram bool
 }
 
-// Restrict confines the calling process for the named role. It is
-// best-effort where the mechanism may be unavailable (Landlock on an old
-// kernel): such a case is logged and is not an error. A mechanism that is
-// present but fails to engage is an error, because the role expected to be
-// confined. role and log are for the warning lines only.
-func Restrict(role string, d Descriptors, log *slog.Logger) error {
+// Mode is how completely a role is confined, as the role itself observed
+// after Restrict.
+type Mode string
+
+const (
+	// ModeFull: the platform mechanism engaged and the role verified it
+	// (capability mode, an enforced Landlock domain, a successful pledge).
+	ModeFull Mode = "full"
+	// ModePartial: a weaker confinement only; Status.Partial names why.
+	ModePartial Mode = "partial"
+	// ModeNone: the role runs unconfined.
+	ModeNone Mode = "none"
+)
+
+// Mechanism names reported in Status.
+const (
+	MechanismCapsicum = "capsicum"
+	MechanismLandlock = "landlock"
+	MechanismPledge   = "pledge"
+	MechanismNone     = "none"
+)
+
+// Partial codes: the short reason a role is only partially confined. The
+// operator acknowledges one as "<role>-<code>" in the server config
+// (sandbox_allow_partial).
+const (
+	// PartialQUIC: a datagram (UDP/QUIC) listener keeps the FreeBSD
+	// transport out of capability mode; only descriptor rights are limited.
+	PartialQUIC = "quic"
+	// PartialNoLandlock: the Linux kernel offers no Landlock, so only
+	// no_new_privs and RLIMIT_FSIZE apply.
+	PartialNoLandlock = "no-landlock"
+)
+
+// PartialCodes lists every Partial code a role may report.
+var PartialCodes = []string{PartialQUIC, PartialNoLandlock}
+
+// Status is a role's own report of its confinement after Restrict. It is
+// verified where the platform allows it, by querying the kernel
+// (cap_getmode; the Landlock ABI and no_new_privs) and by a probe open of
+// "/" that must be refused, not inferred from Restrict having returned.
+type Status struct {
+	Mechanism string
+	Mode      Mode
+	// Reason is a human-readable detail for the log.
+	Reason string
+	// Partial is the code for ModePartial, empty otherwise.
+	Partial string
+}
+
+// probePath is opened after confinement to verify that no path is
+// reachable any more.
+const probePath = "/"
+
+// probeDenied reports whether opening probePath is refused, as it must be
+// once the filesystem is out of reach.
+func probeDenied() bool {
+	f, err := os.Open(probePath)
+	if err != nil {
+		return true
+	}
+	f.Close()
+	return false
+}
+
+// Restrict confines the calling process for the named role and returns
+// the confinement it then observes. A mechanism that may be unavailable
+// (Landlock on an old kernel) is reported as ModePartial and a platform
+// without one as ModeNone; neither is an error here, the broker's sandbox
+// policy decides. A mechanism that is present but fails to engage is an
+// error, because the role expected to be confined. role and log are for
+// the log lines only.
+func Restrict(role string, d Descriptors, log *slog.Logger) (Status, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
 	if os.Getenv(EnvDisable) == "1" {
 		log.Warn("sandbox disabled by environment", "role", role, "env", EnvDisable)
-		return nil
+		return Status{Mechanism: MechanismNone, Mode: ModeNone, Reason: "disabled by " + EnvDisable + "=1"}, nil
 	}
-	return restrict(role, d, log)
+	st, err := restrict(role, d, log)
+	if err != nil {
+		return Status{}, err
+	}
+	switch st.Mode {
+	case ModeFull:
+		log.Info("sandbox engaged", "role", role, "mechanism", st.Mechanism, "detail", st.Reason)
+	case ModePartial:
+		log.Warn("sandbox partial", "role", role, "mechanism", st.Mechanism, "partial", st.Partial, "reason", st.Reason)
+	default:
+		log.Warn("sandbox not engaged; role runs unconfined", "role", role, "reason", st.Reason)
+	}
+	return st, nil
 }

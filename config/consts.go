@@ -63,3 +63,15 @@ const (
 // DefaultAcceptEnv is the env allowlist when accept_env is absent:
 // GIT_PROTOCOL, which git sends with -o SendEnv=GIT_PROTOCOL.
 var DefaultAcceptEnv = []string{"GIT_PROTOCOL"}
+
+// Server sandbox policies (noiseshd.toml "sandbox").
+const (
+	// SandboxRequired refuses to run unless every sandboxed role reports
+	// full confinement, or a partial one the operator acknowledged in
+	// sandbox_allow_partial.
+	SandboxRequired = "required"
+	// SandboxBestEffort logs what each role reports and runs regardless.
+	SandboxBestEffort = "best-effort"
+	// DefaultSandbox is the policy when the key is absent.
+	DefaultSandbox = SandboxRequired
+)

@@ -46,6 +46,11 @@ type Supervisor struct {
 	userLookup *conn.UserAuthorizer
 
 	hostLinePrinted sync.Once
+
+	// sandbox is the policy the roles' SandboxStatus reports are held to.
+	sandbox sandboxPolicy
+	// refused carries the sandbox policy refusal that ends Run.
+	refused chan error
 }
 
 type boundListener struct {
@@ -68,7 +73,11 @@ func NewSupervisor(cfg *config.Server, log *slog.Logger) (*Supervisor, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Supervisor{cfg: cfg, log: log, scheme: f.Scheme, public: f.Pub, kind: f.Kind}
+	policy, err := newSandboxPolicy(cfg)
+	if err != nil {
+		return nil, err
+	}
+	s := &Supervisor{cfg: cfg, log: log, scheme: f.Scheme, public: f.Pub, kind: f.Kind, sandbox: policy, refused: make(chan error, len(SandboxedRoles))}
 	return s, nil
 }
 
@@ -141,7 +150,10 @@ func (s *Supervisor) Addrs() []string {
 	return out
 }
 
-// Run spawns the roles and serves authorizations until ctx ends.
+// Run spawns the roles and serves authorizations until ctx ends. Each
+// sandboxed role first reports its confinement; a report the sandbox
+// policy refuses ends Run with an ErrSandbox error before any client is
+// served.
 func (s *Supervisor) Run(ctx context.Context) error {
 	s.chooseAuthorizer()
 
@@ -152,7 +164,8 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	defer keyFile.Close()
 
 	// The transport and the key share a socketpair the broker keeps no end
-	// of; the broker and the transport share one the broker holds.
+	// of; the broker and the transport share one the broker holds, and the
+	// broker and the key one that carries the key's sandbox report only.
 	keyEndT, keyEndK, err := ipc.RawPair()
 	if err != nil {
 		return err
@@ -161,12 +174,19 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-
-	keyCmd, err := spawn(child{role: RoleKey, files: []*os.File{os.Stderr, keyFile, keyEndK}, verbose: s.Verbose})
+	keyStatus, keyStatusEnd, err := ipc.Pair()
 	if err != nil {
 		return err
 	}
+	defer keyStatus.Close()
+
+	keyCmd, err := spawn(child{role: RoleKey, files: []*os.File{os.Stderr, keyFile, keyEndK, keyStatusEnd}, verbose: s.Verbose})
+	if err != nil {
+		return err
+	}
+	defer kill(keyCmd)
 	keyEndK.Close()
+	keyStatusEnd.Close()
 	s.log.Info("spawned", "role", RoleKey, "pid", keyCmd.Process.Pid)
 
 	tFiles := []*os.File{os.Stderr, transEndB, keyEndT}
@@ -178,6 +198,7 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	defer kill(transCmd)
 	transEndB.Close()
 	keyEndT.Close()
 	s.closeListeners()
@@ -193,7 +214,15 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	go func() { transCmd.Wait(); exits <- RoleTransport }()
 
 	serveErr := make(chan error, 1)
-	go func() { serveErr <- ipc.Serve(brokerConn, s.table(), s.log) }()
+	go func() {
+		// The key's report comes first: the transport's report handler
+		// then decides with both in hand.
+		if err := s.keyStatus(keyStatus); err != nil {
+			serveErr <- err
+			return
+		}
+		serveErr <- ipc.Serve(brokerConn, s.table(), s.log)
+	}()
 
 	var err2 error
 	select {
@@ -203,9 +232,36 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	case err2 = <-serveErr:
 	}
 	brokerConn.Close()
-	kill(keyCmd)
-	kill(transCmd)
+	// A policy refusal also surfaces as an IPC violation; report the
+	// refusal itself.
+	select {
+	case err := <-s.refused:
+		return err
+	default:
+	}
 	return err2
+}
+
+// keyStatus reads the key role's one SandboxStatus and applies the policy.
+func (s *Supervisor) keyStatus(c *ipc.Conn) error {
+	var st SandboxStatus
+	if _, err := c.Expect(tSandboxStatus, &st); err != nil {
+		return fmt.Errorf("privsep: key sandbox status: %w", err)
+	}
+	return s.acceptStatus(RoleKey, st)
+}
+
+// acceptStatus checks that a report names the role whose socket carried
+// it and holds it to the sandbox policy, recording a refusal for Run.
+func (s *Supervisor) acceptStatus(role string, st SandboxStatus) error {
+	if st.Role != role {
+		return fmt.Errorf("privsep: %s role reported sandbox status as %q", role, st.Role)
+	}
+	if err := s.sandbox.check(st, s.log); err != nil {
+		s.refused <- err
+		return err
+	}
+	return nil
 }
 
 func kill(cmd *exec.Cmd) {
@@ -236,8 +292,22 @@ func (s *Supervisor) chooseAuthorizer() {
 	s.authorize = &conn.FileAuthorizer{User: u.Username, Path: filepath.Join(cdir, config.AuthorizedFile), UID: os.Getuid()}
 }
 
+// table is the transport's permitted requests: its SandboxStatus once,
+// and authorizations only after the policy accepted that report.
 func (s *Supervisor) table() ipc.Table {
-	return ipc.Table{tAuthorize: &ipc.Entry{Flags: ipc.Permit, Handler: s.handleAuthorize}}
+	t := ipc.Table{tAuthorize: &ipc.Entry{Handler: s.handleAuthorize}}
+	t[tSandboxStatus] = &ipc.Entry{Flags: ipc.Permit | ipc.Once, Handler: func(_ *ipc.Conn, body []byte, _ *os.File) error {
+		var st SandboxStatus
+		if err := ipc.Decode(body, &st); err != nil {
+			return err
+		}
+		if err := s.acceptStatus(RoleTransport, st); err != nil {
+			return err
+		}
+		t.Permit(tAuthorize)
+		return nil
+	}}
+	return t
 }
 
 // handleAuthorize authorizes a client and, on success, spawns its session
