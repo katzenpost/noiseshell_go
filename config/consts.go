@@ -1,0 +1,51 @@
+package config
+
+import "os"
+
+const (
+	// AppDir is the directory name under each XDG base directory.
+	AppDir = "noisesh"
+
+	// File and directory names under the config directory.
+	ClientConfigFile = "config.toml"
+	ProtocolsDir     = "protocols"
+	KnownHostsFile   = "known_hosts.toml"
+	AuthorizedFile   = "authorized.toml"
+	// KeysDir is under the data directory.
+	KeysDir = "keys"
+
+	// System-wide server locations.
+	SystemConfigDir  = "/etc/noisesh"
+	ServerConfigFile = "noiseshd.toml"
+	HostKeyFile      = "host_key"
+
+	// DefaultPort is 7447 and does not matter (PLAN D5): deployments
+	// should pick a fresh random high port and noisesh-keygen host add
+	// records whatever the operator chose.
+	DefaultPort = 7447
+
+	// XDG environment variables and their fallbacks relative to $HOME.
+	envConfigHome      = "XDG_CONFIG_HOME"
+	envDataHome        = "XDG_DATA_HOME"
+	envRuntimeDir      = "XDG_RUNTIME_DIR"
+	fallbackConfigHome = ".config"
+	fallbackDataHome   = ".local/share"
+
+	// ProtocolFileSuffix is appended to a protocol name for its file in
+	// ProtocolsDir.
+	ProtocolFileSuffix = ".toml"
+	// PrivateFileMode is used for known_hosts and authorized files, DirMode
+	// for directories created for them.
+	PrivateFileMode os.FileMode = 0o600
+	DirMode         os.FileMode = 0o700
+	// tempPattern names the uniquely created file written beside the
+	// target before rename (os.CreateTemp pattern, after the base name).
+	tempPattern = ".*.tmp"
+	// lockSuffix names the lock file beside known_hosts that serialises
+	// its load-modify-save updates across processes.
+	lockSuffix = ".lock"
+)
+
+// DefaultAcceptEnv is the env allowlist when accept_env is absent:
+// GIT_PROTOCOL, which git sends with -o SendEnv=GIT_PROTOCOL.
+var DefaultAcceptEnv = []string{"GIT_PROTOCOL"}

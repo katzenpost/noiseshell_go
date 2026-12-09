@@ -1,37 +1,197 @@
 package main
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
 	"github.com/spf13/cobra"
 
-	"github.com/katzenpost/noiseshell_go/internal/cli"
-	"github.com/katzenpost/noiseshell_go/internal/keyfile"
-)
-
-const (
-	flagScheme    = "scheme"
-	flagComment   = "comment"
-	flagKDFMemory = "kdf-memory"
-	flagKDFTime   = "kdf-time"
+	"github.com/katzenpost/noiseshell_go/config"
+	"github.com/katzenpost/noiseshell_go/keyfile"
 )
 
 func keyCommand() *cobra.Command {
 	key := &cobra.Command{Use: "key", Short: "identity and host key files"}
-
-	newCmd := &cobra.Command{
-		Use:   "new <file>",
-		Short: "generate a key pair for an hpqc KEM or NIKE scheme",
-		Args:  cobra.ExactArgs(1),
-		RunE:  cli.Stub,
-	}
-	newCmd.Flags().String(flagScheme, "", "hpqc scheme name (see noisesh-keygen protocol show)")
-	newCmd.Flags().String(flagComment, "", "comment stored in the key file")
-	newCmd.Flags().Int(flagKDFMemory, keyfile.DefaultArgon2MemoryKiB, "Argon2id memory in KiB")
-	newCmd.Flags().Int(flagKDFTime, keyfile.DefaultArgon2Time, "Argon2id passes")
-
-	key.AddCommand(newCmd,
-		&cobra.Command{Use: "pub <file>", Short: "print the public key in hpqc PEM", Args: cobra.ExactArgs(1), RunE: cli.Stub},
-		&cobra.Command{Use: "passwd <file>", Short: "change the passphrase of a key file", Args: cobra.ExactArgs(1), RunE: cli.Stub},
-		&cobra.Command{Use: "fingerprint <file>", Short: "print a key's fingerprint", Args: cobra.ExactArgs(1), RunE: cli.Stub},
-	)
+	key.AddCommand(keyNewCommand(), keyPubCommand(), keyPasswdCommand(), keyFingerprintCommand())
 	return key
+}
+
+// addKDFFlags registers --kdf-memory and --kdf-time and returns a reader.
+func addKDFFlags(cmd *cobra.Command) func() keyfile.KDFParams {
+	cmd.Flags().Uint32(flagKDFMemory, keyfile.DefaultArgon2MemoryKiB, "Argon2id memory in KiB")
+	cmd.Flags().Uint32(flagKDFTime, keyfile.DefaultArgon2Time, "Argon2id passes")
+	return func() keyfile.KDFParams {
+		m, _ := cmd.Flags().GetUint32(flagKDFMemory)
+		t, _ := cmd.Flags().GetUint32(flagKDFTime)
+		return keyfile.KDFParams{Time: t, MemoryKiB: m, Threads: keyfile.DefaultArgon2Threads}
+	}
+}
+
+func keyNewCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "new --kind kem|nike --scheme <hpqc name> [--out <file>]",
+		Short: "generate a key pair for an hpqc KEM or NIKE scheme",
+		Long: `new generates a key pair, encrypts the private half under a passphrase
+(Argon2id + XChaCha20-Poly1305) and writes <file> plus <file>.pub in hpqc's
+public key PEM format. Without --out the file is
+$XDG_DATA_HOME/noisesh/keys/id_<scheme>.`,
+		Args: cobra.NoArgs,
+	}
+	kdf := addKDFFlags(cmd)
+	pass := addPassFlags(cmd, flagPassFile, flagPassFD, flagNoPass, "passphrase")
+	cmd.Flags().String(flagKind, "", "key kind: "+keyfile.KindKEM+" or "+keyfile.KindNIKE)
+	cmd.Flags().String(flagScheme, "", "hpqc scheme name (kem/schemes or nike/schemes)")
+	cmd.Flags().String(flagOut, "", "private key file to write; the public key goes to <out>.pub")
+	cmd.Flags().String(flagComment, "", "comment stored in the key file")
+	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		kind, _ := cmd.Flags().GetString(flagKind)
+		scheme, _ := cmd.Flags().GetString(flagScheme)
+		out, _ := cmd.Flags().GetString(flagOut)
+		comment, _ := cmd.Flags().GetString(flagComment)
+		if kind == "" || scheme == "" {
+			return fmt.Errorf("--%s and --%s are required", flagKind, flagScheme)
+		}
+		k, err := keyfile.Generate(kind, scheme, nil)
+		if err != nil {
+			return err
+		}
+		k.Comment = comment
+		if out == "" {
+			if out, err = defaultKeyPath(k.Scheme); err != nil {
+				return err
+			}
+		}
+		p, err := pass().read(true, promptPassphrase)
+		if err != nil {
+			return err
+		}
+		f, err := keyfile.Encrypt(k, p, kdf(), nil)
+		if err != nil {
+			return err
+		}
+		if err := keyfile.Save(out, f); err != nil {
+			return err
+		}
+		pubPath, err := keyfile.SavePublic(out, &f.Header)
+		if err != nil {
+			return err
+		}
+		w := cmd.OutOrStdout()
+		fmt.Fprintf(w, "private key: %s\npublic key:  %s\nfingerprint: %s %s\n", out, pubPath, f.Fingerprint(), f.Scheme)
+		return nil
+	}
+	return cmd
+}
+
+func defaultKeyPath(scheme string) (string, error) {
+	data, err := config.DataDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(data, config.KeysDir, defaultKeyPrefix+strings.ToLower(scheme)), nil
+}
+
+func keyPubCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "pub <keyfile>",
+		Short: "print the public key in hpqc PEM (no passphrase needed)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			f, err := keyfile.Load(args[0])
+			if err != nil {
+				return err
+			}
+			pub, err := f.PublicPEM()
+			if err != nil {
+				return err
+			}
+			_, err = cmd.OutOrStdout().Write(pub)
+			return err
+		},
+	}
+}
+
+func keyFingerprintCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "fingerprint <keyfile|pubfile>",
+		Short: "print a key's fingerprint, scheme and comment",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			b, err := os.ReadFile(args[0])
+			if err != nil {
+				return err
+			}
+			w := cmd.OutOrStdout()
+			if f, err := keyfile.Decode(b); err == nil {
+				line := f.Fingerprint() + " " + f.Scheme
+				if f.Comment != "" {
+					line += " " + f.Comment
+				}
+				_, err = fmt.Fprintln(w, line)
+				return err
+			}
+			pubs, err := keyfile.ParsePublicPEMAnyKind(b)
+			if err != nil {
+				return err
+			}
+			pub := pubs[0]
+			line := keyfile.Fingerprint(pub.Scheme, pub.Public) + " " + pub.Scheme
+			if len(pubs) > 1 {
+				// The fingerprint is the same either way; the kind is not
+				// known from the file.
+				line += " (" + keyfile.ErrAmbiguous.Error() + ")"
+			}
+			_, err = fmt.Fprintln(w, line)
+			return err
+		},
+	}
+}
+
+func keyPasswdCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "passwd <keyfile>",
+		Short: "change the passphrase (and KDF parameters) of a key file",
+		Args:  cobra.ExactArgs(1),
+	}
+	kdf := addKDFFlags(cmd)
+	oldPass := addPassFlags(cmd, flagPassFile, flagPassFD, flagNoPass, "current passphrase")
+	newPass := addPassFlags(cmd, flagNewPassFile, flagNewPassFD, flagNewNoPass, "new passphrase")
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		path := args[0]
+		f, err := keyfile.Load(path)
+		if err != nil {
+			return err
+		}
+		op, err := oldPass().read(false, promptOld)
+		if err != nil {
+			return err
+		}
+		k, err := keyfile.Decrypt(f, op)
+		if err != nil {
+			return err
+		}
+		np, err := newPass().read(true, promptNew)
+		if err != nil {
+			return err
+		}
+		nf, err := keyfile.Encrypt(k, np, kdf(), nil)
+		if err != nil {
+			return err
+		}
+		// Write beside, then rename over the old file so a crash leaves
+		// one valid file.
+		tmp := path + ".tmp"
+		if err := keyfile.Save(tmp, nf); err != nil {
+			return err
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			os.Remove(tmp)
+			return err
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "passphrase changed: %s\n", path)
+		return nil
+	}
+	return cmd
 }

@@ -1,0 +1,302 @@
+package conn
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/katzenpost/noiseshell_go/config"
+	"github.com/katzenpost/noiseshell_go/keyfile"
+	"github.com/katzenpost/noiseshell_go/mux"
+	"github.com/katzenpost/noiseshell_go/mux/inbandmux"
+	"github.com/katzenpost/noiseshell_go/mux/nativemux"
+	"github.com/katzenpost/noiseshell_go/noise"
+	"github.com/katzenpost/noiseshell_go/protocol"
+	"github.com/katzenpost/noiseshell_go/transport"
+)
+
+// Errors of Dial and Accept.
+var (
+	// ErrHostKeyUnknown: the server is not in known_hosts and the policy
+	// forbids learning it.
+	ErrHostKeyUnknown = errors.New("conn: host key unknown; record it with noisesh-keygen host add or connect with -o StrictHostKeyChecking=accept-new")
+	// ErrHostKeyChanged: the server presented a key other than the pinned
+	// one. It wraps noise.ErrPeerStatic.
+	ErrHostKeyChanged = errors.New("conn: HOST KEY HAS CHANGED; the server is not the one recorded in known_hosts, or someone is in the middle")
+	// ErrHostKeyRejected: the Confirmer said no.
+	ErrHostKeyRejected = errors.New("conn: host key rejected")
+	// ErrHello: the client's first encrypted payload was not a Hello.
+	ErrHello = errors.New("conn: client sent no valid hello")
+	// ErrKeyScheme: a pinned or configured key is for another scheme than
+	// the protocol instance.
+	ErrKeyScheme = errors.New("conn: key scheme does not match the protocol instance")
+)
+
+// DialOptions configures Dial.
+type DialOptions struct {
+	// Registry maps Host.Transport to a constructor (transport/all).
+	Registry transport.Registry
+	// Host is the resolved [[host]] entry: address, transport, proxy.
+	Host config.Host
+	// Protocol is the instance named by the host entry.
+	Protocol protocol.Instance
+	// Identity is the client's static key.
+	Identity noise.StaticKey
+	// User is the account to log in as (noise.Hello).
+	User string
+	// KnownHosts is the pinned key store; nil pins nothing and records
+	// nothing (PolicyNone behaviour).
+	KnownHosts KnownHosts
+	// Policy is what to do with an unknown server key.
+	Policy HostKeyPolicy
+	// Confirm is consulted under PolicyAsk.
+	Confirm Confirmer
+	// Log receives debug lines; nil discards.
+	Log *slog.Logger
+}
+
+// Client is an authenticated connection from the initiator's side.
+type Client struct {
+	Mux     mux.Mux
+	Session *noise.Session
+	Conn    transport.Conn
+	// Caps is the transport's advisory characteristics.
+	Caps transport.Caps
+	// HostKey is the server's static public key, HostKeyNew whether this
+	// connection recorded it for the first time.
+	HostKey    []byte
+	HostKeyNew bool
+}
+
+// Close ends the connection.
+func (c *Client) Close() error { return c.Mux.Close() }
+
+// HandshakeTimeout derives the handshake deadline from the transport.
+func HandshakeTimeout(caps transport.Caps) time.Duration {
+	d := caps.RTTHint * HandshakeRTTFactor
+	if d < HandshakeTimeoutMin {
+		return HandshakeTimeoutMin
+	}
+	return d
+}
+
+func logger(l *slog.Logger) *slog.Logger {
+	if l == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return l
+}
+
+// Dial connects, handshakes and verifies the host key.
+func Dial(ctx context.Context, opts DialOptions) (*Client, error) {
+	log := logger(opts.Log)
+	if err := opts.Protocol.Validate(); err != nil {
+		return nil, err
+	}
+	scheme := opts.Protocol.Scheme()
+	if opts.Identity == nil {
+		return nil, errors.New("conn: no identity key")
+	}
+	name := opts.Host.Transport
+	if name == "" {
+		name = transport.DefaultName
+	}
+	ctor, err := opts.Registry.Lookup(name)
+	if err != nil {
+		return nil, err
+	}
+	tr, err := ctor(transport.Options{Proxy: opts.Host.Proxy})
+	if err != nil {
+		return nil, err
+	}
+
+	// Host key policy, before anything is sent.
+	var pinned []byte
+	var known *config.KnownHost
+	if opts.KnownHosts != nil {
+		if known, err = opts.KnownHosts.Lookup(opts.Host.Address); err != nil {
+			return nil, err
+		}
+	}
+	switch {
+	case known != nil:
+		if !equalFoldScheme(known.Scheme, scheme) {
+			return nil, fmt.Errorf("%w: known_hosts has a %s key for %s, the protocol uses %s", ErrKeyScheme, known.Scheme, opts.Host.Address, scheme)
+		}
+		pinned = known.Key
+	case opts.KnownHosts == nil || opts.Policy == PolicyNone:
+	case opts.Policy == PolicyStrict || (opts.Policy == PolicyAsk && opts.Confirm == nil):
+		return nil, fmt.Errorf("%w (%s, policy %s)", ErrHostKeyUnknown, opts.Host.Address, opts.Policy)
+	}
+
+	log.Debug("dialing", "transport", name, "address", opts.Host.Address)
+	tconn, err := tr.Dial(ctx, opts.Host.Address)
+	if err != nil {
+		return nil, err
+	}
+	hs, err := noise.Initiator(opts.Protocol, opts.Identity, pinned, tconn.Binding())
+	if err != nil {
+		tconn.Close()
+		return nil, err
+	}
+	payloads, err := noise.HelloPayloads(&noise.Hello{User: opts.User})
+	if err != nil {
+		tconn.Close()
+		return nil, err
+	}
+	caps := tconn.Caps()
+	if err := tconn.SetDeadline(time.Now().Add(HandshakeTimeout(caps))); err != nil {
+		tconn.Close()
+		return nil, err
+	}
+	// Cancelling ctx aborts the handshake; the result is ctx's error,
+	// not the protocol mismatch the closed connection would look like.
+	stop := context.AfterFunc(ctx, func() { tconn.Close() })
+	sess, _, err := noise.Run(hs, tconn, payloads)
+	stop()
+	if err != nil {
+		tconn.Close()
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, fmt.Errorf("conn: handshake with %s: %w", opts.Host.Address, cerr)
+		}
+		if errors.Is(err, noise.ErrPeerStatic) {
+			return nil, fmt.Errorf("%w: %s (pinned %s): %w", ErrHostKeyChanged, opts.Host.Address, keyfile.Fingerprint(scheme, pinned), err)
+		}
+		return nil, err
+	}
+	if err := tconn.SetDeadline(time.Time{}); err != nil {
+		tconn.Close()
+		sess.Reset()
+		return nil, err
+	}
+	fp := keyfile.Fingerprint(scheme, sess.PeerStatic)
+	log.Debug("handshake complete", "host_key", fp, "protocol", opts.Protocol.Name)
+
+	c := &Client{Session: sess, Conn: tconn, Caps: caps, HostKey: sess.PeerStatic}
+	if known == nil && opts.KnownHosts != nil && opts.Policy != PolicyNone {
+		if opts.Policy == PolicyAsk {
+			ok, err := opts.Confirm(opts.Host.Address, scheme, fp)
+			if err != nil || !ok {
+				tconn.Close()
+				sess.Reset()
+				if err != nil {
+					return nil, err
+				}
+				return nil, fmt.Errorf("%w: %s %s", ErrHostKeyRejected, opts.Host.Address, fp)
+			}
+		}
+		if err := opts.KnownHosts.Add(config.KnownHost{Address: opts.Host.Address, Scheme: scheme, Key: sess.PeerStatic}); err != nil {
+			tconn.Close()
+			sess.Reset()
+			return nil, err
+		}
+		c.HostKeyNew = true
+		log.Info("recorded new host key", "address", opts.Host.Address, "fingerprint", fp)
+	}
+	if c.Mux, err = newMux(tconn, sess); err != nil {
+		tconn.Close()
+		sess.Reset()
+		return nil, err
+	}
+	return c, nil
+}
+
+// newMux picks nativemux for a Multiplexed transport, inbandmux otherwise.
+func newMux(tconn transport.Conn, sess *noise.Session) (mux.Mux, error) {
+	if _, ok := tconn.(transport.Multiplexed); ok {
+		return nativemux.New(tconn, sess)
+	}
+	return inbandmux.New(tconn, sess), nil
+}
+
+// AcceptOptions configures Accept.
+type AcceptOptions struct {
+	Protocol protocol.Instance
+	// Static is the server's host key.
+	Static noise.StaticKey
+	// Authorizer decides whether the client may log in.
+	Authorizer Authorizer
+	// Log receives debug lines; nil discards.
+	Log *slog.Logger
+}
+
+// Server is an authenticated connection from the responder's side.
+type Server struct {
+	Mux     mux.Mux
+	Session *noise.Session
+	Conn    transport.Conn
+	Caps    transport.Caps
+	// User is the authorized account, ClientKey the client's static key.
+	User      string
+	ClientKey []byte
+}
+
+// Close ends the connection.
+func (s *Server) Close() error { return s.Mux.Close() }
+
+// Accept runs the responder handshake on an accepted transport connection,
+// authorizes the client and returns the Server. On any failure the
+// transport connection is closed.
+func Accept(ctx context.Context, tconn transport.Conn, opts AcceptOptions) (*Server, error) {
+	log := logger(opts.Log)
+	if err := opts.Protocol.Validate(); err != nil {
+		tconn.Close()
+		return nil, err
+	}
+	if opts.Authorizer == nil {
+		tconn.Close()
+		return nil, errors.New("conn: no authorizer")
+	}
+	hs, err := noise.Responder(opts.Protocol, opts.Static, tconn.Binding())
+	if err != nil {
+		tconn.Close()
+		return nil, err
+	}
+	caps := tconn.Caps()
+	if err := tconn.SetDeadline(time.Now().Add(HandshakeTimeout(caps))); err != nil {
+		tconn.Close()
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { tconn.Close() })
+	sess, payloads, err := noise.Run(hs, tconn, nil)
+	stop()
+	if err != nil {
+		tconn.Close()
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, fmt.Errorf("conn: handshake: %w", cerr)
+		}
+		return nil, err
+	}
+	fail := func(err error) (*Server, error) {
+		tconn.Close()
+		sess.Reset()
+		return nil, err
+	}
+	if err := tconn.SetDeadline(time.Time{}); err != nil {
+		return fail(err)
+	}
+	if len(payloads) <= noise.HelloMessageIndex {
+		return fail(fmt.Errorf("%w: %d payloads", ErrHello, len(payloads)))
+	}
+	hello, err := noise.UnmarshalHello(payloads[noise.HelloMessageIndex])
+	if err != nil {
+		return fail(fmt.Errorf("%w: %v", ErrHello, err))
+	}
+	scheme := opts.Protocol.Scheme()
+	fp := keyfile.Fingerprint(scheme, sess.PeerStatic)
+	if err := opts.Authorizer.Authorize(hello.User, scheme, sess.PeerStatic); err != nil {
+		log.Warn("refused", "user", hello.User, "key", fp, "remote", tconn.RemoteAddr(), "err", err)
+		return fail(err)
+	}
+	log.Info("authenticated", "user", hello.User, "key", fp, "remote", tconn.RemoteAddr())
+	s := &Server{Session: sess, Conn: tconn, Caps: caps, User: hello.User, ClientKey: sess.PeerStatic}
+	if s.Mux, err = newMux(tconn, sess); err != nil {
+		return fail(err)
+	}
+	return s, nil
+}
+
+func equalFoldScheme(a, b string) bool { return strings.EqualFold(a, b) }

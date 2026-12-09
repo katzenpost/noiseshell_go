@@ -704,8 +704,11 @@ Later implementations get their own repos, `noiseshell_lean` and then
 ```
 cmd/                 one subdirectory per CLI binary
   noisesh/  noiseshd/  noisesh-agent/  noisesh-keygen/
-internal/            protocol, frame, channel, transport/quic, privsep, sandbox,
-                     keyfile, config, agent, sshcompat, term
+protocol/ noise/ frame/ mux/ channel/ transport/ keyfile/ config/ agent/
+sshcompat/ term/ privsep/ sandbox/
+                     library packages at the module root: the public API that
+                     katzenpost and others import (github.com/katzenpost/noiseshell_go/<pkg>)
+internal/            cli, version: helpers for the binaries only
 docs/                design notes, protocol description, research notes
 completions/         bash, zsh, fish files generated at build time
 ```
@@ -748,7 +751,7 @@ Each phase ends with a PR per repo, tests, and README updates.
 | Phase | Deliverable | Proves |
 |---|---|---|
 | 0 | Repos, spec skeleton, READMEs, CI, cobra skeletons with completions | Conventions |
-| 1 | `internal/protocol` (TOML to protocol instance to nyquist handshake), frames, channels, key file format, `noisesh-keygen` | Agility by string |
+| 1 | `protocol` (TOML to protocol instance to nyquist handshake), frames, channels, key file format, `noisesh-keygen` | Agility by string |
 | 2 | `noisesh` and a single-process `noiseshd --no-privsep` over both MVP transports (`quic`, `tcp`, `socks`; tested against a local Tor onion service): exec, pty, exit status, ssh flag subset, connection master (first `noisesh` holds the connection, later ones pass fds over a unix socket and open a channel); rsync and git end-to-end tests | Drop-in compatibility; transport interface holds |
 | 3 | Four-process `noiseshd` with sandboxes; `noisesh-agent`; nyquist delegation | Authority separation |
 | 4 | File mode; port forwarding (`-L`, `-R`, `-D`); `pigeonhole` transport via the Go thin client to kpclientd | File protocol, forwarding, mixnet transport |
