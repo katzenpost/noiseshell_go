@@ -77,6 +77,9 @@ func New(conn transport.Conn, sess *noise.Session) *Mux {
 	if room := m.recordPlaintext - arrayHeaderMax - (frame.MaxFrameSize - frame.MaxPayload); room < m.maxData {
 		m.maxData = room
 	}
+	if m.maxData < 1 {
+		m.maxData = 1
+	}
 	m.loops.Add(2)
 	go m.sendLoop()
 	go m.recvLoop()
@@ -334,6 +337,15 @@ func (m *Mux) flushRecords(all bool) error {
 			m.pending = nil
 		}
 		partial := len(m.pending) == 0 || len(items) == 0
+		if partial && !all && len(items) > 0 {
+			// Put the frames back, uncounted; they wait for the clock.
+			m.pending = append(items, m.pending...)
+			for _, it := range items {
+				m.pendBytes += len(it)
+			}
+			m.mu.Unlock()
+			return nil
+		}
 		rekey := false
 		if len(items) > 0 {
 			m.sentSinceRekey += size
@@ -348,16 +360,6 @@ func (m *Mux) flushRecords(all bool) error {
 		}
 		m.mu.Unlock()
 		if len(items) == 0 {
-			return nil
-		}
-		if partial && !all {
-			// Put the frames back; they wait for the clock.
-			m.mu.Lock()
-			m.pending = append(items, m.pending...)
-			for _, it := range items {
-				m.pendBytes += len(it)
-			}
-			m.mu.Unlock()
 			return nil
 		}
 		ct, err := m.sess.Send.Encrypt(nil, nil, encodeBatch(items))
@@ -478,7 +480,7 @@ func (m *Mux) dispatchLocked(f frame.Frame) error {
 	switch f := f.(type) {
 	case *frame.OpenOK:
 		if ch.st.Phase == chanfsm.Opening {
-			ch.peerID, ch.sendWindow = f.PeerCh, f.Window
+			ch.peerID, ch.sendWindow, ch.peerWindow = f.PeerCh, f.Window, f.Window
 		}
 		return ch.stepLocked(chanfsm.Event{Kind: chanfsm.OpenOKReceived}, f)
 	case *frame.OpenErr:
@@ -530,7 +532,7 @@ func (in *incoming) decideLocked() (*channel, error) {
 		return nil, m.closeErr
 	}
 	ch := m.newChannelLocked(in.typ)
-	ch.peerID, ch.sendWindow = in.peerID, in.window
+	ch.peerID, ch.sendWindow, ch.peerWindow = in.peerID, in.window, in.window
 	if err := ch.stepLocked(chanfsm.Event{Kind: chanfsm.OpenReceived}, nil); err != nil {
 		return nil, err
 	}

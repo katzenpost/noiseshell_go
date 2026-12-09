@@ -231,3 +231,58 @@ func TestSessionExitOrder(t *testing.T) {
 	ma.SetTrace(tr.Record)
 	muxtest.SessionExitOrder(t, ma, mb, &tr)
 }
+
+// Credit is bounded by the window the peer announced, not by ours: a side
+// with a small window still takes the credit of a peer with a large one.
+func TestCreditBoundedByPeerWindow(t *testing.T) {
+	ma, mb, _, _ := pair(t, transport.Caps{})
+	ma.mu.Lock()
+	ma.window = 64 * 1024
+	ma.mu.Unlock()
+	a, b := muxtest.OpenPair(t, ma, mb, "file")
+	payload := bytes.Repeat([]byte{7}, 4*mux.InitialWindow)
+	go func() {
+		a.Write(payload)
+		a.CloseWrite()
+	}()
+	got, err := io.ReadAll(b)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("read %d bytes, err %v", len(got), err)
+	}
+}
+
+// A partial batch that waits for the clock is not counted toward the
+// rekey budget, and no rekey frame is queued with it.
+func TestPartialBatchNotCounted(t *testing.T) {
+	ma, _, _, _ := pair(t, transport.Caps{})
+	b, err := frame.Marshal(&frame.Ping{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ma.mu.Lock()
+	ma.rekeyInterval = 0 // every sent record would rekey
+	ma.pending = append(ma.pending, b)
+	ma.pendBytes += len(b)
+	ma.mu.Unlock()
+	if err := ma.flushRecords(false); err != nil {
+		t.Fatal(err)
+	}
+	ma.mu.Lock()
+	defer ma.mu.Unlock()
+	if ma.sentSinceRekey != 0 {
+		t.Fatalf("sentSinceRekey %d after a batch was put back", ma.sentSinceRekey)
+	}
+	if len(ma.pending) != 1 || !bytes.Equal(ma.pending[0], b) {
+		t.Fatalf("pending changed: %d frames", len(ma.pending))
+	}
+}
+
+// A tiny record size hint still leaves room for one byte of data.
+func TestMaxDataAtLeastOne(t *testing.T) {
+	for _, hint := range []int{1, 20, 40, 60} {
+		ma, _, _, _ := pair(t, transport.Caps{RecordSizeHint: hint})
+		if ma.maxData < 1 {
+			t.Fatalf("hint %d: maxData %d", hint, ma.maxData)
+		}
+	}
+}

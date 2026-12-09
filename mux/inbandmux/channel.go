@@ -32,6 +32,7 @@ type channel struct {
 
 	// Send side.
 	sendWindow uint32
+	peerWindow uint32 // the window the peer announced: credit never exceeds it
 
 	reqs    chan *mux.Request
 	waiters map[uint32]chan *frame.Reply
@@ -127,7 +128,7 @@ func (ch *channel) deliverLocked(payload frame.Frame) error {
 		ch.ebuf.Write(f.Bytes)
 		ch.cond.Broadcast()
 	case *frame.Credit:
-		if uint64(ch.sendWindow)+uint64(f.N) > uint64(m.window) {
+		if uint64(ch.sendWindow)+uint64(f.N) > uint64(ch.peerWindow) {
 			return fmt.Errorf("%w: credit overflow on channel %d", mux.ErrProtocol, ch.id)
 		}
 		ch.sendWindow += f.N
