@@ -39,4 +39,9 @@ const (
 	closeReason = "closed"
 	// networkUDP is the net package network name.
 	networkUDP = "udp"
+
+	// envDisableBufferWarning is quic-go's switch for the line it prints
+	// through the standard log package when the kernel refuses the UDP
+	// buffer size it asks for (its documented knob; see the package doc).
+	envDisableBufferWarning = "QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING"
 )

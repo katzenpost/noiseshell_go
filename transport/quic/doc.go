@@ -20,4 +20,12 @@
 //
 // Each Dial and Listen creates an explicit quic.Transport over its own UDP
 // socket (never quic.DialAddr), so phase 5 can add paths for roaming.
+//
+// quic-go asks the kernel for large UDP socket buffers and, when it gets
+// less (Linux's default net.core.rmem_max, for one), prints advice through
+// the standard log package, which for noisesh is the remote command's
+// stderr. New sets QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING=true unless the
+// environment already decides, so the line never mixes with remote output;
+// the tuning advice itself is at
+// https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes.
 package quic

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"os"
 	"sync"
 	"time"
 
@@ -33,6 +34,15 @@ var _ transport.Transport = (*Transport)(nil)
 
 // New is the registered constructor; Options are unused.
 func New(_ transport.Options) (transport.Transport, error) {
+	// quic-go reports an undersized UDP buffer through the standard log
+	// package, which on noisesh is the remote command's stderr. Operator
+	// tuning advice does not belong there; an operator who wants the
+	// line back sets the variable to false.
+	if _, set := os.LookupEnv(envDisableBufferWarning); !set {
+		if err := os.Setenv(envDisableBufferWarning, "true"); err != nil {
+			return nil, err
+		}
+	}
 	return &Transport{}, nil
 }
 
