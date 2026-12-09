@@ -730,6 +730,7 @@ README for each follows the katzenpost checklist: one audience, one sentence,
 licence, every command verified. Licence AGPL-3.0-only, matching hpqc.
 CLI framework: cobra, because it generates bash/zsh/fish completions natively.
 CI mirrors hpqc's (`go test ./...` on Linux, macOS, FreeBSD).
+Windows is not supported.
 
 ## 9. Changes to hpqc and nyquist
 

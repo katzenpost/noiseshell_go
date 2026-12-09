@@ -125,6 +125,8 @@ nothing yet (no other implementation exists). Test vectors: key files
 Known limitations: pqXX transcripts cannot be vectored until hpqc offers
 seeded encapsulation; the server serves only its own user; host keys must
 have an empty passphrase.
+Supported platforms: Linux, FreeBSD and the other BSDs, and macOS. Windows
+is not supported.
 
 ## Testing
 
