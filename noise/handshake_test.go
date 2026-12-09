@@ -253,16 +253,6 @@ func mustIni(t *testing.T) *Handshake {
 	return h
 }
 
-func TestSchemeTooLargeForRecords(t *testing.T) {
-	inst := protocol.Instance{Kind: protocol.KindPQNoise, KEM: "mceliece6960119", Cipher: protocol.CipherChaChaPoly, Hash: protocol.HashBLAKE2b}
-	if err := inst.Validate(); err != nil {
-		t.Skip("scheme not registered on this build")
-	}
-	if _, err := Responder(inst, staticFor(t, inst), nil); !errors.Is(err, ErrSchemeTooLarge) {
-		t.Fatalf("want ErrSchemeTooLarge, got %v", err)
-	}
-}
-
 var errRW = errors.New("transport broke")
 
 type failingRW struct{}

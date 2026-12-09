@@ -21,5 +21,7 @@
 // CipherState semantics: 64-bit nonce, Rekey) keyed from the raw Split keys,
 // because per-stream key derivation (StreamCipher, PLAN D1) needs the raw
 // keys and nyquist does not expose them. The handshake messages and
-// inbandmux records both carry a u16be length prefix.
+// inbandmux records both carry a u32be length prefix and may be up to
+// MaxMessageSize (4 MiB, above Noise's 65535 so that Classic McEliece
+// fits); record batching still targets DefaultRecordSize.
 package noise

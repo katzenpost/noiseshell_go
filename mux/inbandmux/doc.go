@@ -3,10 +3,11 @@
 // many channels, credit-based flow control per channel per direction, and
 // eof/eor half-close frames (PLAN sections 3.3, 3.3a, 3.3b).
 //
-// Wire format: record = u16be length || ciphertext, where ciphertext is
+// Wire format: record = u32be length || ciphertext, where ciphertext is
 // the Session's stream-0 CipherState encrypting (no associated data) one
 // CBOR array of frame envelopes (frame). Records are at most
-// MaxRecordSize bytes of ciphertext. A record whose batch ends with a
+// MaxRecordSize bytes of ciphertext; the sender batches up to
+// DefaultRecordPlaintext. A record whose batch ends with a
 // rekey frame is the last one under the sender's current key; the receiver
 // rekeys its receive state after processing that record.
 //

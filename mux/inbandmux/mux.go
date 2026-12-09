@@ -56,7 +56,7 @@ func New(conn transport.Conn, sess *noise.Session) *Mux {
 		window:          mux.InitialWindow,
 		collectionDelay: mux.CollectionDelay,
 		interval:        mux.SendInterval(conn.Caps()),
-		recordPlaintext: MaxRecordPlaintext,
+		recordPlaintext: DefaultRecordPlaintext,
 		maxData:         frame.MaxPayload,
 	}
 	if hint := conn.Caps().RecordSizeHint; hint > 0 && hint < MaxRecordSize {

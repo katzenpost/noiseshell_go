@@ -2,6 +2,7 @@ package noise
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -32,8 +33,9 @@ var (
 	// ErrKeyMismatch is a static key whose kind or scheme is not the
 	// instance's.
 	ErrKeyMismatch = errors.New("noise: static key does not match the protocol instance")
-	// ErrSchemeTooLarge is a KEM whose handshake messages cannot fit a
-	// u16-length-prefixed record.
+	// ErrSchemeTooLarge is a KEM whose handshake messages would exceed
+	// MaxMessageSize. No registered scheme does (TestAllSchemesFit); the
+	// check guards against a future one.
 	ErrSchemeTooLarge = errors.New("noise: scheme's handshake messages exceed MaxMessageSize")
 	// ErrHandshakeState is a WriteMessage or ReadMessage out of turn or
 	// after completion.
@@ -111,7 +113,7 @@ func newHandshake(inst protocol.Instance, static StaticKey, peerStatic, binding 
 	}
 	rec := &keyRecorder{Cipher: ciph}
 	proto := &nyquist.Protocol{Pattern: pat, Cipher: rec, Hash: hsh}
-	cfg := &nyquist.HandshakeConfig{Protocol: proto, Prologue: prologue, Rng: rng, IsInitiator: initiator}
+	cfg := &nyquist.HandshakeConfig{Protocol: proto, Prologue: prologue, Rng: rng, IsInitiator: initiator, MaxMessageSize: MaxMessageSize}
 
 	switch inst.Kind {
 	case protocol.KindNoise:
@@ -133,9 +135,7 @@ func newHandshake(inst protocol.Instance, static StaticKey, peerStatic, binding 
 		if !ok || kemschemes.ByName(b.Scheme()) != scheme {
 			return nil, fmt.Errorf("%w: instance needs a %s KEM key, key is %s %T", ErrKeyMismatch, scheme.Name(), static.Scheme(), static)
 		}
-		// The largest pqXX message carries one public key, one ciphertext
-		// and two AEAD tags, plus the payload.
-		if scheme.PublicKeySize()+scheme.CiphertextSize()+2*aeadOverheadMax > MaxMessageSize {
+		if MaxKEMHandshakeMessage(scheme.PublicKeySize(), scheme.CiphertextSize()) > MaxMessageSize {
 			return nil, fmt.Errorf("%w: %s public key %d + ciphertext %d bytes", ErrSchemeTooLarge, scheme.Name(), scheme.PublicKeySize(), scheme.CiphertextSize())
 		}
 		wrapped := &delegatingKEM{Scheme: scheme}
@@ -156,6 +156,20 @@ func newHandshake(inst protocol.Instance, static StaticKey, peerStatic, binding 
 
 // aeadOverheadMax is the tag size of both supported ciphers.
 const aeadOverheadMax = 16
+
+// MaxKEMHandshakeMessage is the size of the largest pqXX handshake message
+// with an empty payload: the third, which carries the encrypted ciphertext
+// to the responder's static key (skem), the encrypted initiator static key
+// (s) and the payload tag. The second (ekem, s) is one tag shorter.
+func MaxKEMHandshakeMessage(pkSize, ctSize int) int {
+	return ctSize + pkSize + 3*aeadOverheadMax
+}
+
+// MaxNIKEHandshakeMessage is the size of the largest XX handshake message
+// with an empty payload: the second (e, encrypted s, payload tag).
+func MaxNIKEHandshakeMessage(pkSize int) int {
+	return 2*pkSize + 2*aeadOverheadMax
+}
 
 // Done reports whether the handshake has completed successfully.
 func (h *Handshake) Done() bool { return h.sess != nil }
@@ -263,7 +277,7 @@ func (h *Handshake) finish() error {
 }
 
 // Run drives the handshake to completion over rw, framing every message
-// with a u16be length. payloads[i] is this side's i-th message payload
+// with a u32be length. payloads[i] is this side's i-th message payload
 // (missing entries are empty); the peer's payloads come back in order.
 func Run(h *Handshake, rw io.ReadWriter, payloads [][]byte) (*Session, [][]byte, error) {
 	var got [][]byte
@@ -303,25 +317,29 @@ func Run(h *Handshake, rw io.ReadWriter, payloads [][]byte) (*Session, [][]byte,
 	return h.Session(), got, nil
 }
 
-// WriteRecord writes a u16be length prefix and msg in one Write.
+// WriteRecord writes a u32be length prefix and msg in one Write.
 func WriteRecord(w io.Writer, msg []byte) error {
 	if len(msg) > MaxMessageSize {
 		return ErrMessageSize
 	}
 	buf := make([]byte, LengthPrefixSize+len(msg))
-	buf[0], buf[1] = byte(len(msg)>>8), byte(len(msg))
+	binary.BigEndian.PutUint32(buf, uint32(len(msg)))
 	copy(buf[LengthPrefixSize:], msg)
 	_, err := w.Write(buf)
 	return err
 }
 
-// ReadRecord reads one u16be-length-prefixed record.
+// ReadRecord reads one u32be-length-prefixed record. A length above
+// MaxMessageSize is rejected before anything is allocated.
 func ReadRecord(r io.Reader) ([]byte, error) {
 	var hdr [LengthPrefixSize]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return nil, err
 	}
-	n := int(hdr[0])<<8 | int(hdr[1])
+	n := binary.BigEndian.Uint32(hdr[:])
+	if n > MaxMessageSize {
+		return nil, fmt.Errorf("%w: record length %d", ErrMessageSize, n)
+	}
 	msg := make([]byte, n)
 	if _, err := io.ReadFull(r, msg); err != nil {
 		return nil, err

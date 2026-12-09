@@ -12,7 +12,7 @@ listed in section 8 and are generated and checked by every implementation.
 Design rationale lives in [../PLAN.md](../PLAN.md); this document records
 only what goes on the wire and on disk.
 
-Conventions: `u16be`/`u64be` are big-endian unsigned integers; `||` is
+Conventions: `u16be`/`u32be`/`u64be` are big-endian unsigned integers; `||` is
 byte concatenation; CBOR is always RFC 8949 core deterministic encoding on
 output and strictly decoded on input (no indefinite lengths, no tags, no
 duplicate keys, unknown map keys rejected, well-formed UTF-8).
@@ -83,10 +83,15 @@ during the handshake is reported the same way, since before any
 application byte that is the only thing it can mean.
 
 Framing on the transport stream: every handshake message is sent as
-`u16be length || message`, the same record shape as section 4. Noise's
-65535-byte message limit therefore also bounds the KEM: a scheme whose
-public key plus ciphertext plus two AEAD tags exceeds 65535 bytes is
-rejected before the handshake starts (`ErrSchemeTooLarge`).
+`u32be length || message`, the same record shape as section 4.
+`MaxMessageSize` is 4 MiB (4194304 bytes) instead of Noise's 65535, for
+handshake and transport messages alike, so that every hpqc KEM fits: the
+largest pqXX message (message 3: encrypted ciphertext, encrypted static
+public key, payload tag) of `mceliece8192128-X25519` is 1358144 bytes
+plus the payload. A receiver rejects a length above `MaxMessageSize`
+before reading the message. A KEM whose messages would not fit is
+rejected before the handshake starts (`ErrSchemeTooLarge`); no
+registered scheme is.
 
 Payloads: phase 1 sends empty payloads. Phase 2 puts the requested
 username in the initiator's first encrypted payload (message 3 of `XX`
@@ -188,14 +193,17 @@ On a bare stream (`tcp`, `socks`) all traffic after the handshake is a
 sequence of records:
 
 ```
-record     = u16be length || ciphertext      ; length = len(ciphertext) <= 65535
+record     = u32be length || ciphertext      ; length = len(ciphertext) <= MaxMessageSize (4 MiB)
 ciphertext = ENCRYPT(k_dir, n, ad = "", plaintext)
 plaintext  = CBOR array of frame             ; see below
 ```
 
 The nonce `n` is the sending cipher state's counter. A record carries any
 number of frames from any channels (the coalescer batches them, PLAN
-3.3a); the array has at most 16384 elements. A record whose last frame is
+3.3a); the array has at most 16384 elements. Senders batch frames into
+records of about 64 KiB (`DefaultRecordSize`, 65535 bytes of
+ciphertext) to keep latency and buffering low; receivers accept any
+record up to `MaxMessageSize`. A record whose last frame is
 `rekey` is the last under the current key (section 2).
 
 Frames:
