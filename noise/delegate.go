@@ -3,8 +3,10 @@ package noise
 import (
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/katzenpost/hpqc/kem"
+	"github.com/katzenpost/hpqc/util"
 	"github.com/katzenpost/nyquist/dh"
 
 	"github.com/katzenpost/noiseshell_go/agent"
@@ -48,7 +50,51 @@ func (r *remoteDH) DH(peer dh.PublicKey) ([]byte, error) {
 	if err != nil {
 		return nil, &backendError{err}
 	}
-	return out, nil
+	return rejectDegenerate(out)
+}
+
+// rejectDegenerate fails an all-zero DH output, which hpqc's DeriveSecret
+// returns for a low-order peer key and which nyquist (up to v0.0.13) mixes
+// into the chaining key unchecked. Defence in depth until a nyquist release
+// rejects it itself; afterwards nyquist's dh.ErrDegenerateSecret should be
+// mapped to ErrDegeneratePeerKey here too.
+func rejectDegenerate(ss []byte) ([]byte, error) {
+	if util.CtIsZero(ss) {
+		return nil, ErrDegeneratePeerKey
+	}
+	return ss, nil
+}
+
+// guardedDH wraps the nyquist DH so that the ephemeral keypairs it makes
+// also reject a degenerate output: in XX the ee token, the initiator's es
+// and the responder's se are computed with the local ephemeral, so a guard
+// on remoteDH alone would miss a low-order peer static key.
+type guardedDH struct{ dh.DH }
+
+func (g guardedDH) GenerateKeypair(rng io.Reader) (dh.Keypair, error) {
+	kp, err := g.DH.GenerateKeypair(rng)
+	if err != nil {
+		return nil, err
+	}
+	return guardedKeypair{kp}, nil
+}
+
+func (g guardedDH) ParsePrivateKey(data []byte) (dh.Keypair, error) {
+	kp, err := g.DH.ParsePrivateKey(data)
+	if err != nil {
+		return nil, err
+	}
+	return guardedKeypair{kp}, nil
+}
+
+type guardedKeypair struct{ dh.Keypair }
+
+func (k guardedKeypair) DH(peer dh.PublicKey) ([]byte, error) {
+	ss, err := k.Keypair.DH(peer)
+	if err != nil {
+		return nil, err
+	}
+	return rejectDegenerate(ss)
 }
 
 // delegatingKEM wraps an hpqc kem.Scheme so that Decapsulate with a

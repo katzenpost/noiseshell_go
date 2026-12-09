@@ -27,6 +27,15 @@ var (
 	// bytes: a different protocol instance, a different prologue (binding)
 	// or a tampered message all look the same to Noise.
 	ErrProtocolMismatch = errors.New("noise: protocol mismatch: the peer uses a different protocol instance or transport binding, or the message was tampered with")
+	// ErrDegeneratePeerKey is a DH that produced the all-zero shared
+	// secret: the peer sent a low-order (degenerate) public key. Like
+	// ErrProtocolMismatch it is the peer's fault, but it is deliberately
+	// not reported as one: an honest peer never sends such a key on any
+	// instance or binding, so it means a malicious or broken peer, not a
+	// configuration difference, and lumping it in with mismatches would
+	// hide that. It is reported from WriteMessage as well as ReadMessage,
+	// since the DH using a peer key may only happen when we next write.
+	ErrDegeneratePeerKey = errors.New("noise: peer sent a degenerate (low-order) public key: all-zero DH output")
 	// ErrPeerStatic is returned when a pinned peer static key does not
 	// match the one the handshake revealed.
 	ErrPeerStatic = errors.New("noise: peer static key does not match the pinned key")
@@ -125,7 +134,7 @@ func newHandshake(inst protocol.Instance, static StaticKey, peerStatic, binding 
 		if !ok || nikeschemes.ByName(b.Scheme()) != scheme {
 			return nil, fmt.Errorf("%w: instance needs a %s NIKE key, key is %s %T", ErrKeyMismatch, scheme.Name(), static.Scheme(), static)
 		}
-		impl := dh.FromNIKE(scheme)
+		impl := guardedDH{dh.FromNIKE(scheme)}
 		kp, err := newRemoteDH(impl, b)
 		if err != nil {
 			return nil, err
@@ -198,8 +207,13 @@ func (h *Handshake) WriteMessage(payload []byte) ([]byte, error) {
 		return nil, ErrHandshakeState
 	}
 	// Writing depends on nothing the peer sent that reading has not
-	// already accepted: a failure here is local (an oversize payload, the
-	// backend, the RNG), never a protocol mismatch.
+	// already accepted, except that a DH with a peer key read earlier may
+	// only happen now and find it degenerate: any other failure here is
+	// local (an oversize payload, the backend, the RNG), never a protocol
+	// mismatch.
+	if errors.Is(err, ErrDegeneratePeerKey) {
+		return nil, ErrDegeneratePeerKey
+	}
 	var be *backendError
 	if errors.As(err, &be) {
 		return nil, be
@@ -229,8 +243,12 @@ func (h *Handshake) ReadMessage(msg []byte) ([]byte, error) {
 }
 
 // classify maps a nyquist failure: our own backend's error stays what it
-// is; anything the peer's bytes caused is a protocol mismatch.
+// is; a degenerate peer key is ErrDegeneratePeerKey; anything else the
+// peer's bytes caused is a protocol mismatch.
 func (h *Handshake) classify(err error) error {
+	if errors.Is(err, ErrDegeneratePeerKey) {
+		return ErrDegeneratePeerKey
+	}
 	var be *backendError
 	if errors.As(err, &be) {
 		return be
