@@ -7,8 +7,10 @@ require (
 	github.com/katzenpost/hpqc v0.0.96
 	github.com/katzenpost/nyquist v0.0.13
 	github.com/pelletier/go-toml/v2 v2.4.3
+	github.com/quic-go/quic-go v0.66.0
 	github.com/spf13/cobra v1.10.2
-	golang.org/x/crypto v0.51.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0
 	golang.org/x/term v0.48.0
 )
 

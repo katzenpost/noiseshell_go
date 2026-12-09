@@ -1,0 +1,165 @@
+package quic
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"testing"
+	"time"
+
+	"github.com/katzenpost/noiseshell_go/transport"
+)
+
+func pair(t *testing.T) (transport.Conn, transport.Conn) {
+	t.Helper()
+	tr, err := New(transport.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	l, err := tr.Listen(ctx, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	accepted := make(chan transport.Conn, 1)
+	go func() {
+		c, err := l.Accept(ctx)
+		if err != nil {
+			t.Error(err)
+			accepted <- nil
+			return
+		}
+		accepted <- c
+	}()
+	c, err := tr.Dial(ctx, l.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := <-accepted
+	if s == nil {
+		t.FailNow()
+	}
+	t.Cleanup(func() { c.Close(); s.Close() })
+	return c, s
+}
+
+func TestLoopbackControlStreamAndBinding(t *testing.T) {
+	c, s := pair(t)
+	if len(c.Binding()) != ExporterLength || !bytes.Equal(c.Binding(), s.Binding()) {
+		t.Fatalf("binding %x vs %x", c.Binding(), s.Binding())
+	}
+	if c.Caps().RTTHint != RTTHint {
+		t.Fatalf("caps %+v", c.Caps())
+	}
+	// Conn.Write/Read are the control stream: the client opens, the server
+	// accepts, both see id 0.
+	if _, err := c.Write([]byte("m1")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 2)
+	if _, err := io.ReadFull(s, buf); err != nil || string(buf) != "m1" {
+		t.Fatalf("%q %v", buf, err)
+	}
+	if _, err := s.Write([]byte("m2")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != "m2" {
+		t.Fatalf("%q %v", buf, err)
+	}
+	if id := s.(*Conn).ctrl.ID(); id != ControlStreamID {
+		t.Fatalf("server control stream id %d", id)
+	}
+}
+
+func TestBindingsDifferPerConnection(t *testing.T) {
+	a, _ := pair(t)
+	b, _ := pair(t)
+	if bytes.Equal(a.Binding(), b.Binding()) {
+		t.Fatal("two connections share a binding")
+	}
+}
+
+func TestNativeStreamsHalfCloseAndIDs(t *testing.T) {
+	c, s := pair(t)
+	// The control stream must exist before channel streams are accepted.
+	if _, err := c.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	one := make([]byte, 1)
+	if _, err := io.ReadFull(s, one); err != nil {
+		t.Fatal(err)
+	}
+	mc, ms := c.(transport.Multiplexed), s.(transport.Multiplexed)
+	ctx := context.Background()
+	cs, err := mc.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cs.Write([]byte("data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	ss, err := ms.AcceptStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs.ID() != ss.ID() || cs.ID() == ControlStreamID {
+		t.Fatalf("ids %d %d", cs.ID(), ss.ID())
+	}
+	got, err := io.ReadAll(ss)
+	if err != nil || string(got) != "data" {
+		t.Fatalf("%q %v", got, err)
+	}
+	// Half-close: the other direction still works.
+	if _, err := ss.Write([]byte("back")); err != nil {
+		t.Fatal(err)
+	}
+	ss.CloseWrite()
+	got, err = io.ReadAll(cs)
+	if err != nil || string(got) != "back" {
+		t.Fatalf("%q %v", got, err)
+	}
+	// Server-opened streams have odd ids, distinct from the client's.
+	so, err := ms.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	so.Write([]byte("s"))
+	co, err := mc.AcceptStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if co.ID() != so.ID() || co.ID()%2 == 0 {
+		t.Fatalf("server stream id %d", co.ID())
+	}
+}
+
+func TestCloseUnblocksPeer(t *testing.T) {
+	c, s := pair(t)
+	c.Write([]byte("x"))
+	one := make([]byte, 1)
+	io.ReadFull(s, one)
+	c.Close()
+	if _, err := io.ReadFull(s, one); err == nil {
+		t.Fatal("read after peer close succeeded")
+	}
+}
+
+func TestDeadlineBeforeControlStream(t *testing.T) {
+	_, s := pair(t)
+	if err := s.SetDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	one := make([]byte, 1)
+	start := time.Now()
+	if _, err := s.Read(one); err == nil {
+		t.Fatal("read succeeded with nothing sent")
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("deadline ignored")
+	}
+}
