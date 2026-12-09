@@ -1,8 +1,13 @@
 package agent
 
+import "time"
+
 const (
 	// SocketName is the agent socket file inside the runtime directory.
 	SocketName = "agent.sock"
+	// EnvAuthSock overrides the agent socket path for the client, as
+	// SSH_AUTH_SOCK does for ssh.
+	EnvAuthSock = "NOISESH_AUTH_SOCK"
 	// MasterSocketPrefix prefixes the connection-master sockets noisesh
 	// creates in the runtime directory; the rest is a hash of
 	// (host, port, user, protocol).
@@ -10,4 +15,38 @@ const (
 
 	// BackendSoftKey is the only MVP key backend.
 	BackendSoftKey = "softkey"
+
+	// MaxMessage bounds one agent request or response (a KEM private key
+	// or ciphertext is a few KiB).
+	MaxMessage = 128 * 1024
+	// SocketMode is the agent socket's permission bits: owner only.
+	SocketMode = 0o600
+
+	// Operation codes on the wire.
+	opList      uint8 = 1
+	opAdd       uint8 = 2
+	opRemove    uint8 = 3
+	opRemoveAll uint8 = 4
+	opLock      uint8 = 5
+	opUnlock    uint8 = 6
+	opDH        uint8 = 7
+	opDecap     uint8 = 8
+
+	// ConfirmPrompt is shown on the controlling terminal for a --confirm
+	// key: the destination, the key fingerprint and the operation.
+	ConfirmPrompt = "noisesh-agent: allow use of key %s for %s (%s)? (yes/no) "
+	// confirmYes is the only accepted affirmative answer.
+	confirmYes = "yes"
+	// ttyPath is where a confirm prompt goes.
+	ttyPath = "/dev/tty"
+
+	// ReapInterval is how often the store removes expired identities even
+	// when idle.
+	ReapInterval = 30 * time.Second
+	// dialTimeout bounds a client's connect to the agent.
+	dialTimeout = 2 * time.Second
+
+	// kindKEM mirrors keyfile.KindKEM; the client only needs to tell a
+	// NIKE identity from a KEM one.
+	kindKEM = "kem"
 )
