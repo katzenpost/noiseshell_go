@@ -197,11 +197,47 @@ var (
 
 func newConn(qc *quicgo.Conn, qt *quicgo.Transport, client bool) (*Conn, error) {
 	st := qc.ConnectionState().TLS
-	b, err := st.ExportKeyingMaterial(ExporterLabel, nil, ExporterLength)
+	b, err := exportBinding(&st)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrNoBinding, err)
+		return nil, err
 	}
 	return &Conn{qc: qc, qt: qt, client: client, binding: b}, nil
+}
+
+// keyingExporter is the part of tls.ConnectionState the binding needs.
+type keyingExporter interface {
+	ExportKeyingMaterial(label string, context []byte, length int) ([]byte, error)
+}
+
+// exportBinding derives the channel binding. Every failure is ErrNoBinding
+// with the reason: the Noise handshake must not run unbound.
+func exportBinding(st keyingExporter) (b []byte, err error) {
+	defer func() {
+		// A tls.ConnectionState not produced by a completed handshake has
+		// no exporter and panics.
+		if r := recover(); r != nil {
+			b, err = nil, fmt.Errorf("%w: exporter %q: no TLS exporter (%v)", ErrNoBinding, ExporterLabel, r)
+		}
+	}()
+	b, err = st.ExportKeyingMaterial(ExporterLabel, nil, ExporterLength)
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("%w: exporter %q: %v", ErrNoBinding, ExporterLabel, err)
+	case len(b) != ExporterLength:
+		return nil, fmt.Errorf("%w: exporter %q gave %d bytes, want %d", ErrNoBinding, ExporterLabel, len(b), ExporterLength)
+	case allZero(b):
+		return nil, fmt.Errorf("%w: exporter %q output is all zero", ErrNoBinding, ExporterLabel)
+	}
+	return b, nil
+}
+
+func allZero(b []byte) bool {
+	for _, x := range b {
+		if x != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // control returns the control stream, opening (client) or accepting

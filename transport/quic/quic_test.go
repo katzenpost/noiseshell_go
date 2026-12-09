@@ -3,7 +3,10 @@ package quic
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -161,5 +164,41 @@ func TestDeadlineBeforeControlStream(t *testing.T) {
 	}
 	if time.Since(start) > 5*time.Second {
 		t.Fatal("deadline ignored")
+	}
+}
+
+type fakeExporter struct {
+	out []byte
+	err error
+}
+
+func (f fakeExporter) ExportKeyingMaterial(string, []byte, int) ([]byte, error) { return f.out, f.err }
+
+// TestBindingFailures: an unavailable exporter, one returning the wrong
+// length, or an all-zero output is ErrNoBinding with the reason, so the
+// handshake never runs without a channel binding.
+func TestBindingFailures(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		ex   fakeExporter
+		want string
+	}{
+		{"error", fakeExporter{err: errors.New("exporter unavailable before handshake completion")}, "exporter unavailable"},
+		{"short", fakeExporter{out: make([]byte, ExporterLength-1)}, "bytes"},
+		{"zero", fakeExporter{out: make([]byte, ExporterLength)}, "all zero"},
+	} {
+		_, err := exportBinding(c.ex)
+		if !errors.Is(err, ErrNoBinding) || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), ExporterLabel) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+	good := bytes.Repeat([]byte{7}, ExporterLength)
+	if b, err := exportBinding(fakeExporter{out: good}); err != nil || !bytes.Equal(b, good) {
+		t.Fatalf("good exporter: %x %v", b, err)
+	}
+	// A TLS state with no exporter at all (never from a completed
+	// handshake) is an error too, not a panic.
+	if _, err := exportBinding(&tls.ConnectionState{}); !errors.Is(err, ErrNoBinding) {
+		t.Fatalf("zero TLS state: %v", err)
 	}
 }
