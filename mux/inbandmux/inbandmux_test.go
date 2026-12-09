@@ -426,3 +426,35 @@ func TestOpenAbandoned(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestRemainderAfterFullRecord enqueues frames one kick at a time until a
+// record is full: the coalescer sends the full record at once and must
+// still send the frame left over on the clock, though no kick is pending.
+func TestRemainderAfterFullRecord(t *testing.T) {
+	ma, mb, _, _ := pair(t, transport.Caps{})
+	ma.collectionDelay = 500 * time.Millisecond
+	a, b := openPair(t, ma, mb, "session")
+	ch := a.(*channel)
+	const part = 30000
+	payload := bytes.Repeat([]byte{9}, 3*part)
+	for i := 0; i < 3; i++ {
+		if err := ma.enqueue(&frame.Data{Ch: ch.peerID, Bytes: payload[i*part : (i+1)*part]}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond) // let the coalescer take this kick
+	}
+	got := make(chan error, 1)
+	go func() {
+		buf := make([]byte, len(payload))
+		_, err := io.ReadFull(b, buf)
+		got <- err
+	}()
+	select {
+	case err := <-got:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the frame after the full record was never sent")
+	}
+}

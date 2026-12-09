@@ -264,7 +264,12 @@ func (m *Mux) sendLoop() {
 					return
 				}
 				lastFlush = time.Now()
-				continue
+				// The partial rest stays pending; the kick that announced
+				// it may already have been consumed, so the clock must
+				// be armed for it here.
+				m.mu.Lock()
+				have = len(m.pending) > 0
+				m.mu.Unlock()
 			}
 			if have && timer == nil {
 				next := time.Now().Add(m.collectionDelay)
