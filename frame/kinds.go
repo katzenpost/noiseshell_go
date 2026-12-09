@@ -24,6 +24,7 @@ const (
 	KindPing        Kind = 15
 	KindPong        Kind = 16
 	KindEchoAck     Kind = 17
+	KindRefused     Kind = 18
 )
 
 // Frame is implemented by every frame struct.
@@ -135,6 +136,12 @@ type EchoAck struct {
 	InputSeq uint64 `cbor:"1,keyasint"`
 }
 
+// Refused is the server's only post-handshake message to a client it does
+// not authorize: the connection ends after it. It carries no reason on
+// purpose, so a probe learns neither whether the account exists nor which
+// key would have been accepted.
+type Refused struct{}
+
 // Kind implements Frame.
 func (Open) Kind() Kind { return KindOpen }
 
@@ -186,6 +193,9 @@ func (Pong) Kind() Kind { return KindPong }
 // Kind implements Frame.
 func (EchoAck) Kind() Kind { return KindEchoAck }
 
+// Kind implements Frame.
+func (Refused) Kind() Kind { return KindRefused }
+
 // newFrame returns an empty frame of the given kind, or nil if unknown.
 func newFrame(k Kind) Frame {
 	switch k {
@@ -223,6 +233,8 @@ func newFrame(k Kind) Frame {
 		return &Pong{}
 	case KindEchoAck:
 		return &EchoAck{}
+	case KindRefused:
+		return &Refused{}
 	}
 	return nil
 }

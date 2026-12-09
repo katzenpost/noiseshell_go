@@ -20,6 +20,10 @@ var (
 	// ErrProtocol is a peer violation: unknown channel, window overrun,
 	// malformed record. The connection is closed.
 	ErrProtocol = errors.New("mux: protocol violation")
+	// ErrRefused: the peer sent refused (the server did not authorize the
+	// client for the requested account) and the connection is closed. The
+	// server gives no reason, by design.
+	ErrRefused = errors.New("mux: authentication refused by the server")
 )
 
 // OpenError is the peer's open_err.

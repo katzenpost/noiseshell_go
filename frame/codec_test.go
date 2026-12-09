@@ -28,6 +28,7 @@ func allFrames() []Frame {
 		&Ping{},
 		&Pong{},
 		&EchoAck{Ch: 1, InputSeq: 1 << 40},
+		&Refused{},
 	}
 }
 
@@ -54,8 +55,8 @@ func TestRoundTrip(t *testing.T) {
 		}
 		seen[f.Kind()] = true
 	}
-	if len(seen) != int(KindEchoAck) {
-		t.Fatalf("test covers %d kinds, want %d", len(seen), KindEchoAck)
+	if len(seen) != int(KindRefused) {
+		t.Fatalf("test covers %d kinds, want %d", len(seen), KindRefused)
 	}
 }
 
@@ -68,6 +69,42 @@ func TestPingVector(t *testing.T) {
 	}
 	if hex.EncodeToString(b) != want {
 		t.Fatalf("ping vector %x want %s", b, want)
+	}
+}
+
+func TestRefusedVectorAndBatch(t *testing.T) {
+	// {0: 18, 1: {}}: an envelope of kind refused with an empty body map.
+	want := "a2001201a0"
+	b, err := Marshal(&Refused{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hex.EncodeToString(b) != want {
+		t.Fatalf("refused vector %x want %s", b, want)
+	}
+	// A batch of one is the array header 0x81 and the frame.
+	batch := EncodeBatch([][]byte{b})
+	if hex.EncodeToString(batch) != "81"+want {
+		t.Fatalf("batch %x", batch)
+	}
+	frames, err := DecodeBatch(batch)
+	if err != nil || len(frames) != 1 {
+		t.Fatalf("%v %v", frames, err)
+	}
+	if _, ok := frames[0].(*Refused); !ok {
+		t.Fatalf("%T", frames[0])
+	}
+	// Header sizes for one-byte and two-byte counts.
+	ping, _ := Marshal(&Ping{})
+	many := make([][]byte, 300)
+	for i := range many {
+		many[i] = ping
+	}
+	if got := EncodeBatch(many); len(got) != BatchHeaderMax+300*len(ping) || got[0] != 0x99 {
+		t.Fatalf("300-frame batch header %x len %d", got[:3], len(got))
+	}
+	if _, err := DecodeBatch([]byte{0x81, 0x01}); err == nil {
+		t.Fatal("malformed batch accepted")
 	}
 }
 

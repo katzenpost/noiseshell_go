@@ -105,12 +105,22 @@ Vector: `{0: "d"}` encodes as `a1006164`. Every other payload is empty.
 The hello is encrypted to the responder's keys and authenticated by the
 initiator's static key, so the server learns the requested user and the
 client identity together and decides authorization from both. A server
-that refuses closes the connection without sending anything after the
-handshake; the client sees its first channel open fail. Reference:
+that refuses sends exactly one record after the handshake, a batch of the
+single frame `refused` (section 4, kind 18) under its send key, and then
+closes; it says nothing else, so a client cannot tell a wrong key from a
+nonexistent account. A client that receives `refused` reports
+"authentication refused by <host>" and closes. The server keeps the
+connection open for up to `RefusedLinger` (5 s) waiting for that close,
+so the record is not lost in a transport close racing it. Reference:
 `noise/hello.go`, `conn`.
 
 Authentication is the static key; there is no signature anywhere. The
-initiator may pin the responder's static public key and fails with
+initiator verifies the responder's static key the moment message 2
+reveals it, before message 3 would carry the initiator's own static key:
+the known_hosts lookup, the `ask` prompt and a pin comparison all happen
+there, and a refusal closes the connection without sending message 3, so
+an impostor or unknown server never learns which client tried to connect.
+The initiator may pin the responder's static public key and fails with
 `ErrPeerStatic` if a different one is revealed. The result of a handshake
 is: the handshake hash `h`, the peer's static public key, and the two
 Split keys `k1` (initiator to responder) and `k2` (responder to
@@ -256,6 +266,7 @@ rekey        = {}                                         ; kind 14
 ping         = {}                                         ; kind 15
 pong         = {}                                         ; kind 16
 echo_ack     = {0: ch, 1: uint .size 8}                   ; kind 17; input sequence number
+refused      = {}                                         ; kind 18; server to client, once, then close
 
 window  = uint .size 4
 peer_ch = uint .size 4
@@ -274,9 +285,12 @@ one `reply` carrying the same `id`; ids are per channel per sender.
 sending `close` a side sends nothing further on that channel and ignores
 what still arrives for it until the peer's `close`; the peer drops the
 channel on receiving `close`.
-`echo_ack` is phase 5. A frame for an unknown channel, a window overrun, a
-`reply` to no request or a malformed record is a protocol violation and
-closes the connection.
+`echo_ack` is phase 5. `refused` is the server's only message to a client
+it does not authorize (section 2); it travels like any frame (in a record
+on the bare stream, on the control stream of nativemux) and the client
+closes the connection on receiving it. A frame for an unknown channel, a
+window overrun, a `reply` to no request or a malformed record is a
+protocol violation and closes the connection.
 
 Session request bodies (the `params` of `request` with these kinds):
 
@@ -456,8 +470,7 @@ Unknown-host policy follows OpenSSH's `StrictHostKeyChecking` (`-o`):
 `ask` (default; refuses without a terminal), `accept-new`, `yes`, `no`. A
 known address whose key differs is refused under every policy.
 
-`$XDG_CONFIG_HOME/noisesh/authorized.toml`, the static keys allowed to
-log in as the user whose directory holds it:
+`authorized.toml`, the static keys allowed to log in as one account:
 
 ```toml
 [[key]]
@@ -465,6 +478,20 @@ scheme  = "x25519"
 key     = "<base64>"
 comment = "laptop"  # optional
 ```
+
+Which file decides for the account `<user>` depends on how the server
+runs. A privileged `noiseshd` reads, in this order and the first one that
+exists wins: the operator's `/etc/noisesh/authorized.d/<user>.toml`, else
+the user's own `<home>/.config/noisesh/authorized.toml` (the XDG default
+path; the server cannot see the user's environment and honours nothing
+else). An unprivileged `noiseshd` serves only the account it runs as and
+reads that account's `$XDG_CONFIG_HOME/noisesh/authorized.toml`. In every
+case the file is read with sshd's strict modes: the file and the directory
+holding it must be owned by the account or by root and be neither group
+nor world writable, and the file must be a regular file; otherwise the
+file is ignored and the login refused. `<user>` must be a plain file name
+(no path separator, not starting with a dot) or it is treated as an
+unknown account. Reference: `conn.UserAuthorizer`, `conn.StrictModes`.
 
 The host line an operator publishes and `noisesh-keygen host add` reads
 (PLAN section 6):

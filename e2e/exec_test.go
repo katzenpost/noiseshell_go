@@ -61,9 +61,9 @@ func TestEnvAndConnectionFailures(t *testing.T) {
 	if r.code != 255 || len(r.stdout) != 0 {
 		t.Fatalf("unknown host: code %d stdout %q", r.code, r.stdout)
 	}
-	// Wrong user: the server refuses after the handshake.
+	// Wrong user: the server refuses after the handshake, saying only that.
 	r = f.noisesh(nil, "-l", "nobody-"+f.user, hostName, "true")
-	if r.code != 255 || len(r.stdout) != 0 {
+	if r.code != 255 || len(r.stdout) != 0 || !strings.Contains(string(r.stderr), "authentication refused by "+f.address) {
 		t.Fatalf("wrong user: code %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
 	}
 	// Strict checking against an address that is not pinned.

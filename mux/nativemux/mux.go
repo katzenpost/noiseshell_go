@@ -249,6 +249,8 @@ func (m *Mux) dispatchControl(f frame.Frame) error {
 		return m.ctrl.send(&frame.GlobalReply{ID: f.ID, OK: false})
 	case *frame.GlobalReply:
 		// None are outstanding; ignore.
+	case *frame.Refused:
+		return mux.ErrRefused
 	default:
 		return fmt.Errorf("%w: frame %T on the control stream", mux.ErrProtocol, f)
 	}

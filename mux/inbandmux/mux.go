@@ -472,6 +472,8 @@ func (m *Mux) dispatchLocked(f frame.Frame) error {
 	case *frame.EchoAck:
 		// Phase 5.
 		return nil
+	case *frame.Refused:
+		return mux.ErrRefused
 	}
 	ch, err := m.channelLocked(frameChannel(f))
 	if err != nil {
