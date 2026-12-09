@@ -365,8 +365,8 @@ exactly as in 4.1. Streams and frames:
   (`peer_ch` in `open_ok` too). The opener's first record is exactly one
   `open`; the acceptor's first record is exactly one `open_ok` or
   `open_err`, after which a refused stream is closed. Then `data`,
-  `stderr`, `eof`, `eor`, `close`, `request`, `reply` and `rekey` as in
-  4.1, so they stay ordered with the channel's data. `credit` is never
+  `stderr`, `eof`, `eor`, `close`, `request`, `reply`, `echo_ack` and
+  `rekey` as in 4.1, so they stay ordered with the channel's data. `credit` is never
   sent: flow control is the transport's, and a receiver stops reading
   records while it holds more than `InitialWindow` unread bytes for the
   channel. `close` is followed by the stream's half-close (FIN); a bare
@@ -377,6 +377,18 @@ A frame on the wrong stream, a first record that is not a single `open`,
 or a decryption failure is a protocol violation and closes the
 connection. Reference: `mux/nativemux`. Both multiplexers pass the same
 suite, `mux/muxtest`.
+
+**Roaming (phase 5c).** On `quic` the client may move the connection to a
+new local UDP socket at any time by QUIC connection migration (RFC 9000
+section 9: a new path is probed with PATH_CHALLENGE and switched to once
+validated); streams, cipher states and channels are unaffected, and the
+server needs nothing from this protocol to follow. `noisesh` does so, as
+mosh hops ports, when an interactive session has heard nothing from the
+server (no output, no `pong` to the `ping` it sends every 3 s) for 10 s,
+and again every 10 s while that lasts; after 6.5 s of silence it shows
+mosh's "Last contact N seconds ago" banner on the top row, which the
+next output takes down. Reference: `transport/quic` (`Conn.Migrate`),
+`session`, `predict`.
 
 ## 5. Channels
 
