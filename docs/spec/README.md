@@ -119,8 +119,11 @@ outputs, as Noise specifies).
 
 Rekey: a sender appends a `rekey` frame as the last frame of a record and
 replaces its sending key with `REKEY(k) = ENCRYPT(k, n = 2^64-1, ad = "",
-zeros[32])[0:32]`, nonce back to 0 (Noise 4.2 default); the receiver does
-the same to its receiving state after processing that record. The Go
+zeros[32])[0:32]`, and resets the nonce to 0; the receiver does the same to
+its receiving state after processing that record. Resetting the nonce
+deviates from Noise section 4.2, whose `Rekey()` leaves n unchanged. The
+deviation is deliberate and stays until a coordinated wire change with
+the Rust implementation; do not change one side alone. The Go
 implementation rekeys after `RekeyAfterBytes` = 1 GiB of plaintext per
 direction; a time budget is phase 2.
 
