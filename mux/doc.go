@@ -3,9 +3,10 @@
 // same Channel objects and passing the same test suite:
 //
 //   - nativemux: the transport Conn is Multiplexed (quic). Each channel is a
-//     transport stream with its own derived Noise keys; stream
-//     ControlStreamID carries open, close, requests and replies. Flow
-//     control and half-close are the transport's. Phase 2.
+//     transport stream with its own derived Noise keys carrying that
+//     channel's frames (open, data, stderr, eof, eor, close, request,
+//     reply); stream ControlStreamID carries ping, pong and global. Flow
+//     control is the transport's.
 //   - inbandmux: the transport is a bare stream (tcp, socks). All traffic
 //     is a sequence of Noise records, each carrying a batch of CBOR frames
 //     from any channels, with credit-based flow control per channel per

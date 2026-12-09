@@ -43,6 +43,7 @@ type Invocation struct {
 	LogFile      string // -E
 	Version      bool   // -V or --version
 	Help         bool   // -h or --help
+	PassphraseFD int    // --passphrase-fd N, NoFD when absent
 
 	// Ignored lists accepted ssh flags noisesh does not act on, with their
 	// arguments, for a warning under -v.
@@ -55,7 +56,7 @@ type Invocation struct {
 
 // Parse parses args (without argv[0]).
 func Parse(args []string) (*Invocation, error) {
-	inv := &Invocation{}
+	inv := &Invocation{PassphraseFD: NoFD}
 	endOfOptions := false
 	i := 0
 	for i < len(args) {
@@ -72,6 +73,23 @@ func Parse(args []string) (*Invocation, error) {
 		if a == longHelp || a == shortHelp {
 			inv.Help = true
 			return inv, nil
+		}
+		if v, ok := strings.CutPrefix(a, LongPassphraseFD); ok && (v == "" || v[0] == '=') {
+			if v == "" {
+				if i+1 >= len(args) {
+					return nil, fmt.Errorf("%w: %s requires an argument", ErrUsage, LongPassphraseFD)
+				}
+				v, i = args[i+1], i+1
+			} else {
+				v = v[1:]
+			}
+			fd, err := strconv.Atoi(v)
+			if err != nil || fd < 0 {
+				return nil, fmt.Errorf("%w: bad file descriptor %q", ErrUsage, v)
+			}
+			inv.PassphraseFD = fd
+			i++
+			continue
 		}
 		if len(a) < 2 || a[0] != '-' {
 			break

@@ -1,0 +1,30 @@
+package main
+
+// Policy strings of the client.
+const (
+	// optionSendEnv and optionStrictHostKeyChecking are the -o keys acted
+	// on; everything else is accepted and ignored.
+	optionSendEnv               = "SendEnv"
+	optionStrictHostKeyChecking = "StrictHostKeyChecking"
+
+	// defaultPolicy is StrictHostKeyChecking when -o does not set it: ssh's
+	// default, which prompts on a terminal and refuses without one.
+	defaultPolicy = "ask"
+
+	// identityPrefix is the default key file name prefix in
+	// $XDG_DATA_HOME/noisesh/keys: id_<scheme in lower case>, as
+	// noisesh-keygen writes it.
+	identityPrefix = "id_"
+
+	// ttyPath is where prompts go; stdin and stdout belong to the remote
+	// command.
+	ttyPath = "/dev/tty"
+	// maxPassphraseTries bounds interactive passphrase prompts.
+	maxPassphraseTries = 3
+	// maxPassphraseSize bounds a passphrase read from a descriptor.
+	maxPassphraseSize = 4096
+
+	promptPassphrase = "Enter passphrase for %s: "
+	promptHostKey    = "The authenticity of host %s cannot be established.\n%s key fingerprint is %s.\nAre you sure you want to continue connecting (yes/no)? "
+	answerYes        = "yes"
+)

@@ -1,9 +1,9 @@
 # noisesh protocol specification
 
-Status: phase 1 draft, 2026-12-08. Sections 1 to 4, 7 and 8 describe what
-the Go reference implementation puts on the wire and on disk today and are
-fixed by test vectors; sections 5 and 6 are still open. Nothing is frozen
-until phase 6 (PLAN section 10). This directory is the language-neutral
+Status: phase 2a draft, 2026-12-09. Sections 1 to 5 and 7 to 9 describe
+what the Go reference implementation puts on the wire and on disk today;
+sections 1 to 4 and 7 are fixed by test vectors. Section 6 is still open.
+Nothing is frozen until phase 6 (PLAN section 10). This directory is the language-neutral
 specification that `noiseshell_go`, `noiseshell_lean` and `noiseshell_rust`
 all implement (PLAN D6, section 13). Frame layouts are written in CDDL
 (RFC 8610). Test vectors live in the Go package `testdata` directories
@@ -93,9 +93,21 @@ before reading the message. A KEM whose messages would not fit is
 rejected before the handshake starts (`ErrSchemeTooLarge`); no
 registered scheme is.
 
-Payloads: phase 1 sends empty payloads. Phase 2 puts the requested
-username in the initiator's first encrypted payload (message 3 of `XX`
-and `pqXX`).
+Payloads: the initiator's first encrypted payload (its second message:
+message 3 of `XX` and of `pqXX`) is the hello, a CBOR map naming the
+account the client asks to log in as (PLAN section 4 step 1):
+
+```cddl
+hello = {0: user: tstr .size (1..256)}
+```
+
+Vector: `{0: "d"}` encodes as `a1006164`. Every other payload is empty.
+The hello is encrypted to the responder's keys and authenticated by the
+initiator's static key, so the server learns the requested user and the
+client identity together and decides authorization from both. A server
+that refuses closes the connection without sending anything after the
+handshake; the client sees its first channel open fail. Reference:
+`noise/hello.go`, `conn`.
 
 Authentication is the static key; there is no signature anywhere. The
 initiator may pin the responder's static public key and fails with
@@ -107,8 +119,11 @@ outputs, as Noise specifies).
 
 Rekey: a sender appends a `rekey` frame as the last frame of a record and
 replaces its sending key with `REKEY(k) = ENCRYPT(k, n = 2^64-1, ad = "",
-zeros[32])[0:32]`, nonce back to 0 (Noise 4.2 default); the receiver does
-the same to its receiving state after processing that record. The Go
+zeros[32])[0:32]`, and resets the nonce to 0; the receiver does the same to
+its receiving state after processing that record. Resetting the nonce
+deviates from Noise section 4.2, whose `Rekey()` leaves n unchanged. The
+deviation is deliberate and stays until a coordinated wire change with
+the Rust implementation; do not change one side alone. The Go
 implementation rekeys after `RekeyAfterBytes` = 1 GiB of plaintext per
 direction; a time budget is phase 2.
 
@@ -187,10 +202,17 @@ nonce starts at 0 and streams rekey independently. Fixed-input check:
 Reference: `noise/stream.go`; vectors: the `stream_keys` of
 `noise/testdata/handshake.json`.
 
-## 4. Records and frames (inbandmux)
+## 4. Records and frames
 
-On a bare stream (`tcp`, `socks`) all traffic after the handshake is a
-sequence of records:
+After the handshake every stream carries records. On a bare stream (`tcp`,
+`socks`) there is one stream and one multiplexer, inbandmux (4.1). On a
+transport with native streams (`quic`) there is one record stream per
+channel plus the control stream, nativemux (4.2). The record and frame
+encodings are the same; the two differ in which frames travel where.
+
+### 4.1 inbandmux
+
+On a bare stream all traffic after the handshake is a sequence of records:
 
 ```
 record     = u32be length || ciphertext      ; length = len(ciphertext) <= MaxMessageSize (4 MiB)
@@ -274,11 +296,64 @@ Reference: `frame`, `mux/inbandmux`, `channel`.
 Vectors: `ping` encodes as `a2000f01a0`; `exec{"ls"}` params as
 `a100626c73`; `exit_status{0}` as `a10000`.
 
+### 4.2 nativemux
+
+On a transport with native streams every transport stream carries records
+of the same shape as 4.1, encrypted with that stream's cipher states
+(section 3; the control stream uses `k1`, `k2`). Rekey works per stream
+exactly as in 4.1. Streams and frames:
+
+- **Control stream** (`ControlStreamID`, the stream the handshake ran on):
+  `ping`, `pong`, `global`, `global_reply`, `rekey`. No channel-scoped
+  frame travels here.
+- **Channel stream**: one per channel, opened by the side opening the
+  channel. Its id is the transport stream id, identical on both sides,
+  and is the channel id: the `ch` field of every frame on it carries it
+  (`peer_ch` in `open_ok` too). The opener's first record is exactly one
+  `open`; the acceptor's first record is exactly one `open_ok` or
+  `open_err`, after which a refused stream is closed. Then `data`,
+  `stderr`, `eof`, `eor`, `close`, `request`, `reply` and `rekey` as in
+  4.1, so they stay ordered with the channel's data. `credit` is never
+  sent: flow control is the transport's, and a receiver stops reading
+  records while it holds more than `InitialWindow` unread bytes for the
+  channel. `close` is followed by the stream's half-close (FIN); a bare
+  FIN from the peer counts as its `close`. The `window` field of `open`
+  and `open_ok` is informational.
+
+A frame on the wrong stream, a first record that is not a single `open`,
+or a decryption failure is a protocol violation and closes the
+connection. Reference: `mux/nativemux`. Both multiplexers pass the same
+suite, `mux/muxtest`.
+
 ## 5. Channels
 
 Channel types `session`, `file`, `direct_tcp`, `forwarded_tcp`; `session`
-requests are listed in section 4. Execution semantics (PTY allocation,
-exit status propagation, `echo_ack`) are phase 2 and 5. TODO.
+requests are listed in section 4. `file` is phase 4, the forwarding types
+are phase 4, `echo_ack` is phase 5.
+
+### 5.1 session
+
+Opened by the client with empty `params`. Requests, in the order a client
+sends them: any number of `env`, then exactly one of `exec` or `shell`.
+The server answers `env` with `true` when the name is on its allowlist
+(`accept_env`, default `GIT_PROTOCOL`) and `false` otherwise, and a
+client treats `false` as "ignored". A second `exec` or `shell`, a `pty`
+before phase 2b, `subsystem`, and `exit_status`/`exit_signal` from the
+client are answered `false`. `signal` is answered with whether the signal
+was delivered.
+
+`exec.command` runs as `<login shell> -c <command>`; `shell` runs the
+login shell. The client's channel data is the process's stdin, its
+`data` frames are stdout and `stderr` frames are stderr. Half-close: the
+client sends `eof` when its stdin ends and the server closes the
+process's stdin; when the process has exited and both pipes have drained
+the server sends `eof`, then one `exit_status` or `exit_signal` request,
+then `close`. A client therefore sees the exit request after the last
+output on both multiplexers. A client that closes the channel first
+receives no exit request; the server sends the process `SIGHUP`, then
+`SIGKILL` after `HangupGrace`. Exit codes a client reports: the status;
+`128 + signal number` for `exit_signal`; `255` when the channel ended
+without either (as ssh does). Reference: `session`.
 
 ## 6. File mode
 
@@ -338,6 +413,52 @@ Reference: `keyfile`; vectors: `keyfile/testdata/vectors.json`.
 | Handshake | `noise/testdata/handshake.json` | `XX` transcripts for `x25519_ChaChaPoly_BLAKE2b` and `x25519_AESGCM_SHA256` (with a binding): static private keys, RNG bytes consumed, messages, handshake hash, `k1`, `k2`; a `pqXX` entry with static keys and prologue only (section 2) |
 | Per-stream keys | same file, `stream_keys` | derived keys for stream ids 1, 2, 7, 2^32 in both directions |
 | Frames | section 4 | `ping`, `exec`, `exit_status` encodings |
+| Hello | section 2 | `{0: "d"}` |
 | File mode | | phase 4 |
 
 Regenerate with `go test ./keyfile ./noise -update`.
+
+## 9. Client and server files
+
+All TOML, strictly decoded (unknown keys are errors). Keys are base64
+(standard alphabet, padded) of the raw public key bytes; `scheme` is the
+canonical hpqc name. Reference: `config`.
+
+`$XDG_CONFIG_HOME/noisesh/known_hosts.toml`, the client's pinned host
+keys, one entry per dialed address (the `[[host]]` entry's `address`,
+`host:port`):
+
+```toml
+[[host]]
+address = "build.example.net:7447"
+scheme  = "x25519"
+key     = "<base64>"
+comment = ""        # optional
+```
+
+Unknown-host policy follows OpenSSH's `StrictHostKeyChecking` (`-o`):
+`ask` (default; refuses without a terminal), `accept-new`, `yes`, `no`. A
+known address whose key differs is refused under every policy.
+
+`$XDG_CONFIG_HOME/noisesh/authorized.toml`, the static keys allowed to
+log in as the user whose directory holds it:
+
+```toml
+[[key]]
+scheme  = "x25519"
+key     = "<base64>"
+comment = "laptop"  # optional
+```
+
+The host line an operator publishes and `noisesh-keygen host add` reads
+(PLAN section 6):
+
+```
+noisesh://host:port/#proto=<canonical protocol string>&key=<base64 or PEM public key>
+```
+
+The fragment is `application/x-www-form-urlencoded`, so `+`, `/` and `=`
+of the base64 are percent-encoded. `host add` pins the key under
+`host:port` and writes `protocols/<name>.toml` for the protocol string.
+`host add -` reads the line from stdin, for keys (Classic McEliece) whose
+line is too long for a command-line argument.

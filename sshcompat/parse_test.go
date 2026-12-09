@@ -16,7 +16,7 @@ func TestRsyncInvocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &Invocation{User: "user", Host: "host", Command: "rsync --server --sender -vlogDtpre.iLsfxCIvu . /src/"}
+	want := &Invocation{PassphraseFD: NoFD, User: "user", Host: "host", Command: "rsync --server --sender -vlogDtpre.iLsfxCIvu . /src/"}
 	if !reflect.DeepEqual(inv, want) {
 		t.Fatalf("got %+v\nwant %+v", inv, want)
 	}
@@ -30,7 +30,7 @@ func TestGitInvocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &Invocation{
+	want := &Invocation{PassphraseFD: NoFD,
 		User:    "user",
 		Host:    "host",
 		Port:    2222,
@@ -70,7 +70,7 @@ func TestClustersAndAttachedValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &Invocation{
+	want := &Invocation{PassphraseFD: NoFD,
 		User: "user", Host: "host", Port: 2222,
 		Verbose: 2, NoPTY: true, Quiet: true, ForceTTY: 2,
 		Identities: []string{"a", "b"},
@@ -103,7 +103,7 @@ func TestOtherFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &Invocation{Host: "host", StdioForward: "h:1", JumpHosts: "jump", Subsystem: true, NoCommand: true,
+	want := &Invocation{PassphraseFD: NoFD, Host: "host", StdioForward: "h:1", JumpHosts: "jump", Subsystem: true, NoCommand: true,
 		StdinNull: true, ConfigFile: "cfg", LogFile: "log", IPv6: true, Command: "sftp"}
 	if !reflect.DeepEqual(inv, want) {
 		t.Fatalf("got %+v\nwant %+v", inv, want)
@@ -178,5 +178,24 @@ func TestUsageErrors(t *testing.T) {
 				t.Fatalf("args %v: want ErrUsage, got %v", args, err)
 			}
 		})
+	}
+}
+
+func TestPassphraseFD(t *testing.T) {
+	inv, err := Parse([]string{"--passphrase-fd", "3", "-p", "22", "host", "cmd"})
+	if err != nil || inv.PassphraseFD != 3 || inv.Port != 22 || inv.Host != "host" || inv.Command != "cmd" {
+		t.Fatalf("%+v %v", inv, err)
+	}
+	inv, err = Parse([]string{"--passphrase-fd=4", "host"})
+	if err != nil || inv.PassphraseFD != 4 {
+		t.Fatalf("%+v %v", inv, err)
+	}
+	if inv, _ := Parse([]string{"host"}); inv.PassphraseFD != NoFD {
+		t.Fatal("default")
+	}
+	for _, bad := range [][]string{{"--passphrase-fd"}, {"--passphrase-fd=x", "host"}, {"--passphrase-fd", "-1", "host"}} {
+		if _, err := Parse(bad); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
 	}
 }

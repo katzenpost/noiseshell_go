@@ -1,7 +1,6 @@
 package all
 
 import (
-	"errors"
 	"strings"
 	"testing"
 
@@ -20,8 +19,8 @@ func TestRegistry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c(transport.Options{}); !errors.Is(err, transport.ErrNotImplemented) {
-			t.Fatalf("%s: want ErrNotImplemented, got %v", n, err)
+		if _, err := c(transport.Options{Proxy: "socks5://127.0.0.1:9050"}); err != nil {
+			t.Fatalf("%s: %v", n, err)
 		}
 	}
 	if _, err := r.Lookup(transport.DefaultName); err != nil {

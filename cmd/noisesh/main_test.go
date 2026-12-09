@@ -10,7 +10,7 @@ import (
 
 func TestPrintConfigExitsZero(t *testing.T) {
 	var out, errb bytes.Buffer
-	code := run([]string{"-G", "-p", "2222", "-o", "SendEnv=GIT_PROTOCOL", "user@host"}, &out, &errb)
+	code := run([]string{"-G", "-p", "2222", "-o", "SendEnv=GIT_PROTOCOL", "user@host"}, nil, &out, &errb)
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, errb.String())
 	}
@@ -24,9 +24,9 @@ func TestPrintConfigExitsZero(t *testing.T) {
 	}
 }
 
-func TestConnectNotImplementedExits255(t *testing.T) {
+func TestConnectWithoutConfigExits255(t *testing.T) {
 	var out, errb bytes.Buffer
-	code := run([]string{"-l", "user", "host", "rsync", "--server"}, &out, &errb)
+	code := run([]string{"-l", "user", "host", "rsync", "--server"}, nil, &out, &errb)
 	if code != sshcompat.ExitConnectionError {
 		t.Fatalf("exit %d", code)
 	}
@@ -37,18 +37,18 @@ func TestConnectNotImplementedExits255(t *testing.T) {
 
 func TestUsageErrorExits255(t *testing.T) {
 	var out, errb bytes.Buffer
-	if code := run([]string{"-p", "99999", "host"}, &out, &errb); code != sshcompat.ExitConnectionError {
+	if code := run([]string{"-p", "99999", "host"}, nil, &out, &errb); code != sshcompat.ExitConnectionError {
 		t.Fatalf("exit %d", code)
 	}
 }
 
 func TestVersionAndCompletion(t *testing.T) {
 	var out, errb bytes.Buffer
-	if code := run([]string{"--version"}, &out, &errb); code != 0 || !strings.HasPrefix(out.String(), "noisesh version ") {
+	if code := run([]string{"--version"}, nil, &out, &errb); code != 0 || !strings.HasPrefix(out.String(), "noisesh version ") {
 		t.Fatalf("exit %d out %q", code, out.String())
 	}
 	out.Reset()
-	if code := run([]string{"completion", "bash"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "noisesh") {
+	if code := run([]string{"completion", "bash"}, nil, &out, &errb); code != 0 || !strings.Contains(out.String(), "noisesh") {
 		t.Fatalf("exit %d, %q", code, errb.String())
 	}
 }

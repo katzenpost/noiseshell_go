@@ -31,6 +31,13 @@ const (
 	// mux answers ok=false.
 	RequestQueue = 16
 
+	// RekeyAfterBytes is the plaintext budget of a send cipher state before
+	// the mux appends a rekey frame and rekeys (PLAN section 3.2); far below
+	// the nonce limit. RekeyInterval is the time budget added in phase 2: a
+	// stream that has sent anything rekeys at least this often.
+	RekeyAfterBytes = 1 << 30
+	RekeyInterval   = time.Hour
+
 	// Open error codes (the open_err code field).
 	OpenErrUnknownType uint32 = 1
 	OpenErrRefused     uint32 = 2

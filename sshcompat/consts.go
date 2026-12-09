@@ -15,6 +15,11 @@ const (
 	longHelp    = "--help"
 	shortHelp   = "-h"
 	endOfOpts   = "--"
+	// LongPassphraseFD is the hidden noisesh-only option that reads the
+	// identity passphrase from a file descriptor (tests and scripts).
+	LongPassphraseFD = "--passphrase-fd"
+	// NoFD is Invocation.PassphraseFD when the option is absent.
+	NoFD = -1
 
 	// Port range accepted by -p; ssh fatals on 0.
 	minPort = 1

@@ -2,13 +2,9 @@ package transport
 
 import (
 	"context"
-	"errors"
 	"io"
 	"time"
 )
-
-// ErrNotImplemented is returned by every constructor until phase 2.
-var ErrNotImplemented = errors.New("transport: not implemented")
 
 // Caps describes a transport's advisory characteristics (PLAN D9).
 type Caps struct {

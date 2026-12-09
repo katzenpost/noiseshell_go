@@ -1,0 +1,332 @@
+package e2e
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/katzenpost/noiseshell_go/config"
+	"github.com/katzenpost/noiseshell_go/keyfile"
+	"github.com/katzenpost/noiseshell_go/transport"
+	"github.com/katzenpost/noiseshell_go/transport/socks/sockstest"
+)
+
+// Binaries built once by TestMain.
+var bins struct {
+	dir                       string
+	noisesh, noiseshd, keygen string
+	buildErr                  error
+}
+
+// fastKDF keeps key generation quick.
+var fastKDF = []string{"--kdf-memory", "1024", "--kdf-time", "1"}
+
+const (
+	protoName   = "test"
+	hostName    = "srv"
+	cmdTimeout  = 90 * time.Second
+	startupWait = 30 * time.Second
+	// maxArgLen is the longest host line passed as an argument; longer
+	// ones (Classic McEliece) go through stdin.
+	maxArgLen = 64 << 10
+)
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "noisesh-e2e-bin")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	bins.dir = dir
+	bins.noisesh = filepath.Join(dir, "noisesh")
+	bins.noiseshd = filepath.Join(dir, "noiseshd")
+	bins.keygen = filepath.Join(dir, "noisesh-keygen")
+	for name, out := range map[string]string{"noisesh": bins.noisesh, "noiseshd": bins.noiseshd, "noisesh-keygen": bins.keygen} {
+		cmd := exec.Command("go", "build", "-o", out, "../cmd/"+name)
+		if b, err := cmd.CombinedOutput(); err != nil {
+			bins.buildErr = fmt.Errorf("build %s: %v\n%s", name, err, b)
+			break
+		}
+	}
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+// protoSpec selects the protocol instance a fixture uses.
+type protoSpec struct {
+	kind, scheme, keyKind string
+}
+
+var (
+	classical = protoSpec{"noise", "x25519", "nike"}
+	pq        = protoSpec{"pqnoise", "MLKEM768-X25519", "kem"}
+	mceliece  = protoSpec{"pqnoise", "mceliece8192128-X25519", "kem"}
+)
+
+// fixture is one running noiseshd and a client configuration that reaches it.
+type fixture struct {
+	t         *testing.T
+	transport string
+	proto     protoSpec
+	serverCfg string // XDG_CONFIG_HOME of the server
+	clientCfg string // XDG_CONFIG_HOME of the client
+	clientDat string // XDG_DATA_HOME of the client
+	address   string // host:port the client dials
+	hostLine  string
+	user      string
+	proxy     *sockstest.Server
+	daemon    *exec.Cmd
+	daemonErr bytes.Buffer
+	logMu     sync.Mutex
+}
+
+func localUser(t *testing.T) string {
+	u, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.Username
+}
+
+// keygen runs noisesh-keygen with the given XDG config and data homes.
+func keygen(t *testing.T, cfgHome, dataHome string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command(bins.keygen, args...)
+	cmd.Env = xdgEnv(cfgHome, dataHome)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("noisesh-keygen %v: %v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
+// keygenStdin is keygen with stdin.
+func keygenStdin(t *testing.T, cfgHome, dataHome, stdin string, args ...string) {
+	t.Helper()
+	cmd := exec.Command(bins.keygen, args...)
+	cmd.Env = xdgEnv(cfgHome, dataHome)
+	cmd.Stdin = strings.NewReader(stdin)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("noisesh-keygen %v: %v\n%s", args, err, out)
+	}
+}
+
+// xdgEnv is a minimal environment with the XDG homes set.
+func xdgEnv(cfgHome, dataHome string) []string {
+	env := []string{"XDG_CONFIG_HOME=" + cfgHome, "XDG_DATA_HOME=" + dataHome, "SHELL=/bin/sh"}
+	for _, k := range []string{"HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "GOCACHE", "GOPATH", "GOMODCACHE", "GOFLAGS", "GOTOOLCHAIN", "GOPROXY", "CGO_ENABLED", "HIGHCTIDH_PORTABLE", "CC", "CGO_LDFLAGS", "CGO_CFLAGS"} {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
+}
+
+// start builds the server and client configuration, starts noiseshd and
+// records its host key on the client side.
+func start(t *testing.T, transportName string, proto protoSpec) *fixture {
+	t.Helper()
+	if bins.buildErr != nil {
+		t.Fatal(bins.buildErr)
+	}
+	root := t.TempDir()
+	f := &fixture{
+		t:         t,
+		transport: transportName,
+		proto:     proto,
+		serverCfg: filepath.Join(root, "server-config"),
+		clientCfg: filepath.Join(root, "client-config"),
+		clientDat: filepath.Join(root, "client-data"),
+		user:      localUser(t),
+	}
+	serverDir := filepath.Join(f.serverCfg, config.AppDir)
+	if err := os.MkdirAll(filepath.Join(serverDir, config.ProtocolsDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Host key and protocol file.
+	hostKey := filepath.Join(serverDir, config.HostKeyFile)
+	keygen(t, f.serverCfg, root, append([]string{"key", "new", "--kind", proto.keyKind, "--scheme", proto.scheme, "--out", hostKey, "--no-passphrase"}, fastKDF...)...)
+	protoArgs := []string{"protocol", "new", "--kind", proto.kind, "--name", protoName, "--out", filepath.Join(serverDir, config.ProtocolsDir, protoName+".toml")}
+	if proto.kind == "noise" {
+		protoArgs = append(protoArgs, "--nike", proto.scheme)
+	} else {
+		protoArgs = append(protoArgs, "--kem", proto.scheme)
+	}
+	keygen(t, f.serverCfg, root, protoArgs...)
+	// Client identity, authorized on the server.
+	idPath := filepath.Join(f.clientDat, config.AppDir, config.KeysDir, "id_"+strings.ToLower(proto.scheme))
+	keygen(t, f.clientCfg, f.clientDat, append([]string{"key", "new", "--kind", proto.keyKind, "--scheme", proto.scheme, "--out", idPath, "--no-passphrase"}, fastKDF...)...)
+	f.authorize(idPath + keyfile.PublicSuffix)
+
+	// Listener and, for socks, the proxy in front of a tcp listener.
+	listen, listenTransport := "127.0.0.1:0", transportName
+	switch transportName {
+	case transport.NameTCP:
+		listen = "tcp:127.0.0.1:0"
+	case transport.NameSOCKS:
+		listen, listenTransport = "tcp:127.0.0.1:0", transport.NameTCP
+		px, err := sockstest.Start()
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.proxy = px
+		t.Cleanup(func() { px.Close() })
+	}
+	serverToml := fmt.Sprintf("host_key = %q\nprotocols = %q\n\n[[listener]]\ntransport = %q\nlisten = %q\nprotocol = %q\n",
+		hostKey, filepath.Join(serverDir, config.ProtocolsDir), listenTransport, listen, protoName)
+	cfgPath := filepath.Join(serverDir, config.ServerConfigFile)
+	if err := os.WriteFile(cfgPath, []byte(serverToml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.startDaemon(cfgPath)
+
+	// Client side: pin the host key, write config.toml.
+	if len(f.hostLine) > maxArgLen {
+		keygenStdin(t, f.clientCfg, f.clientDat, f.hostLine, "host", "add", "-", "--name", protoName)
+	} else {
+		keygen(t, f.clientCfg, f.clientDat, "host", "add", f.hostLine, "--name", protoName)
+	}
+	clientToml := fmt.Sprintf("[defaults]\nprotocol = %q\n\n[[host]]\nname = %q\naddress = %q\ntransport = %q\nprotocol = %q\n", protoName, hostName, f.address, transportName, protoName)
+	if f.proxy != nil {
+		clientToml += fmt.Sprintf("proxy = %q\n", f.proxy.URL())
+	}
+	if err := os.WriteFile(filepath.Join(f.clientCfg, config.AppDir, config.ClientConfigFile), []byte(clientToml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// authorize appends the public key file to the server's authorized.toml.
+func (f *fixture) authorize(pubPath string) {
+	f.t.Helper()
+	b, err := os.ReadFile(pubPath)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	pub, err := keyfile.ParsePublicPEM(b, f.proto.keyKind)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	path := filepath.Join(f.serverCfg, config.AppDir, config.AuthorizedFile)
+	a, err := config.LoadAuthorized(path)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	a.Keys = append(a.Keys, config.AuthorizedKey{Scheme: pub.Scheme, Key: pub.Public, Comment: pubPath})
+	if err := config.SaveAuthorized(path, a); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// startDaemon runs noiseshd --no-privsep and waits for its host line.
+func (f *fixture) startDaemon(cfgPath string) {
+	f.t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, bins.noiseshd, "--config", cfgPath, "--no-privsep", "-v")
+	cmd.Env = xdgEnv(f.serverCfg, filepath.Dir(f.serverCfg))
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		f.t.Fatal(err)
+	}
+	f.daemon = cmd
+	f.t.Cleanup(func() {
+		cancel()
+		cmd.Wait()
+		if f.t.Failed() {
+			f.logMu.Lock()
+			f.t.Logf("noiseshd stderr:\n%s", f.daemonErr.String())
+			f.logMu.Unlock()
+		}
+	})
+	ready := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(stderr)
+		// A Classic McEliece host line is about 2 MB.
+		sc.Buffer(nil, 8<<20)
+		for sc.Scan() {
+			line := sc.Text()
+			f.logMu.Lock()
+			f.daemonErr.WriteString(line + "\n")
+			f.logMu.Unlock()
+			if hl, ok := strings.CutPrefix(line, "host line: "); ok {
+				select {
+				case ready <- hl:
+				default:
+				}
+			}
+		}
+	}()
+	select {
+	case f.hostLine = <-ready:
+	case <-time.After(startupWait):
+		f.t.Fatalf("noiseshd did not start:\n%s", f.daemonErr.String())
+	}
+	u, err := url.Parse(f.hostLine)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.address = u.Host
+	if _, _, err := net.SplitHostPort(f.address); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// result of one noisesh run.
+type result struct {
+	stdout, stderr []byte
+	code           int
+}
+
+// noisesh runs the client with stdin and returns its output and exit code.
+func (f *fixture) noisesh(stdin io.Reader, args ...string) result {
+	f.t.Helper()
+	return f.run(stdin, nil, bins.noisesh, args...)
+}
+
+// run executes a program with the client's XDG environment plus extra env.
+func (f *fixture) run(stdin io.Reader, extraEnv []string, prog string, args ...string) result {
+	f.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), cmdTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, prog, args...)
+	cmd.Env = append(xdgEnv(f.clientCfg, f.clientDat), extraEnv...)
+	cmd.Stdin = stdin
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err := cmd.Run()
+	code := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		f.t.Fatalf("%s %v: %v", prog, args, err)
+	}
+	return result{out.Bytes(), errb.Bytes(), code}
+}
+
+// dest is user@srv.
+func (f *fixture) dest() string { return f.user + "@" + hostName }
+
+// each runs fn for every transport with the classical protocol.
+func each(t *testing.T, fn func(t *testing.T, f *fixture)) {
+	for _, tr := range []string{transport.NameQUIC, transport.NameTCP, transport.NameSOCKS} {
+		t.Run(tr, func(t *testing.T) {
+			fn(t, start(t, tr, classical))
+		})
+	}
+}

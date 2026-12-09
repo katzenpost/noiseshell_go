@@ -1,8 +1,8 @@
 # noiseshell_go
 
-This README is for a contributor who wants to build the repository and
-follow the design as it is implemented. Operators and users have nothing to
-run yet.
+This README is for a contributor who wants to build the repository, run a
+server and a client on one machine, and follow the design as it is
+implemented. Operators have nothing to deploy yet.
 
 noiseshell_go is the Go reference implementation of noisesh, a remote shell
 and file transfer suite whose only security layer is a Noise or PQ Noise
@@ -13,52 +13,87 @@ rsync and git.
 
 ## Is it for you?
 
-Not yet for anything but reading and contributing. Phase 1 defines the
-protocol: key files, protocol instances, the Noise and PQ Noise handshake,
-per-stream keys and the in-band multiplexer are implemented and vectored,
-and `noisesh-keygen` works. There is no transport and no networking in
-this tree: nothing connects to anything yet. It does not
-implement the SSH protocol or SFTP, its config files are not OpenSSH's, and
-it has had no security review. If you need a remote shell today, use
-[OpenSSH](https://www.openssh.com/).
+Only for reading, contributing and trying on loopback. Phase 2a works end
+to end: `noiseshd --no-privsep` serves exec sessions over `quic`, `tcp`
+and `socks`, `noisesh` runs remote commands with ssh's flag subset, and
+rsync and git use it as their transport. There is no PTY yet (phase 2b),
+no privilege separation (the server runs every role in one process as the
+invoking user and serves only that account; phase 3), no file mode or
+port forwarding (phase 4). It does not implement the SSH protocol or SFTP,
+its config files are not OpenSSH's, and it has had no security review. If
+you need a remote shell today, use [OpenSSH](https://www.openssh.com/).
 
 ## Fastest path
 
 Requires Go 1.27 and a C compiler (hpqc's CTIDH legs are cgo). The first
-build compiles hpqc and takes a few minutes.
+build compiles hpqc and quic-go and takes a few minutes.
 
 ```sh
 git clone https://github.com/katzenpost/noiseshell_go
 cd noiseshell_go
 make build
-./bin/noisesh-keygen key new --kind kem --scheme MLKEM768-X25519 --out /tmp/id --no-passphrase
-./bin/noisesh-keygen key fingerprint /tmp/id
-./bin/noisesh-keygen protocol new --kind pqnoise --kem MLKEM768-X25519 --name pq --out /tmp/pq.toml
-./bin/noisesh-keygen protocol show /tmp/pq.toml   # Noise_pqXX_MLKEM768-X25519_ChaChaPoly_BLAKE2b
-./bin/noisesh -G -p 2222 user@example.net   # prints the resolved config, exits 0
+export PATH=$PWD/bin:$PATH
+
+# Server: a host key, a protocol file, a config with one listener.
+mkdir -p /tmp/srv/protocols
+noisesh-keygen key new --kind kem --scheme MLKEM768-X25519 --out /tmp/srv/host_key --no-passphrase
+noisesh-keygen protocol new --kind pqnoise --kem MLKEM768-X25519 --name pq --out /tmp/srv/protocols/pq.toml
+cat > /tmp/srv/noiseshd.toml <<'EOT'
+host_key  = "/tmp/srv/host_key"
+protocols = "/tmp/srv/protocols"
+[[listener]]
+transport = "quic"
+listen    = "127.0.0.1:7447"
+protocol  = "pq"
+EOT
+noiseshd --config /tmp/srv/noiseshd.toml --no-privsep &
+# prints:  host line: noisesh://127.0.0.1:7447/#key=...&proto=Noise_pqXX_...
+
+# Client (same user): an identity, authorize it, pin the host, name the host.
+noisesh-keygen key new --kind kem --scheme MLKEM768-X25519 --no-passphrase   # writes $XDG_DATA_HOME/noisesh/keys/id_mlkem768-x25519
+noisesh-keygen key pub ~/.local/share/noisesh/keys/id_mlkem768-x25519 > /tmp/me.pub
+noisesh-keygen host add 'noisesh://127.0.0.1:7447/#key=...&proto=...' --name pq   # paste the host line
+cat >> ~/.config/noisesh/config.toml <<'EOT'
+[[host]]
+name     = "local"
+address  = "127.0.0.1:7447"
+protocol = "pq"
+EOT
+# authorized.toml: the server reads $XDG_CONFIG_HOME/noisesh/authorized.toml of its own user
+printf '[[key]]\nscheme = "MLKEM768-X25519"\nkey = "%s"\n' "$(sed -n 2p /tmp/me.pub)" >> ~/.config/noisesh/authorized.toml
+
+noisesh local uname -a
+echo hello | noisesh local cat
+rsync -e noisesh -a ./docs/ local:/tmp/docs-copy/
+GIT_SSH_COMMAND=noisesh git clone ssh://local:7447/path/to/repo.git
 make test
 ```
 
-On FreeBSD `make` (bmake) and `gmake` both work; the Makefile avoids
-GNU-only syntax.
+(The `sed -n 2p` works for a one-line PEM body such as X25519; for longer
+keys join the body lines first.) On FreeBSD `make` (bmake) and `gmake`
+both work; the Makefile avoids GNU-only syntax.
 
 ## Map
 
-- `cmd/noisesh` — client; ssh flag subset parsed, `-G` implemented, connecting not yet.
-- `cmd/noiseshd` — server; `--config`, hidden `--role key|transport|session` dispatch, stub.
+- `cmd/noisesh` — client: `[user@]host [command]`, `-l -p -i -o SendEnv= -o StrictHostKeyChecking= -T -q -v -G -N -n -F`, hidden `--passphrase-fd`.
+- `cmd/noiseshd` — server: `--config`, `--no-privsep` (all roles in one process), hidden `--role` dispatch for phase 3.
 - `cmd/noisesh-agent` — identity key agent; stub.
-- `cmd/noisesh-keygen` — `key new|pub|passwd|fingerprint` and `protocol show|import|new` implemented; `host add` stub.
+- `cmd/noisesh-keygen` — `key new|pub|passwd|fingerprint`, `protocol show|import|new`, `host add`.
 - `protocol` — `[protocol]` table to canonical Noise string and back, validated against hpqc registries.
-- `noise` — XX / pqXX handshake from an instance via nyquist, Session, CipherState, per-stream keys; delegated static keys.
+- `noise` — XX / pqXX handshake from an instance via nyquist, Session, CipherState, per-stream keys, the hello payload.
 - `frame` — CBOR frame types, deterministic encoder, strict decoder.
-- `transport` — `Conn`, `Dialer`, `Listener`, `Multiplexed`, `Stream`, `Caps`; registry; `quic`, `tcp`, `socks` stubs.
-- `mux` — `Mux`, `Channel`, `Incoming` interfaces and the send clock; `inbandmux` implemented (records, coalescer, credit windows, half-close); `nativemux` stub.
-- `channel` — channel types, typed request bodies, type registry (session and file stubs).
-- `config` — TOML structs, strict decoding, XDG paths.
+- `transport` — `Conn`, `Dialer`, `Listener`, `Multiplexed`, `Stream`, `Caps`; registry; `quic` (quic-go, TLS exporter binding, native streams), `tcp` (tcp: and unix: listeners), `socks` (SOCKS5 dialer; `sockstest` server for tests).
+- `mux` — `Mux`, `Channel`, `Incoming` interfaces and the send clock; `inbandmux` (records with batched frames, credit windows); `nativemux` (one QUIC stream per channel); `muxtest` (the suite both pass).
+- `conn` — `Dial`/`Accept`: handshake, hello, known_hosts with StrictHostKeyChecking semantics, authorized.toml, mux selection.
+- `session` — the session channel: server (exec/shell/env/signal, exit status) and client (stdio piping, exit code).
+- `privsep` — the server roles as types: Broker, Key, Transport, Session; one process in phase 2.
+- `channel` — channel types, typed request bodies, type registry.
+- `config` — TOML structs, strict decoding, XDG paths, known_hosts and authorized files, host resolution.
 - `sshcompat` — ssh command-line parsing and `-G` output.
 - `keyfile` — Argon2id + XChaCha20-Poly1305 key files, hpqc public key PEM, fingerprints.
 - `agent` — key backend interfaces and the in-process softkey backend.
-- `privsep`, `sandbox`, `term` — responsibilities and constants, stubs.
+- `e2e` — end-to-end tests: built binaries over every transport, rsync, git.
+- `sandbox`, `term` — responsibilities and constants, stubs.
 - `internal/cli`, `internal/version` — shared cobra root and version string.
 - `docs/PLAN.md` — the design; `docs/research/` — the research behind it; `docs/spec/` — the wire and on-disk specification with CDDL and vectors.
 - `completions/` — generated bash, zsh and fish completions (`make completions`).
@@ -71,21 +106,26 @@ specification, with CDDL and test vectors as they appear, is
 
 ## Status
 
-Pre-alpha, phase 1 of the plan in `docs/PLAN.md`: protocol defined, no
-networking. Depends on hpqc v0.0.96 and nyquist v0.0.13. No security
-review. Interoperates with: nothing yet (no other implementation exists).
-Test vectors: key files (`keyfile/testdata`), XX handshake
-transcripts and per-stream keys (`noise/testdata`), frame
-encodings (`docs/spec/README.md` section 4). Known limitation: pqXX
-transcripts cannot be vectored until hpqc offers seeded encapsulation.
+Pre-alpha, phase 2a of the plan in `docs/PLAN.md`: exec sessions work
+end to end over `quic`, `tcp` and `socks` with rsync and git; no PTY, no
+privilege separation, no connection master yet. Depends on hpqc v0.0.96,
+nyquist v0.0.13, quic-go v0.66.0. No security review. Interoperates with:
+nothing yet (no other implementation exists). Test vectors: key files
+(`keyfile/testdata`), XX handshake transcripts and per-stream keys
+(`noise/testdata`), frame and hello encodings (`docs/spec/README.md`).
+Known limitations: pqXX transcripts cannot be vectored until hpqc offers
+seeded encapsulation; the server serves only its own user; host keys must
+have an empty passphrase.
 
 ## Testing
 
 ```sh
-make test      # go test ./...
+make test      # go test ./... (includes e2e: builds the binaries, runs rsync and git if installed)
 make vet       # go vet ./...
 make fmt-check # gofmt
 make lint      # golangci-lint if installed, otherwise skipped
+go test -race ./mux/... ./conn ./session
+NOISESH_TEST_TOR_SOCKS=127.0.0.1:9050 go test ./transport/socks -run TestTor   # against a running Tor
 ```
 
 CI runs the same on Ubuntu, macOS and FreeBSD (`.github/workflows/go.yml`).

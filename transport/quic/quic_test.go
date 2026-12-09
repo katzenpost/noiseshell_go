@@ -1,0 +1,278 @@
+package quic
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katzenpost/noiseshell_go/transport"
+)
+
+func pair(t *testing.T) (transport.Conn, transport.Conn) {
+	t.Helper()
+	tr, err := New(transport.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	l, err := tr.Listen(ctx, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	accepted := make(chan transport.Conn, 1)
+	go func() {
+		c, err := l.Accept(ctx)
+		if err != nil {
+			t.Error(err)
+			accepted <- nil
+			return
+		}
+		accepted <- c
+	}()
+	c, err := tr.Dial(ctx, l.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := <-accepted
+	if s == nil {
+		t.FailNow()
+	}
+	t.Cleanup(func() { c.Close(); s.Close() })
+	return c, s
+}
+
+func TestLoopbackControlStreamAndBinding(t *testing.T) {
+	c, s := pair(t)
+	if len(c.Binding()) != ExporterLength || !bytes.Equal(c.Binding(), s.Binding()) {
+		t.Fatalf("binding %x vs %x", c.Binding(), s.Binding())
+	}
+	if c.Caps().RTTHint != RTTHint {
+		t.Fatalf("caps %+v", c.Caps())
+	}
+	// Conn.Write/Read are the control stream: the client opens, the server
+	// accepts, both see id 0.
+	if _, err := c.Write([]byte("m1")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 2)
+	if _, err := io.ReadFull(s, buf); err != nil || string(buf) != "m1" {
+		t.Fatalf("%q %v", buf, err)
+	}
+	if _, err := s.Write([]byte("m2")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != "m2" {
+		t.Fatalf("%q %v", buf, err)
+	}
+	if id := s.(*Conn).ctrl.ID(); id != ControlStreamID {
+		t.Fatalf("server control stream id %d", id)
+	}
+}
+
+func TestBindingsDifferPerConnection(t *testing.T) {
+	a, _ := pair(t)
+	b, _ := pair(t)
+	if bytes.Equal(a.Binding(), b.Binding()) {
+		t.Fatal("two connections share a binding")
+	}
+}
+
+func TestNativeStreamsHalfCloseAndIDs(t *testing.T) {
+	c, s := pair(t)
+	// The control stream must exist before channel streams are accepted.
+	if _, err := c.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	one := make([]byte, 1)
+	if _, err := io.ReadFull(s, one); err != nil {
+		t.Fatal(err)
+	}
+	mc, ms := c.(transport.Multiplexed), s.(transport.Multiplexed)
+	ctx := context.Background()
+	cs, err := mc.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cs.Write([]byte("data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	ss, err := ms.AcceptStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs.ID() != ss.ID() || cs.ID() == ControlStreamID {
+		t.Fatalf("ids %d %d", cs.ID(), ss.ID())
+	}
+	got, err := io.ReadAll(ss)
+	if err != nil || string(got) != "data" {
+		t.Fatalf("%q %v", got, err)
+	}
+	// Half-close: the other direction still works.
+	if _, err := ss.Write([]byte("back")); err != nil {
+		t.Fatal(err)
+	}
+	ss.CloseWrite()
+	got, err = io.ReadAll(cs)
+	if err != nil || string(got) != "back" {
+		t.Fatalf("%q %v", got, err)
+	}
+	// Server-opened streams have odd ids, distinct from the client's.
+	so, err := ms.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	so.Write([]byte("s"))
+	co, err := mc.AcceptStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if co.ID() != so.ID() || co.ID()%2 == 0 {
+		t.Fatalf("server stream id %d", co.ID())
+	}
+}
+
+func TestCloseUnblocksPeer(t *testing.T) {
+	c, s := pair(t)
+	c.Write([]byte("x"))
+	one := make([]byte, 1)
+	io.ReadFull(s, one)
+	c.Close()
+	if _, err := io.ReadFull(s, one); err == nil {
+		t.Fatal("read after peer close succeeded")
+	}
+}
+
+func TestDeadlineBeforeControlStream(t *testing.T) {
+	_, s := pair(t)
+	if err := s.SetDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	one := make([]byte, 1)
+	start := time.Now()
+	if _, err := s.Read(one); err == nil {
+		t.Fatal("read succeeded with nothing sent")
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("deadline ignored")
+	}
+}
+
+type fakeExporter struct {
+	out []byte
+	err error
+}
+
+func (f fakeExporter) ExportKeyingMaterial(string, []byte, int) ([]byte, error) { return f.out, f.err }
+
+// TestBindingFailures: an unavailable exporter, one returning the wrong
+// length, or an all-zero output is ErrNoBinding with the reason, so the
+// handshake never runs without a channel binding.
+func TestBindingFailures(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		ex   fakeExporter
+		want string
+	}{
+		{"error", fakeExporter{err: errors.New("exporter unavailable before handshake completion")}, "exporter unavailable"},
+		{"short", fakeExporter{out: make([]byte, ExporterLength-1)}, "bytes"},
+		{"zero", fakeExporter{out: make([]byte, ExporterLength)}, "all zero"},
+	} {
+		_, err := exportBinding(c.ex)
+		if !errors.Is(err, ErrNoBinding) || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), ExporterLabel) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+	good := bytes.Repeat([]byte{7}, ExporterLength)
+	if b, err := exportBinding(fakeExporter{out: good}); err != nil || !bytes.Equal(b, good) {
+		t.Fatalf("good exporter: %x %v", b, err)
+	}
+	// A TLS state with no exporter at all (never from a completed
+	// handshake) is an error too, not a panic.
+	if _, err := exportBinding(&tls.ConnectionState{}); !errors.Is(err, ErrNoBinding) {
+		t.Fatalf("zero TLS state: %v", err)
+	}
+}
+
+// TestConcurrentStreamsBeforeControl opens many streams from both sides at
+// once on fresh connections, before either side touched the control
+// stream. Stream ids are assigned by QUIC (RFC 9000 section 2.1: the low
+// two bits are initiator and direction), not by quic-go convention; the
+// test asserts what the mux relies on: the control stream is id 0 on both
+// sides, every other stream has the initiator's parity, ids are distinct
+// and both ends see the same id for the same stream.
+func TestConcurrentStreamsBeforeControl(t *testing.T) {
+	const n = 32
+	c, s := pair(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	type opened struct {
+		id  uint64
+		err error
+	}
+	open := func(conn transport.Conn, results chan<- opened) {
+		st, err := conn.(transport.Multiplexed).OpenStream(ctx)
+		if err != nil {
+			results <- opened{err: err}
+			return
+		}
+		id := st.(interface{ ID() uint64 }).ID()
+		// The id travels in the data so the peer can compare.
+		_, err = st.Write([]byte{byte(id), byte(id >> 8)})
+		results <- opened{id: id, err: err}
+	}
+	accept := func(conn transport.Conn, results chan<- opened) {
+		st, err := conn.(transport.Multiplexed).AcceptStream(ctx)
+		if err != nil {
+			results <- opened{err: err}
+			return
+		}
+		var b [2]byte
+		if _, err := io.ReadFull(st, b[:]); err != nil {
+			results <- opened{err: err}
+			return
+		}
+		id := st.(interface{ ID() uint64 }).ID()
+		if uint64(b[0])|uint64(b[1])<<8 != id {
+			err = fmt.Errorf("stream %d carries the opener's id %d", id, uint64(b[0])|uint64(b[1])<<8)
+		}
+		results <- opened{id: id, err: err}
+	}
+	for _, dir := range []struct {
+		opener, acceptor transport.Conn
+		parity           uint64
+	}{{c, s, 0}, {s, c, 1}} {
+		opens, accepts := make(chan opened, n), make(chan opened, n)
+		for range n {
+			go open(dir.opener, opens)
+			go accept(dir.acceptor, accepts)
+		}
+		seen := map[uint64]bool{}
+		for range n {
+			o, a := <-opens, <-accepts
+			if o.err != nil || a.err != nil {
+				t.Fatalf("open %v accept %v", o.err, a.err)
+			}
+			if o.id == ControlStreamID || o.id%4 != dir.parity || seen[o.id] {
+				t.Fatalf("stream id %d (parity %d, control %d)", o.id, dir.parity, ControlStreamID)
+			}
+			seen[o.id] = true
+		}
+	}
+	for _, conn := range []transport.Conn{c, s} {
+		cs, err := conn.(*Conn).control()
+		if err != nil || cs.ID() != ControlStreamID {
+			t.Fatalf("control stream %v %v", cs, err)
+		}
+	}
+}

@@ -75,9 +75,9 @@ func (in Instance) Pattern() string {
 	return DefaultClassicalPattern
 }
 
-// scheme returns the KEM or NIKE name, whichever the kind uses, with the
-// registry's canonical spelling.
-func (in Instance) scheme() string {
+// Scheme returns the KEM or NIKE name, whichever the kind uses, with the
+// registry's canonical spelling. The instance must be valid.
+func (in Instance) Scheme() string {
 	if in.Kind == KindPQNoise {
 		return kemschemes.ByName(in.KEM).Name()
 	}
@@ -90,7 +90,7 @@ func (in Instance) String() (string, error) {
 	if err := in.Validate(); err != nil {
 		return "", err
 	}
-	fields := []string{stringPrefix, in.Pattern(), in.scheme(), in.Cipher, in.Hash}
+	fields := []string{stringPrefix, in.Pattern(), in.Scheme(), in.Cipher, in.Hash}
 	return strings.Join(fields, stringSeparator), nil
 }
 
