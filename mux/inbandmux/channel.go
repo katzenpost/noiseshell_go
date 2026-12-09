@@ -39,6 +39,7 @@ type channel struct {
 	outq   [][]byte
 	listed bool
 
+	marks   mux.EchoMarks // echo_ack positions in the data read buffer
 	reqs    chan *mux.Request
 	waiters map[uint32]chan *frame.Reply
 }
@@ -128,6 +129,7 @@ func (ch *channel) deliverLocked(payload frame.Frame) error {
 	switch f := payload.(type) {
 	case *frame.Data:
 		ch.rbuf.Write(f.Bytes)
+		ch.marks.Data(len(f.Bytes))
 		ch.cond.Broadcast()
 	case *frame.Stderr:
 		ch.ebuf.Write(f.Bytes)
@@ -181,25 +183,57 @@ func (ch *channel) creditLocked(n uint32) {
 	}
 }
 
-func (ch *channel) read(buf *bytes.Buffer, p []byte) (int, error) {
+// read takes buffered bytes from buf; on the data buffer it honours the
+// echo_ack markers (stopping at one not yet reported when marked) and
+// returns the newest marker passed.
+func (ch *channel) read(buf *bytes.Buffer, p []byte, marked bool) (int, uint64, error) {
 	m := ch.m
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for buf.Len() == 0 {
+	data := buf == &ch.rbuf
+	for buf.Len() == 0 && !(marked && ch.marks.Ready()) {
 		switch {
 		case m.isClosed():
-			return 0, m.closeErr
+			return 0, 0, m.closeErr
 		case !ch.st.Readable():
-			return 0, io.EOF
+			return 0, 0, io.EOF
 		}
 		ch.cond.Wait()
 	}
+	if marked {
+		p = p[:ch.marks.Limit(len(p))]
+	}
 	n, _ := buf.Read(p)
+	var ack uint64
+	if data {
+		ack = ch.marks.Consumed(n)
+	}
 	ch.creditLocked(uint32(n))
-	return n, nil
+	return n, ack, nil
 }
 
-func (ch *channel) Read(p []byte) (int, error) { return ch.read(&ch.rbuf, p) }
+func (ch *channel) Read(p []byte) (int, error) {
+	n, _, err := ch.read(&ch.rbuf, p, false)
+	return n, err
+}
+
+// ReadEchoAck implements mux.Channel.
+func (ch *channel) ReadEchoAck(p []byte) (int, uint64, error) { return ch.read(&ch.rbuf, p, true) }
+
+// EchoAck implements mux.Channel: the marker joins the channel's queue
+// behind the data written so far.
+func (ch *channel) EchoAck(seq uint64) error {
+	m := ch.m
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.isClosed() {
+		return m.closeErr
+	}
+	if err := ch.st.Writable(); err != nil {
+		return err
+	}
+	return m.enqueueChannelLocked(ch, &frame.EchoAck{Ch: ch.peerID, InputSeq: seq})
+}
 
 func (ch *channel) write(k frame.Kind, p []byte) (int, error) {
 	m := ch.m
@@ -234,7 +268,11 @@ func (ch *channel) Write(p []byte) (int, error) { return ch.write(frame.KindData
 // stderr is the extended-data view of a channel.
 type stderr struct{ ch *channel }
 
-func (s stderr) Read(p []byte) (int, error)  { return s.ch.read(&s.ch.ebuf, p) }
+func (s stderr) Read(p []byte) (int, error) {
+	n, _, err := s.ch.read(&s.ch.ebuf, p, false)
+	return n, err
+}
+
 func (s stderr) Write(p []byte) (int, error) { return s.ch.write(frame.KindStderr, p) }
 
 func (ch *channel) Stderr() io.ReadWriter { return stderr{ch} }
@@ -264,6 +302,7 @@ func (ch *channel) CloseRead() error {
 	err := ch.stepLocked(chanfsm.Event{Kind: chanfsm.LocalEOR}, nil)
 	if !ch.st.Readable() {
 		ch.rbuf.Reset()
+		ch.marks.Reset()
 		ch.ebuf.Reset()
 	}
 	return err

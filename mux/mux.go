@@ -57,6 +57,10 @@ type Mux interface {
 	// Globals delivers the peer's global requests; each must be answered
 	// with Reply. It is closed when the mux closes.
 	Globals() <-chan *Request
+	// Ping sends a ping and waits for the pong: a round trip that skips
+	// the send clock (phase 5: the round-trip estimate behind predictive
+	// echo, and the heartbeat).
+	Ping(ctx context.Context) error
 	// Flush sends what the coalescer holds. Only protocol boundaries call
 	// it (end of handshake payload, exit status); applications never do.
 	Flush() error
@@ -85,6 +89,15 @@ type Channel interface {
 	Stderr() io.ReadWriter
 	// Request sends a channel request and waits for the reply.
 	Request(ctx context.Context, kind string, params frame.Params) (ok bool, reply frame.Params, err error)
+	// EchoAck sends an echo_ack marker after the data written so far
+	// (phase 5b, spec 5.1): the output before it shows the effect of the
+	// peer's input up to byte seq. It waits for the send clock like data.
+	EchoAck(seq uint64) error
+	// ReadEchoAck is Read that also reports the peer's echo_ack markers
+	// at their place in the stream: it returns no data past a marker not
+	// yet reported, and ack is the newest marker passed by this call (0
+	// for none). It may return n == 0 with ack > 0.
+	ReadEchoAck(p []byte) (n int, ack uint64, err error)
 	// Requests delivers the peer's requests; each must be answered with
 	// Reply. The channel is closed when the Channel closes.
 	Requests() <-chan *Request

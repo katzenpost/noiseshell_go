@@ -25,7 +25,7 @@ func TestSendInterval(t *testing.T) {
 }
 
 // The control frames flush the coalescer at once; data, stderr, credit
-// and rekey wait for the clock; echo_ack is decided in phase 5b.
+// rekey and echo_ack (phase 5b: it rides with the output) wait for the clock.
 func TestFlushesNow(t *testing.T) {
 	now := map[frame.Kind]bool{
 		frame.KindOpen: true, frame.KindOpenOK: true, frame.KindOpenErr: true,

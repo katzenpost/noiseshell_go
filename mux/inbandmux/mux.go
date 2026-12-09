@@ -617,7 +617,16 @@ func (m *Mux) dispatchLocked(f frame.Frame) error {
 		m.pingWaiters = nil
 		return nil
 	case *frame.EchoAck:
-		// Phase 5.
+		// Placed in the data stream for ReadEchoAck (phase 5b); it has no
+		// part in the channel's lifecycle.
+		ch, err := m.channelLocked(f.Ch)
+		if err != nil {
+			return err
+		}
+		if ch.st.Readable() {
+			ch.marks.Mark(f.InputSeq)
+			ch.cond.Broadcast()
+		}
 		return nil
 	case *frame.Refused:
 		return mux.ErrRefused
@@ -742,6 +751,8 @@ func frameChannel(f frame.Frame) uint32 {
 	case *frame.Request:
 		return f.Ch
 	case *frame.Reply:
+		return f.Ch
+	case *frame.EchoAck:
 		return f.Ch
 	}
 	return 0

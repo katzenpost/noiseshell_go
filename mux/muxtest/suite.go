@@ -38,6 +38,7 @@ func Suite(t *testing.T, f Factory) {
 	t.Run("CloseFailsEverything", func(t *testing.T) { testCloseFailsEverything(t, f) })
 	t.Run("FramesAfterLocalClose", func(t *testing.T) { testFramesAfterLocalClose(t, f) })
 	t.Run("OpenAbandoned", func(t *testing.T) { testOpenAbandoned(t, f) })
+	t.Run("EchoAckInStreamOrder", func(t *testing.T) { testEchoAck(t, f) })
 }
 
 // Ctx returns a context bounded by Timeout.
@@ -528,5 +529,54 @@ func testGlobalRequest(t *testing.T, f Factory) {
 	}
 	if _, _, err := ma.Global(Ctx(t), "x", nil); err == nil {
 		t.Fatal("Global after Close succeeded")
+	}
+}
+
+// testEchoAck: echo_ack markers reach ReadEchoAck at their place in the
+// data stream, one with no data after it included, and plain Read skips
+// them (phase 5b).
+func testEchoAck(t *testing.T, f Factory) {
+	ma, mb := f(t)
+	a, b := OpenPair(t, ma, mb, "session")
+	a.Write([]byte("ab"))
+	a.EchoAck(5)
+	a.Write([]byte("cd"))
+	a.EchoAck(7)
+	ma.Flush()
+	buf := make([]byte, 64)
+	type step struct {
+		data string
+		ack  uint64
+	}
+	var got []step
+	for total := 0; total < 4 || len(got) == 0 || got[len(got)-1].ack != 7; {
+		n, ack, err := b.ReadEchoAck(buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		total += n
+		got = append(got, step{string(buf[:n]), ack})
+	}
+	// Reads may split the data further, but never across a marker.
+	var data string
+	var acks []uint64
+	for _, s := range got {
+		data += s.data
+		if s.ack != 0 {
+			acks = append(acks, s.ack)
+			if (s.ack == 5 && data != "ab") || (s.ack == 7 && data != "abcd") {
+				t.Fatalf("ack %d after %q: %v", s.ack, data, got)
+			}
+		}
+	}
+	if data != "abcd" || len(acks) != 2 {
+		t.Fatalf("%q %v", data, acks)
+	}
+	a.Write([]byte("e"))
+	a.EchoAck(9)
+	a.Write([]byte("f"))
+	ma.Flush()
+	if _, err := io.ReadFull(b, buf[:2]); err != nil || string(buf[:2]) != "ef" {
+		t.Fatalf("%q %v", buf[:2], err)
 	}
 }
