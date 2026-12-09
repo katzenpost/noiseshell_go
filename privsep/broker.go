@@ -197,8 +197,9 @@ func (b *Broker) acceptLoop(ctx context.Context, e *Endpoint, conns *sync.WaitGr
 	sess := &Session{
 		User: b.user.Username, Home: b.user.HomeDir, Shell: os.Getenv("SHELL"),
 		AcceptEnv: b.Config.EnvAccepted, Log: b.Log,
-		FileRoot: b.Config.File.RootFor(b.user.HomeDir),
-		File:     FilePolicy{ReadOnly: b.Config.File.ReadOnly, Allow: b.Config.File.Allow, Deny: b.Config.File.Deny},
+		FileRoot:   b.Config.File.RootFor(b.user.HomeDir),
+		File:       FilePolicy{ReadOnly: b.Config.File.ReadOnly, Allow: b.Config.File.Allow, Deny: b.Config.File.Deny},
+		Forwarding: forwardingPolicy(b.Config),
 	}
 	for {
 		c, err := e.Listener.Accept(ctx)

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/katzenpost/noiseshell_go/conn"
+	"github.com/katzenpost/noiseshell_go/forward"
 	"github.com/katzenpost/noiseshell_go/noise"
 	"github.com/katzenpost/noiseshell_go/privsep/relay"
 	"github.com/katzenpost/noiseshell_go/transport"
@@ -23,6 +24,8 @@ type SessionParams struct {
 	// the rest of the [file] table.
 	FileRoot string
 	File     FilePolicy
+	// Forwarding is the [forwarding] policy.
+	Forwarding forward.Policy
 }
 
 // runSession is the session role: it runs as the target user, receives the
@@ -57,7 +60,7 @@ func RunSession(ctx context.Context, p SessionParams, log *slog.Logger) error {
 		}
 		return false
 	}
-	s := &Session{User: p.User, Home: p.Home, Shell: p.Shell, AcceptEnv: accept, FileRoot: p.FileRoot, File: p.File, Log: log}
+	s := &Session{User: p.User, Home: p.Home, Shell: p.Shell, AcceptEnv: accept, FileRoot: p.FileRoot, File: p.File, Forwarding: p.Forwarding, Log: log}
 	// Once the connection is established, its end (the relay closing, the
 	// client hanging up) is the normal lifecycle, not an error to print.
 	if err := s.Run(ctx, srv); err != nil {

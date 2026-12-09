@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/katzenpost/noiseshell_go/config"
+	"github.com/katzenpost/noiseshell_go/forward"
 	"github.com/katzenpost/noiseshell_go/internal/cli"
 	"github.com/katzenpost/noiseshell_go/privsep"
 	"github.com/katzenpost/noiseshell_go/transport/all"
@@ -41,7 +42,7 @@ func main() {
 	root := cli.NewRoot(name, short, long)
 	var configPath, role, user, home, shell, fileRoot string
 	var acceptEnv, fileAllow, fileDeny []string
-	var noPrivsep, verbose, fileReadOnly bool
+	var noPrivsep, verbose, fileReadOnly, fwdLocal, fwdRemote, fwdGateway bool
 	root.Flags().StringVar(&configPath, flagConfig, filepath.Join(config.SystemConfigDir, config.ServerConfigFile), "server configuration file")
 	root.Flags().BoolVar(&noPrivsep, privsep.NoPrivsepFlag, false, "run every role in this process as the current user")
 	root.Flags().BoolVarP(&verbose, flagVerbose, "v", false, "debug logging")
@@ -54,7 +55,10 @@ func main() {
 	root.Flags().BoolVar(&fileReadOnly, privsep.FlagFileReadOnly, false, "file-mode read-only (internal)")
 	root.Flags().StringArrayVar(&fileAllow, privsep.FlagFileAllow, nil, "file-mode allowed ops (internal)")
 	root.Flags().StringArrayVar(&fileDeny, privsep.FlagFileDeny, nil, "file-mode denied ops (internal)")
-	for _, f := range []string{privsep.RoleFlag, privsep.FlagUser, privsep.FlagHome, privsep.FlagShell, privsep.FlagAcceptEnv, privsep.FlagFileRoot, privsep.FlagFileReadOnly, privsep.FlagFileAllow, privsep.FlagFileDeny} {
+	root.Flags().BoolVar(&fwdLocal, privsep.FlagForwardLocal, false, "allow direct_tcp (internal)")
+	root.Flags().BoolVar(&fwdRemote, privsep.FlagForwardRemote, false, "allow tcpip_forward (internal)")
+	root.Flags().BoolVar(&fwdGateway, privsep.FlagForwardGateway, false, "remote forwards may bind non-loopback (internal)")
+	for _, f := range []string{privsep.RoleFlag, privsep.FlagUser, privsep.FlagHome, privsep.FlagShell, privsep.FlagAcceptEnv, privsep.FlagFileRoot, privsep.FlagFileReadOnly, privsep.FlagFileAllow, privsep.FlagFileDeny, privsep.FlagForwardLocal, privsep.FlagForwardRemote, privsep.FlagForwardGateway} {
 		if err := root.Flags().MarkHidden(f); err != nil {
 			panic(err)
 		}
@@ -63,6 +67,7 @@ func main() {
 		return dispatch(role, configPath, noPrivsep, verbose, privsep.SessionParams{
 			User: user, Home: home, Shell: shell, AcceptEnv: acceptEnv,
 			FileRoot: fileRoot, File: privsep.FilePolicy{ReadOnly: fileReadOnly, Allow: fileAllow, Deny: fileDeny},
+			Forwarding: forward.Policy{AllowLocal: fwdLocal, AllowRemote: fwdRemote, GatewayPorts: fwdGateway},
 		})
 	}
 	if err := root.Execute(); err != nil {

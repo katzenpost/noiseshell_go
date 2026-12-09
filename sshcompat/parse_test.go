@@ -116,9 +116,12 @@ func TestIgnoredFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"-x", "-A", "-L 8080:localhost:80", "-D 1080"}
+	want := []string{"-x", "-A"}
 	if !reflect.DeepEqual(inv.Ignored, want) {
 		t.Fatalf("ignored %v want %v", inv.Ignored, want)
+	}
+	if len(inv.LocalForwards) != 1 || len(inv.DynamicForwards) != 1 {
+		t.Fatalf("forwards %v %v", inv.LocalForwards, inv.DynamicForwards)
 	}
 	if len(inv.Options) != 3 {
 		t.Fatalf("options %v", inv.Options)
@@ -196,6 +199,25 @@ func TestPassphraseFD(t *testing.T) {
 	for _, bad := range [][]string{{"--passphrase-fd"}, {"--passphrase-fd=x", "host"}, {"--passphrase-fd", "-1", "host"}} {
 		if _, err := Parse(bad); err == nil {
 			t.Errorf("%v accepted", bad)
+		}
+	}
+}
+
+func TestForwardFlags(t *testing.T) {
+	inv, err := Parse([]string{"-N", "-L", "8080:localhost:80", "-R0:localhost:22", "-D", "1080", "-L", "[::1]:9000:db:5432", "srv"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !inv.NoCommand || len(inv.LocalForwards) != 2 || inv.LocalForwards[1] != "[::1]:9000:db:5432" || len(inv.RemoteForwards) != 1 || inv.RemoteForwards[0] != "0:localhost:22" || len(inv.DynamicForwards) != 1 || inv.DynamicForwards[0] != "1080" {
+		t.Fatalf("%+v", inv)
+	}
+	var b strings.Builder
+	if err := inv.WriteConfig(&b, "u", 7447); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"localforward 8080:localhost:80\n", "localforward [::1]:9000:db:5432\n", "remoteforward 0:localhost:22\n", "dynamicforward 1080\n"} {
+		if !strings.Contains(b.String(), want) {
+			t.Fatalf("-G output lacks %q:\n%s", want, b.String())
 		}
 	}
 }

@@ -26,6 +26,10 @@ const (
 	FlagFileReadOnly = "file-read-only"
 	FlagFileAllow    = "file-allow"
 	FlagFileDeny     = "file-deny"
+	// Forwarding policy flags of a session role; absent means not allowed.
+	FlagForwardLocal   = "forward-local"
+	FlagForwardRemote  = "forward-remote"
+	FlagForwardGateway = "forward-gateway-ports"
 
 	// rejectNoFileRoot is the open_err message when the file root cannot
 	// be opened for the account.

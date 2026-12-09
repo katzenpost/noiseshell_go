@@ -169,3 +169,20 @@ func TestFileRoot(t *testing.T) {
 		t.Fatalf("relative root: %v", err)
 	}
 }
+
+func TestForwardingTable(t *testing.T) {
+	s, err := DecodeServer(strings.NewReader(exampleServer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, r, g := s.Forwarding.Resolved(); !l || !r || g {
+		t.Fatalf("defaults %v %v %v", l, r, g)
+	}
+	s, err = DecodeServer(strings.NewReader(exampleServer + "\n[forwarding]\nallow_local = false\ngateway_ports = true\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, r, g := s.Forwarding.Resolved(); l || !r || !g {
+		t.Fatalf("set %v %v %v", l, r, g)
+	}
+}

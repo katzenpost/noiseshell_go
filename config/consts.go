@@ -53,6 +53,13 @@ const (
 // account's home directory.
 const DefaultFileRoot = "~"
 
+// Forwarding defaults (sshd: AllowTcpForwarding yes, GatewayPorts no).
+const (
+	DefaultForwardingAllowLocal   = true
+	DefaultForwardingAllowRemote  = true
+	DefaultForwardingGatewayPorts = false
+)
+
 // DefaultAcceptEnv is the env allowlist when accept_env is absent:
 // GIT_PROTOCOL, which git sends with -o SendEnv=GIT_PROTOCOL.
 var DefaultAcceptEnv = []string{"GIT_PROTOCOL"}

@@ -7,8 +7,10 @@ import (
 	"sync"
 
 	"github.com/katzenpost/noiseshell_go/channel"
+	"github.com/katzenpost/noiseshell_go/config"
 	"github.com/katzenpost/noiseshell_go/conn"
 	"github.com/katzenpost/noiseshell_go/filemode"
+	"github.com/katzenpost/noiseshell_go/forward"
 	"github.com/katzenpost/noiseshell_go/mux"
 	"github.com/katzenpost/noiseshell_go/session"
 )
@@ -26,7 +28,9 @@ type Session struct {
 	// opened. An empty FileRoot refuses file channels.
 	FileRoot string
 	File     FilePolicy
-	Log      *slog.Logger
+	// Forwarding is the [forwarding] policy.
+	Forwarding forward.Policy
+	Log        *slog.Logger
 }
 
 // FilePolicy is the [file] table minus the root: what the session role
@@ -58,6 +62,16 @@ func (s *Session) Run(ctx context.Context, srv *conn.Server) error {
 	reg[channel.TypeFile] = channel.OpenerFunc(func(in mux.Incoming) error {
 		return s.serveFile(ctx, in, &wg)
 	})
+	// Port forwarding runs here, as the user: direct_tcp opens connect
+	// outward with the user's authority, tcpip_forward listens on the
+	// user's behalf (PLAN 3.3, phase 4b).
+	fw := forward.NewServer(s.Forwarding, s.Log)
+	reg[channel.TypeDirectTCP] = channel.OpenerFunc(fw.OpenDirect)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		fw.ServeGlobals(ctx, srv.Mux)
+	}()
 	var err error
 	for {
 		in, aerr := srv.Mux.Accept(ctx)
@@ -106,4 +120,10 @@ func (s *Session) serveFile(ctx context.Context, in mux.Incoming, wg *sync.WaitG
 		}
 	}()
 	return nil
+}
+
+// forwardingPolicy is the [forwarding] table with its defaults filled in.
+func forwardingPolicy(cfg *config.Server) forward.Policy {
+	l, r, g := cfg.Forwarding.Resolved()
+	return forward.Policy{AllowLocal: l, AllowRemote: r, GatewayPorts: g}
 }

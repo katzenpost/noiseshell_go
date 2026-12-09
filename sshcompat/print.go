@@ -7,14 +7,17 @@ import (
 
 // Keys printed by -G, in ssh -G's lowercase style.
 const (
-	cfgUser          = "user"
-	cfgHostname      = "hostname"
-	cfgPort          = "port"
-	cfgAddressFamily = "addressfamily"
-	cfgRequestTTY    = "requesttty"
-	cfgIdentityFile  = "identityfile"
-	cfgSendEnv       = "sendenv"
-	cfgRemoteCommand = "remotecommand"
+	cfgUser           = "user"
+	cfgHostname       = "hostname"
+	cfgPort           = "port"
+	cfgAddressFamily  = "addressfamily"
+	cfgRequestTTY     = "requesttty"
+	cfgIdentityFile   = "identityfile"
+	cfgSendEnv        = "sendenv"
+	cfgRemoteCommand  = "remotecommand"
+	cfgLocalForward   = "localforward"
+	cfgRemoteForward  = "remoteforward"
+	cfgDynamicForward = "dynamicforward"
 
 	afAny   = "any"
 	afInet  = "inet"
@@ -62,6 +65,16 @@ func (inv *Invocation) WriteConfig(w io.Writer, defaultUser string, defaultPort 
 	for _, v := range inv.OptionValues(OptionSendEnv) {
 		if _, err := fmt.Fprintf(w, "%s %s\n", cfgSendEnv, v); err != nil {
 			return err
+		}
+	}
+	for _, l := range []struct {
+		k  string
+		vs []string
+	}{{cfgLocalForward, inv.LocalForwards}, {cfgRemoteForward, inv.RemoteForwards}, {cfgDynamicForward, inv.DynamicForwards}} {
+		for _, v := range l.vs {
+			if _, err := fmt.Fprintf(w, "%s %s\n", l.k, v); err != nil {
+				return err
+			}
 		}
 	}
 	cmd := inv.Command
