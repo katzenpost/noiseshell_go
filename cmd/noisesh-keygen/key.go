@@ -132,11 +132,18 @@ func keyFingerprintCommand() *cobra.Command {
 				_, err = fmt.Fprintln(w, line)
 				return err
 			}
-			pub, err := keyfile.ParsePublicPEM(b)
+			pubs, err := keyfile.ParsePublicPEMAnyKind(b)
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(w, "%s %s\n", keyfile.Fingerprint(pub.Scheme, pub.Public), pub.Scheme)
+			pub := pubs[0]
+			line := keyfile.Fingerprint(pub.Scheme, pub.Public) + " " + pub.Scheme
+			if len(pubs) > 1 {
+				// The fingerprint is the same either way; the kind is not
+				// known from the file.
+				line += " (" + keyfile.ErrAmbiguous.Error() + ")"
+			}
+			_, err = fmt.Fprintln(w, line)
 			return err
 		},
 	}

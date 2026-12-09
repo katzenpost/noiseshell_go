@@ -404,28 +404,78 @@ type PublicKey struct {
 	Public []byte
 }
 
-// ParsePublicPEM reads an hpqc public key PEM ("<SCHEME> PUBLIC KEY"). The
-// label names the scheme; it is looked up in the NIKE registry first and
-// the KEM registry second, so a name registered in both (x25519) is a NIKE.
-func ParsePublicPEM(b []byte) (*PublicKey, error) {
+// ErrAmbiguous is a public key PEM whose label names a scheme registered
+// both as a NIKE and as a KEM (hpqc's x25519 and x448 KEM adapters share
+// the NIKE names), so the file alone cannot say which it is.
+var ErrAmbiguous = errors.New("keyfile: scheme is registered as both a NIKE and a KEM")
+
+// ParsePublicPEM reads an hpqc public key PEM ("<SCHEME> PUBLIC KEY") as a
+// key of the given kind (KindNIKE or KindKEM), which the caller knows from
+// the protocol instance or its own context: the label names only the
+// scheme, and some names are registered as both.
+func ParsePublicPEM(b []byte, kind string) (*PublicKey, error) {
+	name, body, err := publicPEMBlock(b)
+	if err != nil {
+		return nil, err
+	}
+	return parsePublic(kind, name, body)
+}
+
+// ParsePublicPEMAnyKind returns every reading of a public key PEM, for
+// display commands that have no protocol instance: one, or two (NIKE
+// first) when the scheme name is registered as both, which callers should
+// report as ambiguous (ErrAmbiguous) rather than pick.
+func ParsePublicPEMAnyKind(b []byte) ([]*PublicKey, error) {
+	name, body, err := publicPEMBlock(b)
+	if err != nil {
+		return nil, err
+	}
+	var out []*PublicKey
+	for _, kind := range []string{KindNIKE, KindKEM} {
+		if pub, err := parsePublic(kind, name, body); err == nil {
+			out = append(out, pub)
+		} else if !errors.Is(err, errUnknownScheme) {
+			return nil, err
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%w: unknown scheme %q", ErrFormat, name)
+	}
+	return out, nil
+}
+
+var errUnknownScheme = errors.New("unknown scheme")
+
+func publicPEMBlock(b []byte) (string, []byte, error) {
 	blk, _ := pem.Decode(b)
 	if blk == nil {
-		return nil, fmt.Errorf("%w: no PEM block", ErrFormat)
+		return "", nil, fmt.Errorf("%w: no PEM block", ErrFormat)
 	}
 	const suffix = " PUBLIC KEY"
 	if len(blk.Type) <= len(suffix) || blk.Type[len(blk.Type)-len(suffix):] != suffix {
-		return nil, fmt.Errorf("%w: PEM label %q is not an hpqc public key", ErrFormat, blk.Type)
+		return "", nil, fmt.Errorf("%w: PEM label %q is not an hpqc public key", ErrFormat, blk.Type)
 	}
-	name := blk.Type[:len(blk.Type)-len(suffix)]
-	if s := nikeschemes.ByName(name); s != nil {
-		pub, err := s.UnmarshalBinaryPublicKey(blk.Bytes)
+	return blk.Type[:len(blk.Type)-len(suffix)], blk.Bytes, nil
+}
+
+func parsePublic(kind, name string, body []byte) (*PublicKey, error) {
+	switch kind {
+	case KindNIKE:
+		s := nikeschemes.ByName(name)
+		if s == nil {
+			return nil, fmt.Errorf("%w: %w: %q is not a NIKE", ErrFormat, errUnknownScheme, name)
+		}
+		pub, err := s.UnmarshalBinaryPublicKey(body)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrFormat, err)
 		}
 		return &PublicKey{Kind: KindNIKE, Scheme: s.Name(), Public: pub.Bytes()}, nil
-	}
-	if s := kemschemes.ByName(name); s != nil {
-		pub, err := s.UnmarshalBinaryPublicKey(blk.Bytes)
+	case KindKEM:
+		s := kemschemes.ByName(name)
+		if s == nil {
+			return nil, fmt.Errorf("%w: %w: %q is not a KEM", ErrFormat, errUnknownScheme, name)
+		}
+		pub, err := s.UnmarshalBinaryPublicKey(body)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrFormat, err)
 		}
@@ -435,7 +485,7 @@ func ParsePublicPEM(b []byte) (*PublicKey, error) {
 		}
 		return &PublicKey{Kind: KindKEM, Scheme: s.Name(), Public: raw}, nil
 	}
-	return nil, fmt.Errorf("%w: unknown scheme %q", ErrFormat, name)
+	return nil, fmt.Errorf("%w: key kind %q", ErrFormat, kind)
 }
 
 func nikeScheme(name string) (nike.Scheme, error) {

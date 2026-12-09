@@ -81,7 +81,7 @@ func TestRoundTrip(t *testing.T) {
 			if !bytes.Contains(pub, []byte(label)) {
 				t.Fatalf("public PEM lacks %q: %s", label, pub)
 			}
-			pubBytes, err := ParsePublicPEM(pub)
+			pubBytes, err := ParsePublicPEM(pub, c.kind)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -350,7 +350,56 @@ func TestSaveLoadLargestKEM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ParsePublicPEM(b); err != nil {
+	if _, err := ParsePublicPEM(b, KindKEM); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestPublicPEMKind: x25519 is registered as a NIKE and as a KEM (hpqc's
+// adapter) under one name, so the caller's kind decides and the any-kind
+// reader reports both readings.
+func TestPublicPEMKind(t *testing.T) {
+	for _, kind := range []string{KindNIKE, KindKEM} {
+		k := genKeyT(t, kind, "x25519")
+		f, err := Encrypt(k, []byte("x"), fastKDF, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := f.PublicPEM()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, as := range []string{KindNIKE, KindKEM} {
+			pub, err := ParsePublicPEM(b, as)
+			if err != nil || pub.Kind != as || !bytes.Equal(pub.Public, k.Public) {
+				t.Fatalf("%s key read as %s: %+v %v", kind, as, pub, err)
+			}
+		}
+		all, err := ParsePublicPEMAnyKind(b)
+		if err != nil || len(all) != 2 || all[0].Kind != KindNIKE || all[1].Kind != KindKEM {
+			t.Fatalf("any kind: %+v %v", all, err)
+		}
+	}
+	// A scheme that is only a KEM has one reading, and is not a NIKE.
+	k := genKeyT(t, KindKEM, "MLKEM768-X25519")
+	f, _ := Encrypt(k, []byte("x"), fastKDF, nil)
+	b, _ := f.PublicPEM()
+	if all, err := ParsePublicPEMAnyKind(b); err != nil || len(all) != 1 || all[0].Kind != KindKEM {
+		t.Fatalf("MLKEM any kind: %+v %v", all, err)
+	}
+	if _, err := ParsePublicPEM(b, KindNIKE); !errors.Is(err, ErrFormat) {
+		t.Fatalf("MLKEM as NIKE: %v", err)
+	}
+	if _, err := ParsePublicPEM(b, "bogus"); !errors.Is(err, ErrFormat) {
+		t.Fatalf("bogus kind: %v", err)
+	}
+}
+
+func genKeyT(t *testing.T, kind, scheme string) *Key {
+	t.Helper()
+	k, err := Generate(kind, scheme, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
 }
