@@ -30,6 +30,7 @@ type Mux struct {
 	closed         chan struct{}
 	closeErr       error
 	closeOnce      sync.Once
+	loops          sync.WaitGroup // sendLoop and recvLoop; the session is wiped after both exit
 	sentSinceRekey int
 	rekeyRecv      bool // a rekey frame was seen in the record being processed
 	pingWaiters    []chan struct{}
@@ -68,6 +69,7 @@ func New(conn transport.Conn, sess *noise.Session) *Mux {
 	if room := m.recordPlaintext - arrayHeaderMax - (frame.MaxFrameSize - frame.MaxPayload); room < m.maxData {
 		m.maxData = room
 	}
+	m.loops.Add(2)
 	go m.sendLoop()
 	go m.recvLoop()
 	return m
@@ -127,7 +129,12 @@ func (m *Mux) fail(err error) {
 		m.pingWaiters = nil
 		m.mu.Unlock()
 		m.conn.Close()
-		m.sess.Reset()
+		// The loops own the cipher states; wipe the session once they
+		// have stopped touching it.
+		go func() {
+			m.loops.Wait()
+			m.sess.Reset()
+		}()
 	})
 }
 
@@ -175,12 +182,25 @@ func (m *Mux) Open(ctx context.Context, typ string, params frame.Params) (mux.Ch
 		}
 		return ch, nil
 	case <-ctx.Done():
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if ch.localClosed {
+			return nil, ctx.Err()
+		}
+		ch.localClosed = true
+		if ch.isOpen {
+			// The open_ok arrived as the context ended: the channel is
+			// open on both sides, so close it properly.
+			err := m.enqueueLocked(&frame.Close{Ch: ch.peerID})
+			ch.failLocked()
+			if err != nil {
+				return nil, err
+			}
+			return nil, ctx.Err()
+		}
 		// The peer still answers; the channel stays registered, marked
 		// closed, so the open_ok is met with close (dispatchLocked).
-		m.mu.Lock()
-		ch.localClosed = true
 		ch.failLocked()
-		m.mu.Unlock()
 		return nil, ctx.Err()
 	case <-m.closed:
 		return nil, m.closeErr
@@ -236,6 +256,7 @@ func (m *Mux) newChannelLocked(typ string) *channel {
 // one send interval after the previous record, or immediately when a
 // record's worth is pending or Flush is called.
 func (m *Mux) sendLoop() {
+	defer m.loops.Done()
 	var (
 		lastFlush time.Time
 		timer     *time.Timer
@@ -365,6 +386,7 @@ func (m *Mux) flushRecords(all bool) error {
 
 // recvLoop reads records, decrypts, splits and dispatches.
 func (m *Mux) recvLoop() {
+	defer m.loops.Done()
 	for {
 		ct, err := noise.ReadRecord(m.conn)
 		if err != nil {
@@ -385,6 +407,12 @@ func (m *Mux) recvLoop() {
 			return
 		}
 		m.mu.Lock()
+		if m.isClosed() {
+			// fail ran while this record was decrypted: the channels
+			// are torn down and must not receive anything more.
+			m.mu.Unlock()
+			return
+		}
 		for _, f := range frames {
 			if err := m.dispatchLocked(f); err != nil {
 				m.mu.Unlock()
@@ -508,13 +536,23 @@ func (m *Mux) dispatchLocked(f frame.Frame) error {
 			return err
 		}
 		peerID, id := ch.peerID, f.ID
-		if ch.localClosed {
+		if ch.localClosed || ch.failed {
 			// Nothing follows our close on this channel (the peer drops
 			// the channel on receiving it); the request dies with it.
 			return nil
 		}
 		req := mux.NewRequest(f.Kind_, f.Params, func(ok bool, params frame.Params) error {
-			return m.enqueue(&frame.Reply{Ch: peerID, ID: id, OK: ok, Params: params})
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.isClosed() {
+				return m.closeErr
+			}
+			if ch.localClosed {
+				// Our close went first; the peer has dropped the
+				// channel and would take a reply as a protocol error.
+				return mux.ErrClosed
+			}
+			return m.enqueueLocked(&frame.Reply{Ch: peerID, ID: id, OK: ok, Params: params})
 		})
 		select {
 		case ch.reqs <- req:

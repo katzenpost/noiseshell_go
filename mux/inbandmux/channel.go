@@ -248,9 +248,9 @@ func (ch *channel) Request(ctx context.Context, kind string, params frame.Params
 		}
 		return r.OK, r.Params, nil
 	case <-ctx.Done():
-		m.mu.Lock()
-		delete(ch.waiters, id)
-		m.mu.Unlock()
+		// The waiter stays registered (buffered) so the late reply is
+		// taken and dropped rather than treated as a reply to an unknown
+		// request, which would fail the connection.
 		return false, nil, ctx.Err()
 	}
 }
