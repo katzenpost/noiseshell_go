@@ -73,6 +73,7 @@ type server struct {
 	outputs []*os.File            // our read ends of the command's output
 	events  chan sessionfsm.Event // process and exit-report events
 	timer   <-chan time.Time      // the hangup grace period
+	beginIO func()                // starts the copying once start was answered
 	tasks   sync.WaitGroup        // goroutines started for the command
 }
 
@@ -131,6 +132,7 @@ func (s *server) step(ctx context.Context, e sessionfsm.Event) {
 				s.step(ctx, sessionfsm.Event{Kind: sessionfsm.StartFailed})
 			} else {
 				s.step(ctx, sessionfsm.Event{Kind: sessionfsm.ProcessStarted})
+				s.beginIO()
 			}
 		case sessionfsm.Reply:
 			s.reply(eff.OK)
@@ -282,6 +284,13 @@ func (s *server) start(ctx context.Context, command string) error {
 	stdin, stdout, stderr := p[0][1], p[1][0], p[2][0]
 	s.outputs = []*os.File{stdout, stderr}
 	s.watch(cmd)
+	s.beginIO = func() { s.copyIO(stdin, stdout, stderr) }
+	return nil
+}
+
+// copyIO moves the command's streams to and from the channel. It starts
+// after the exec or shell reply, so the reply precedes any output.
+func (s *server) copyIO(stdin, stdout, stderr *os.File) {
 	var out sync.WaitGroup
 	out.Add(2)
 	s.tasks.Add(3)
@@ -307,7 +316,6 @@ func (s *server) start(ctx context.Context, command string) error {
 		io.Copy(stdin, s.ch)
 		stdin.Close()
 	}()
-	return nil
 }
 
 // watch reports the command's exit as an event.
