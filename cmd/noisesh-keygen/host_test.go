@@ -42,8 +42,15 @@ func TestHostAdd(t *testing.T) {
 	if err != nil || p.Protocol.NIKE != "x25519" || p.Protocol.Name != "classic" {
 		t.Fatalf("%+v %v", p, err)
 	}
-	// Idempotent: the same line again is fine; a conflicting protocol under
-	// the same name is refused.
+	// Idempotent: the same line again (here first from stdin) is fine; a
+	// conflicting protocol under the same name is refused.
+	root := newRoot()
+	root.SetIn(strings.NewReader(line + "\n"))
+	root.SetOut(&bytes.Buffer{})
+	root.SetArgs([]string{"host", "add", "-", "--name", "classic"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("host add -: %v", err)
+	}
 	if _, err := run(t, "host", "add", line, "--name", "classic"); err != nil {
 		t.Fatal(err)
 	}

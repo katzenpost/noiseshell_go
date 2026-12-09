@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -85,19 +86,33 @@ func ParseHostLine(s, name string) (*HostLine, error) {
 
 func hostAddCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "add <noisesh://host:port/#proto=...&key=...> [--name <protocol name>]",
+		Use:   "add <noisesh://host:port/#proto=...&key=... | -> [--name <protocol name>]",
 		Short: "record a server's host line as a known-hosts entry and protocol file",
 		Long: `add parses the line a server operator publishes (noiseshd prints it at
 start), pins the host key in $XDG_CONFIG_HOME/noisesh/known_hosts.toml under
 host:port, and writes the protocol instance to
 $XDG_CONFIG_HOME/noisesh/protocols/<name>.toml unless an identical file is
-already there. A [[host]] entry naming that protocol then connects.`,
+already there. A [[host]] entry naming that protocol then connects.
+
+"-" reads the host line from stdin instead: a Classic McEliece host key
+makes the line about 2 MB, more than one command-line argument may hold.`,
 		Args: cobra.ExactArgs(1),
 	}
 	cmd.Flags().String(flagName, defaultProtocolName, "name of the protocol file to write")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		name, _ := cmd.Flags().GetString(flagName)
-		hl, err := ParseHostLine(args[0], name)
+		line := args[0]
+		if line == "-" {
+			b, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maxHostLineSize+1))
+			if err != nil {
+				return err
+			}
+			if len(b) > maxHostLineSize {
+				return fmt.Errorf("%w: longer than %d bytes", errHostLine, maxHostLineSize)
+			}
+			line = strings.TrimSpace(string(b))
+		}
+		hl, err := ParseHostLine(line, name)
 		if err != nil {
 			return err
 		}

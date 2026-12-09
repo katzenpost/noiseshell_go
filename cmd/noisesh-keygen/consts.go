@@ -21,6 +21,9 @@ const (
 	flagHash          = "hash"
 	noFD              = -1
 	maxPassphraseSize = 4096
+	// maxHostLineSize bounds a host line read from stdin; the largest
+	// (a Classic McEliece key) is about 2 MB.
+	maxHostLineSize = 8 << 20
 
 	// defaultKeyPrefix is the file name prefix in $XDG_DATA_HOME/noisesh/keys
 	// when --out is not given: id_<scheme in lower case>.
