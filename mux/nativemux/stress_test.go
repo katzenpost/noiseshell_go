@@ -218,7 +218,8 @@ func TestStressStreamReset(t *testing.T) {
 // TestStressCloseDuringRekey closes channels while every record rekeys.
 func TestStressCloseDuringRekey(t *testing.T) {
 	noLeak(t, func(a, b *Mux) {
-		a.rekeyInterval, b.rekeyInterval = time.Nanosecond, time.Nanosecond
+		a.setRekeyInterval(time.Nanosecond)
+		b.setRekeyInterval(time.Nanosecond)
 		acceptAll(b, func(ch *channel) { io.Copy(ch, ch) })
 		var wg sync.WaitGroup
 		for range stressRounds {

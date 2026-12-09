@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/katzenpost/noiseshell_go/chanfsm"
 	"github.com/katzenpost/noiseshell_go/frame"
 	"github.com/katzenpost/noiseshell_go/mux"
 	"github.com/katzenpost/noiseshell_go/noise"
@@ -33,7 +34,8 @@ type Mux struct {
 	loops       sync.WaitGroup
 	pingWaiters []chan struct{}
 
-	// rekeyInterval is the per-stream time budget; tests shrink it.
+	// rekeyInterval is the per-stream time budget; tests shrink it with
+	// setRekeyInterval. Guarded by mu.
 	rekeyInterval time.Duration
 }
 
@@ -91,9 +93,7 @@ func (m *Mux) fail(err error) {
 		m.pingWaiters = nil
 		m.mu.Unlock()
 		for _, ch := range chans {
-			ch.mu.Lock()
-			ch.failLocked()
-			ch.mu.Unlock()
+			ch.step(chanfsm.Event{Kind: chanfsm.MuxClosed}, nil, nil)
 		}
 		m.conn.Close()
 		go func() {
@@ -136,20 +136,13 @@ func (m *Mux) Open(ctx context.Context, typ string, params frame.Params) (mux.Ch
 		s.Close()
 		return nil, err
 	}
-	ch.opened = make(chan error, 1)
-	m.mu.Lock()
-	if m.isClosed() {
-		m.mu.Unlock()
+	if !m.register(ch) {
 		s.Close()
+		ch.w.reset()
+		ch.r.cs.Reset()
 		return nil, m.closeErr
 	}
-	m.channels[ch.id] = ch
-	m.mu.Unlock()
-	if err := ch.w.send(&frame.Open{Ch: ch.id, Type: typ, Window: Window, Params: params}); err != nil {
-		m.dropChannel(ch)
-		s.Close()
-		return nil, err
-	}
+	ch.step(chanfsm.Event{Kind: chanfsm.LocalOpen}, &frame.Open{Ch: ch.id, Type: typ, Window: Window, Params: params}, nil)
 	go ch.readLoop()
 	select {
 	case err := <-ch.opened:
@@ -158,16 +151,24 @@ func (m *Mux) Open(ctx context.Context, typ string, params frame.Params) (mux.Ch
 		}
 		return ch, nil
 	case <-ctx.Done():
-		// The peer still answers; the channel stays registered, marked
-		// closed, so open_ok is met with close (readLoop).
-		ch.mu.Lock()
-		ch.localClosed = true
-		ch.failLocked()
-		ch.mu.Unlock()
+		// The peer still answers; an open_ok is met with close. If it
+		// already came, the channel closes now.
+		ch.step(chanfsm.Event{Kind: chanfsm.LocalCancelOpen}, nil, nil)
 		return nil, ctx.Err()
 	case <-m.closed:
 		return nil, m.closeErr
 	}
+}
+
+// register adds ch to the table unless the mux has closed.
+func (m *Mux) register(ch *channel) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.isClosed() {
+		return false
+	}
+	m.channels[ch.id] = ch
+	return true
 }
 
 // Accept implements mux.Mux.
@@ -301,12 +302,19 @@ func (m *Mux) handleNewStream(s transport.Stream) {
 		return
 	}
 	ch.typ = op.Type
+	if !m.register(ch) {
+		s.Close()
+		ch.w.reset()
+		ch.r.cs.Reset()
+		return
+	}
+	ch.step(chanfsm.Event{Kind: chanfsm.OpenReceived}, nil, nil)
+	go ch.readLoop()
 	in := &incoming{m: m, ch: ch, params: op.Params}
 	select {
 	case m.incoming <- in:
 	default:
-		ch.w.send(&frame.OpenErr{Ch: ch.id, Code: mux.OpenErrResource, Msg: "too many pending opens"})
-		s.Close()
+		in.Reject(mux.OpenErrResource, "too many pending opens")
 	}
 }
 
@@ -315,6 +323,9 @@ func (m *Mux) newChannel(s transport.Stream, typ string) (*channel, error) {
 	if err != nil {
 		return nil, err
 	}
+	m.mu.Lock()
+	interval := m.rekeyInterval
+	m.mu.Unlock()
 	send, recv, err := streamCiphers(m.sess, s.ID())
 	if err != nil {
 		return nil, err
@@ -324,8 +335,9 @@ func (m *Mux) newChannel(s transport.Stream, typ string) (*channel, error) {
 		id:      id,
 		typ:     typ,
 		s:       s,
-		w:       newRecordWriter(s, send, m.rekeyInterval),
+		w:       newRecordWriter(s, send, interval),
 		r:       &recordReader{r: s, cs: recv},
+		opened:  make(chan error, 1),
 		reqs:    make(chan *mux.Request, mux.RequestQueue),
 		waiters: map[uint32]chan *frame.Reply{},
 	}
@@ -335,69 +347,36 @@ func (m *Mux) newChannel(s transport.Stream, typ string) (*channel, error) {
 
 func (m *Mux) dropChannel(ch *channel) {
 	m.mu.Lock()
-	delete(m.channels, ch.id)
+	if m.channels[ch.id] == ch {
+		delete(m.channels, ch.id)
+	}
 	m.mu.Unlock()
 }
 
-// incoming is a peer's open awaiting Accept or Reject.
+// incoming is a peer's open awaiting Accept or Reject; the channel
+// machine refuses a second decision.
 type incoming struct {
-	m       *Mux
-	ch      *channel
-	params  frame.Params
-	mu      sync.Mutex
-	decided bool
+	m      *Mux
+	ch     *channel
+	params frame.Params
 }
 
 func (in *incoming) Type() string         { return in.ch.typ }
 func (in *incoming) Params() frame.Params { return in.params }
 
-var errDecided = errors.New("nativemux: open already accepted or rejected")
-
-func (in *incoming) decide() error {
-	in.mu.Lock()
-	defer in.mu.Unlock()
-	if in.decided {
-		return errDecided
-	}
-	in.decided = true
-	return nil
-}
-
 func (in *incoming) Accept() (mux.Channel, error) {
-	if err := in.decide(); err != nil {
+	if in.m.isClosed() {
+		return nil, in.m.closeErr
+	}
+	if err := in.ch.send(chanfsm.Event{Kind: chanfsm.LocalAccept}, &frame.OpenOK{Ch: in.ch.id, PeerCh: in.ch.id, Window: Window}); err != nil {
 		return nil, err
 	}
-	m, ch := in.m, in.ch
-	m.mu.Lock()
-	if m.isClosed() {
-		m.mu.Unlock()
-		return nil, m.closeErr
-	}
-	m.channels[ch.id] = ch
-	m.mu.Unlock()
-	ch.mu.Lock()
-	ch.isOpen = true
-	ch.mu.Unlock()
-	if err := ch.w.send(&frame.OpenOK{Ch: ch.id, PeerCh: ch.id, Window: Window}); err != nil {
-		m.dropChannel(ch)
-		ch.s.Close()
-		return nil, err
-	}
-	go ch.readLoop()
-	return ch, nil
+	return in.ch, nil
 }
 
 func (in *incoming) Reject(code uint32, msg string) error {
-	if err := in.decide(); err != nil {
-		return err
-	}
-	ch := in.ch
 	if in.m.isClosed() {
 		return in.m.closeErr
 	}
-	err := ch.w.send(&frame.OpenErr{Ch: ch.id, Code: code, Msg: msg})
-	ch.s.Close()
-	ch.w.reset()
-	ch.r.cs.Reset()
-	return err
+	return in.ch.send(chanfsm.Event{Kind: chanfsm.LocalReject}, &frame.OpenErr{Ch: in.ch.id, Code: code, Msg: msg})
 }

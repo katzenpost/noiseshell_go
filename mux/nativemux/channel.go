@@ -3,44 +3,47 @@ package nativemux
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"sync"
 
+	"github.com/katzenpost/noiseshell_go/chanfsm"
 	"github.com/katzenpost/noiseshell_go/frame"
 	"github.com/katzenpost/noiseshell_go/mux"
 	"github.com/katzenpost/noiseshell_go/transport"
 )
 
 // channel is one native channel: one transport stream with its own cipher
-// states. mu guards the state below; cond wakes readers and the stream
-// reader waiting for buffer room.
+// states. Its lifecycle is a chanfsm.State stepped under mu; the effects
+// that touch the stream go, in step order, to an outbox that a writer
+// goroutine drains, so no lock is held across I/O and the wire order is
+// the order of the steps. The stream is read by readLoop alone.
 type channel struct {
-	m    *Mux
-	id   uint32
-	typ  string
-	s    transport.Stream
-	w    *recordWriter
-	r    *recordReader // readLoop only
-	cond *sync.Cond
+	m   *Mux
+	id  uint32
+	typ string
+	s   transport.Stream
+	w   *recordWriter // the writer goroutine only (and tests)
+	r   *recordReader // readLoop only
 
-	mu         sync.Mutex
-	rbuf, ebuf bytes.Buffer
-	opened     chan error // Open waits here; nil for accepted channels
-	isOpen     bool
-	peerEOF    bool
-	localEOF   bool
-	peerEOR    bool
-	localEOR   bool
-	peerClosed bool
-	// localClosed is set by Close and by an abandoned Open.
-	localClosed bool
-	failed      bool
-
+	mu      sync.Mutex
+	cond    *sync.Cond // wakes Read and readLoop's flow-control wait
+	st      chanfsm.State
+	rbuf    bytes.Buffer
+	ebuf    bytes.Buffer
+	opened  chan error // Open waits here; one slot, one OpenDone
 	reqs    chan *mux.Request
-	nextReq uint32
 	waiters map[uint32]chan *frame.Reply
+	outbox  []outItem
+	writing bool // a writer goroutine is draining the outbox
+}
+
+// outItem is one stream effect for the writer: a frame, a half-close or
+// the release. done, if set, receives the send's result.
+type outItem struct {
+	kind chanfsm.EffectKind
+	f    frame.Frame
+	done chan error
 }
 
 var _ mux.Channel = (*channel)(nil)
@@ -49,46 +52,237 @@ func (ch *channel) ID() uint32                    { return ch.id }
 func (ch *channel) Type() string                  { return ch.typ }
 func (ch *channel) Requests() <-chan *mux.Request { return ch.reqs }
 
-// failLocked ends the channel: every waiter wakes and sees an error.
-func (ch *channel) failLocked() {
-	if ch.failed {
-		return
-	}
-	ch.failed = true
-	for id, w := range ch.waiters {
-		close(w)
-		delete(ch.waiters, id)
-	}
-	close(ch.reqs)
-	if ch.opened != nil && !ch.isOpen {
-		select {
-		case ch.opened <- mux.ErrClosed:
-		default:
+// step applies e under mu. payload is the frame to send if the machine
+// says to send one of its kind (the application's data, request, reply,
+// open or open_err) or the frame that arrived (for Deliver). done, if
+// set, is handed the result of that send. It returns the error of a
+// Reject and, separately, a Violation, which the caller passes to m.fail
+// after unlocking.
+func (ch *channel) stepLocked(e chanfsm.Event, payload frame.Frame, done chan error) (queued bool, rejected, violation error) {
+	var effs []chanfsm.Effect
+	ch.st, effs = ch.st.Step(e)
+	for _, eff := range effs {
+		switch eff.Kind {
+		case chanfsm.SendFrame:
+			f := payload
+			if f == nil || f.Kind() != eff.Frame {
+				f = ch.controlFrame(eff.Frame)
+				ch.enqueue(outItem{kind: eff.Kind, f: f})
+				break
+			}
+			if r, ok := f.(*frame.Request); ok {
+				r.ID = eff.ReqID
+			}
+			ch.enqueue(outItem{kind: eff.Kind, f: f, done: done})
+			queued = done != nil
+		case chanfsm.CloseWrite, chanfsm.Release:
+			ch.enqueue(outItem{kind: eff.Kind})
+		case chanfsm.OpenDone:
+			ch.opened <- eff.Err // one slot, one OpenDone
+		case chanfsm.Deliver:
+			if err := ch.deliverLocked(eff, payload); err != nil {
+				return queued, nil, err
+			}
+		case chanfsm.Discard:
+		case chanfsm.Wake:
+			ch.cond.Broadcast()
+		case chanfsm.FailWaiters:
+			for id, w := range ch.waiters {
+				close(w)
+				delete(ch.waiters, id)
+			}
+			close(ch.reqs)
+			ch.cond.Broadcast()
+		case chanfsm.Reject:
+			return queued, eff.Err, nil
+		case chanfsm.Violation:
+			return queued, nil, fmt.Errorf("%w (channel %d)", eff.Err, ch.id)
 		}
 	}
-	ch.cond.Broadcast()
+	return queued, nil, nil
 }
 
-// readLoop reads the stream's records and applies their frames, honouring
+// step is stepLocked for callers outside the lock; a violation fails the
+// mux.
+func (ch *channel) step(e chanfsm.Event, payload frame.Frame, done chan error) error {
+	ch.mu.Lock()
+	_, rej, vio := ch.stepLocked(e, payload, done)
+	ch.mu.Unlock()
+	if vio != nil {
+		ch.m.fail(vio)
+		return vio
+	}
+	return rej
+}
+
+// controlFrame builds the frames the machine sends on its own.
+func (ch *channel) controlFrame(k frame.Kind) frame.Frame {
+	switch k {
+	case frame.KindOpenOK:
+		return &frame.OpenOK{Ch: ch.id, PeerCh: ch.id, Window: Window}
+	case frame.KindEOF:
+		return &frame.EOF{Ch: ch.id}
+	case frame.KindEOR:
+		return &frame.EOR{Ch: ch.id}
+	case frame.KindClose:
+		return &frame.Close{Ch: ch.id}
+	}
+	panic(fmt.Sprintf("nativemux: no payload for %v", k))
+}
+
+func (ch *channel) deliverLocked(eff chanfsm.Effect, payload frame.Frame) error {
+	switch f := payload.(type) {
+	case *frame.Data:
+		ch.rbuf.Write(f.Bytes)
+		ch.cond.Broadcast()
+	case *frame.Stderr:
+		ch.ebuf.Write(f.Bytes)
+		ch.cond.Broadcast()
+	case *frame.Request:
+		id := f.ID
+		req := mux.NewRequest(f.Kind_, f.Params, func(ok bool, params frame.Params) error {
+			return ch.send(chanfsm.Event{Kind: chanfsm.LocalReply, ReqID: id}, &frame.Reply{Ch: ch.id, ID: id, OK: ok, Params: params})
+		})
+		select {
+		case ch.reqs <- req:
+		default:
+			// Too many unanswered: refuse without waiting for the send.
+			if _, _, vio := ch.stepLocked(chanfsm.Event{Kind: chanfsm.LocalReply, ReqID: id}, &frame.Reply{Ch: ch.id, ID: id, OK: false}, nil); vio != nil {
+				return vio
+			}
+		}
+	case *frame.Reply:
+		if w, ok := ch.waiters[f.ID]; ok {
+			delete(ch.waiters, f.ID)
+			w <- f // one slot
+		}
+	}
+	return nil
+}
+
+// enqueue adds a stream effect to the outbox and makes sure a writer runs.
+func (ch *channel) enqueue(it outItem) {
+	ch.outbox = append(ch.outbox, it)
+	if !ch.writing {
+		ch.writing = true
+		go ch.writer()
+	}
+}
+
+// writer executes the outbox in order and exits when it is empty; the
+// next enqueue starts another. After Release nothing more is queued.
+func (ch *channel) writer() {
+	for {
+		ch.mu.Lock()
+		if len(ch.outbox) == 0 {
+			ch.writing = false
+			ch.mu.Unlock()
+			return
+		}
+		it := ch.outbox[0]
+		ch.outbox[0] = outItem{}
+		ch.outbox = ch.outbox[1:]
+		ch.mu.Unlock()
+		switch it.kind {
+		case chanfsm.SendFrame:
+			err := ch.w.send(it.f)
+			if it.done != nil {
+				it.done <- err
+			}
+		case chanfsm.CloseWrite:
+			ch.s.CloseWrite()
+		case chanfsm.Release:
+			ch.m.dropChannel(ch)
+			ch.s.Close()
+			ch.w.reset()
+		}
+	}
+}
+
+// send steps a local event whose frame the caller waits to see written.
+func (ch *channel) send(e chanfsm.Event, f frame.Frame) error {
+	done := make(chan error, 1)
+	ch.mu.Lock()
+	queued, rej, vio := ch.stepLocked(e, f, done)
+	ch.mu.Unlock()
+	if vio != nil {
+		ch.m.fail(vio)
+		return vio
+	}
+	if rej != nil {
+		return ch.localErr(rej)
+	}
+	if !queued {
+		return nil
+	}
+	if err := <-done; err != nil {
+		ch.mu.Lock()
+		serr := ch.st.Writable()
+		ch.mu.Unlock()
+		if ch.m.isClosed() {
+			return ch.m.closeErr
+		}
+		if serr != nil && e.Kind == chanfsm.LocalData {
+			return serr
+		}
+		return err
+	}
+	return nil
+}
+
+// localErr prefers the mux's error once it has closed.
+func (ch *channel) localErr(err error) error {
+	if ch.m.isClosed() {
+		return ch.m.closeErr
+	}
+	return err
+}
+
+// readLoop reads the stream's records and steps their frames, honouring
 // the transport's flow control by pausing while the unread buffers are
 // over ReadBufferLimit.
 func (ch *channel) readLoop() {
 	defer ch.r.cs.Reset()
 	for {
 		ch.mu.Lock()
-		for ch.rbuf.Len()+ch.ebuf.Len() > ReadBufferLimit && !ch.failed && !ch.localEOR {
+		for ch.rbuf.Len()+ch.ebuf.Len() > ReadBufferLimit && ch.st.Readable() {
 			ch.cond.Wait()
 		}
+		done := ch.st.Phase == chanfsm.Done
 		ch.mu.Unlock()
+		if done {
+			return
+		}
 		frames, err := ch.r.next()
 		if err != nil {
-			ch.streamEnded(err)
+			// The stream ended under us: a FIN or reset without the
+			// peer's close before it, or our own release.
+			ch.mu.Lock()
+			if ch.st.Phase != chanfsm.Done && !ch.m.isClosed() {
+				if _, _, vio := ch.stepLocked(chanfsm.Event{Kind: chanfsm.StreamClosed}, nil, nil); vio != nil {
+					ch.mu.Unlock()
+					ch.m.fail(vio)
+					return
+				}
+			}
+			ch.mu.Unlock()
 			return
 		}
 		for _, f := range frames {
-			done, err := ch.dispatch(f)
-			if err != nil {
-				ch.m.fail(err)
+			e, ok := event(f)
+			if !ok {
+				ch.m.fail(fmt.Errorf("%w: unexpected frame %T on channel %d", mux.ErrProtocol, f, ch.id))
+				return
+			}
+			if e.Kind == 0 {
+				continue
+			}
+			ch.mu.Lock()
+			_, _, vio := ch.stepLocked(e, f, nil)
+			done := ch.st.Phase == chanfsm.Done
+			ch.mu.Unlock()
+			if vio != nil {
+				ch.m.fail(vio)
 				return
 			}
 			if done {
@@ -98,138 +292,33 @@ func (ch *channel) readLoop() {
 	}
 }
 
-// streamEnded handles the end of the stream: a FIN after the peer's close
-// (or instead of it) is normal; anything else while the channel is live is
-// the peer's close too, since the data path is gone.
-func (ch *channel) streamEnded(err error) {
-	ch.mu.Lock()
-	wasOpening := ch.opened != nil && !ch.isOpen
-	ch.peerClosed = true
-	if !ch.localClosed {
-		ch.localClosed = true
-		ch.mu.Unlock()
-		ch.w.send(&frame.Close{Ch: ch.id})
-		ch.s.CloseWrite()
-		ch.mu.Lock()
-	}
-	ch.failLocked()
-	ch.mu.Unlock()
-	ch.finish()
-	if !errors.Is(err, io.EOF) && !ch.m.isClosed() && wasOpening {
-		// The peer hung up on our open without answering: that is an
-		// open_err for the opener.
-		return
-	}
-}
-
-// finish drops the channel once both sides have closed.
-func (ch *channel) finish() {
-	ch.m.dropChannel(ch)
-	ch.s.Close()
-	ch.w.reset()
-}
-
-// dispatch applies one received frame; done reports that the channel is
-// finished and the loop should exit.
-func (ch *channel) dispatch(f frame.Frame) (done bool, err error) {
-	ch.mu.Lock()
-	defer ch.mu.Unlock()
+// event normalizes a received frame; a zero Kind means ignore it.
+func event(f frame.Frame) (chanfsm.Event, bool) {
 	switch f := f.(type) {
 	case *frame.OpenOK:
-		if ch.opened == nil || ch.isOpen {
-			return false, fmt.Errorf("%w: open_ok on channel %d not being opened", mux.ErrProtocol, ch.id)
-		}
-		ch.isOpen = true
-		if ch.localClosed {
-			// Open was abandoned; tell the peer and wait for its close.
-			ch.mu.Unlock()
-			err := ch.w.send(&frame.Close{Ch: ch.id})
-			ch.s.CloseWrite()
-			ch.mu.Lock()
-			return false, err
-		}
-		ch.opened <- nil
+		return chanfsm.Event{Kind: chanfsm.OpenOKReceived}, true
 	case *frame.OpenErr:
-		if ch.opened == nil || ch.isOpen {
-			return false, fmt.Errorf("%w: open_err on channel %d not being opened", mux.ErrProtocol, ch.id)
-		}
-		ch.isOpen = true // no further open_* expected
-		ch.failed = true
-		if !ch.localClosed {
-			ch.opened <- &mux.OpenError{Code: f.Code, Msg: f.Msg}
-		}
-		ch.mu.Unlock()
-		ch.finish()
-		ch.mu.Lock()
-		return true, nil
+		return chanfsm.Event{Kind: chanfsm.OpenErrReceived, Err: &mux.OpenError{Code: f.Code, Msg: f.Msg}}, true
 	case *frame.Data:
-		if !ch.localEOR && !ch.failed {
-			ch.rbuf.Write(f.Bytes)
-			ch.cond.Broadcast()
-		}
+		return chanfsm.Event{Kind: chanfsm.DataReceived, Frame: frame.KindData}, true
 	case *frame.Stderr:
-		if !ch.localEOR && !ch.failed {
-			ch.ebuf.Write(f.Bytes)
-			ch.cond.Broadcast()
-		}
+		return chanfsm.Event{Kind: chanfsm.DataReceived, Frame: frame.KindStderr}, true
 	case *frame.EOF:
-		ch.peerEOF = true
-		ch.cond.Broadcast()
+		return chanfsm.Event{Kind: chanfsm.EOFReceived}, true
 	case *frame.EOR:
-		ch.peerEOR = true
-		ch.cond.Broadcast()
+		return chanfsm.Event{Kind: chanfsm.EORReceived}, true
 	case *frame.Close:
-		ch.peerClosed = true
-		if !ch.localClosed {
-			ch.localClosed = true
-			ch.mu.Unlock()
-			ch.w.send(&frame.Close{Ch: ch.id})
-			ch.s.CloseWrite()
-			ch.mu.Lock()
-		}
-		ch.failLocked()
-		ch.mu.Unlock()
-		ch.finish()
-		ch.mu.Lock()
-		return true, nil
+		return chanfsm.Event{Kind: chanfsm.CloseReceived}, true
 	case *frame.Request:
-		if ch.localClosed {
-			// Nothing follows our close on this channel; the request
-			// dies with it.
-			return false, nil
-		}
-		id := f.ID
-		req := mux.NewRequest(f.Kind_, f.Params, func(ok bool, params frame.Params) error {
-			return ch.w.send(&frame.Reply{Ch: ch.id, ID: id, OK: ok, Params: params})
-		})
-		select {
-		case ch.reqs <- req:
-		default:
-			ch.mu.Unlock()
-			err := ch.w.send(&frame.Reply{Ch: ch.id, ID: id, OK: false})
-			ch.mu.Lock()
-			return false, err
-		}
+		return chanfsm.Event{Kind: chanfsm.RequestReceived, ReqID: f.ID}, true
 	case *frame.Reply:
-		w, ok := ch.waiters[f.ID]
-		if !ok && ch.localClosed {
-			return false, nil // a late reply to a request we gave up on
-		}
-		if !ok {
-			return false, fmt.Errorf("%w: reply to unknown request %d on channel %d", mux.ErrProtocol, f.ID, ch.id)
-		}
-		delete(ch.waiters, f.ID)
-		w <- f
-	case *frame.Rekey:
-		// Only valid as the last frame of a record, where recordReader
-		// consumed it.
-		return false, fmt.Errorf("%w: rekey not at the end of a record", mux.ErrProtocol)
+		return chanfsm.Event{Kind: chanfsm.ReplyReceived, ReqID: f.ID}, true
 	case *frame.EchoAck:
-		// Phase 5.
-	default:
-		return false, fmt.Errorf("%w: unexpected frame %T on channel %d", mux.ErrProtocol, f, ch.id)
+		return chanfsm.Event{}, true // phase 5
 	}
-	return false, nil
+	// Rekey is only valid as a record's last frame, where recordReader
+	// consumed it; open is only valid as a stream's first record.
+	return chanfsm.Event{}, false
 }
 
 func (ch *channel) read(buf *bytes.Buffer, p []byte) (int, error) {
@@ -239,7 +328,7 @@ func (ch *channel) read(buf *bytes.Buffer, p []byte) (int, error) {
 		switch {
 		case ch.m.isClosed():
 			return 0, ch.m.closeErr
-		case ch.peerEOF || ch.peerClosed || ch.localEOR || ch.failed:
+		case !ch.st.Readable():
 			return 0, io.EOF
 		}
 		ch.cond.Wait()
@@ -251,39 +340,17 @@ func (ch *channel) read(buf *bytes.Buffer, p []byte) (int, error) {
 
 func (ch *channel) Read(p []byte) (int, error) { return ch.read(&ch.rbuf, p) }
 
-// writeState reports why a write cannot proceed, or nil.
-func (ch *channel) writeState() error {
-	switch {
-	case ch.m.isClosed():
-		return ch.m.closeErr
-	case ch.failed || ch.localEOF || ch.localClosed:
-		return mux.ErrClosed
-	case ch.peerEOR:
-		return mux.ErrPeerStoppedReading
-	}
-	return nil
-}
-
-func (ch *channel) write(mk func([]byte) frame.Frame, p []byte) (int, error) {
+func (ch *channel) write(k frame.Kind, p []byte) (int, error) {
 	written := 0
 	for len(p) > 0 {
-		ch.mu.Lock()
-		err := ch.writeState()
-		ch.mu.Unlock()
-		if err != nil {
-			return written, err
+		n := min(len(p), frame.MaxPayload)
+		var f frame.Frame
+		if k == frame.KindData {
+			f = &frame.Data{Ch: ch.id, Bytes: p[:n]}
+		} else {
+			f = &frame.Stderr{Ch: ch.id, Bytes: p[:n]}
 		}
-		n := len(p)
-		if n > frame.MaxPayload {
-			n = frame.MaxPayload
-		}
-		if err := ch.w.send(mk(p[:n])); err != nil {
-			ch.mu.Lock()
-			serr := ch.writeState()
-			ch.mu.Unlock()
-			if serr != nil {
-				return written, serr
-			}
+		if err := ch.send(chanfsm.Event{Kind: chanfsm.LocalData, Frame: k}, f); err != nil {
 			return written, err
 		}
 		p = p[n:]
@@ -292,107 +359,92 @@ func (ch *channel) write(mk func([]byte) frame.Frame, p []byte) (int, error) {
 	return written, nil
 }
 
-func (ch *channel) Write(p []byte) (int, error) {
-	return ch.write(func(b []byte) frame.Frame { return &frame.Data{Ch: ch.id, Bytes: b} }, p)
-}
+func (ch *channel) Write(p []byte) (int, error) { return ch.write(frame.KindData, p) }
 
 // stderr is the extended-data view of a channel.
 type stderr struct{ ch *channel }
 
-func (s stderr) Read(p []byte) (int, error) { return s.ch.read(&s.ch.ebuf, p) }
-func (s stderr) Write(p []byte) (int, error) {
-	return s.ch.write(func(b []byte) frame.Frame { return &frame.Stderr{Ch: s.ch.id, Bytes: b} }, p)
-}
+func (s stderr) Read(p []byte) (int, error)  { return s.ch.read(&s.ch.ebuf, p) }
+func (s stderr) Write(p []byte) (int, error) { return s.ch.write(frame.KindStderr, p) }
 
 func (ch *channel) Stderr() io.ReadWriter { return stderr{ch} }
 
 // CloseWrite sends eof.
 func (ch *channel) CloseWrite() error {
-	ch.mu.Lock()
 	if ch.m.isClosed() {
-		ch.mu.Unlock()
 		return ch.m.closeErr
 	}
-	if ch.localEOF || ch.localClosed || ch.failed {
-		ch.mu.Unlock()
-		return nil
-	}
-	ch.localEOF = true
-	ch.cond.Broadcast()
-	ch.mu.Unlock()
-	return ch.w.send(&frame.EOF{Ch: ch.id})
+	return ch.step(chanfsm.Event{Kind: chanfsm.LocalEOF}, nil, nil)
 }
 
 // CloseRead sends eor; buffered and later data is discarded.
 func (ch *channel) CloseRead() error {
-	ch.mu.Lock()
 	if ch.m.isClosed() {
-		ch.mu.Unlock()
 		return ch.m.closeErr
 	}
-	if ch.localEOR || ch.localClosed || ch.failed {
-		ch.mu.Unlock()
-		return nil
+	ch.mu.Lock()
+	_, rej, vio := ch.stepLocked(chanfsm.Event{Kind: chanfsm.LocalEOR}, nil, nil)
+	if !ch.st.Readable() {
+		ch.rbuf.Reset()
+		ch.ebuf.Reset()
 	}
-	ch.localEOR = true
-	ch.rbuf.Reset()
-	ch.ebuf.Reset()
-	ch.cond.Broadcast()
 	ch.mu.Unlock()
-	return ch.w.send(&frame.EOR{Ch: ch.id})
+	if vio != nil {
+		return vio
+	}
+	return rej
 }
 
-// Close sends close, half-closes the stream and ends both directions
+// Close sends close and half-closes the stream; both directions end
 // locally at once. The stream is released when the peer's close arrives.
 func (ch *channel) Close() error {
-	ch.mu.Lock()
-	if ch.m.isClosed() || ch.localClosed {
-		ch.mu.Unlock()
-		return nil
-	}
-	ch.localClosed = true
-	ch.failLocked()
-	ch.mu.Unlock()
-	err := ch.w.send(&frame.Close{Ch: ch.id})
-	ch.s.CloseWrite()
-	return err
+	ch.step(chanfsm.Event{Kind: chanfsm.LocalClose}, nil, nil)
+	return nil
 }
 
 // Request implements mux.Channel.
 func (ch *channel) Request(ctx context.Context, kind string, params frame.Params) (bool, frame.Params, error) {
-	ch.mu.Lock()
 	if ch.m.isClosed() {
-		ch.mu.Unlock()
 		return false, nil, ch.m.closeErr
 	}
-	if ch.failed || ch.localClosed {
-		ch.mu.Unlock()
-		return false, nil, mux.ErrClosed
-	}
-	ch.nextReq++
-	id := ch.nextReq
+	done := make(chan error, 1)
 	w := make(chan *frame.Reply, 1)
-	ch.waiters[id] = w
+	f := &frame.Request{Ch: ch.id, Kind_: kind, Params: params}
+	ch.mu.Lock()
+	queued, rej, vio := ch.stepLocked(chanfsm.Event{Kind: chanfsm.LocalRequest}, f, done)
+	if queued {
+		ch.waiters[f.ID] = w
+	}
 	ch.mu.Unlock()
-	if err := ch.w.send(&frame.Request{Ch: ch.id, ID: id, Kind_: kind, Params: params}); err != nil {
-		ch.mu.Lock()
-		delete(ch.waiters, id)
-		ch.mu.Unlock()
-		return false, nil, err
+	if vio != nil {
+		return false, nil, vio
+	}
+	if rej != nil {
+		return false, nil, ch.localErr(rej)
+	}
+	if !queued {
+		return false, nil, ch.localErr(mux.ErrClosed)
+	}
+	if err := <-done; err != nil {
+		ch.cancelRequest(f.ID)
+		return false, nil, ch.localErr(err)
 	}
 	select {
 	case r, ok := <-w:
 		if !ok {
-			if ch.m.isClosed() {
-				return false, nil, ch.m.closeErr
-			}
-			return false, nil, mux.ErrClosed
+			return false, nil, ch.localErr(mux.ErrClosed)
 		}
 		return r.OK, r.Params, nil
 	case <-ctx.Done():
-		ch.mu.Lock()
-		delete(ch.waiters, id)
-		ch.mu.Unlock()
+		ch.cancelRequest(f.ID)
 		return false, nil, ctx.Err()
 	}
+}
+
+// cancelRequest gives up on our request id; its late reply is dropped.
+func (ch *channel) cancelRequest(id uint32) {
+	ch.mu.Lock()
+	delete(ch.waiters, id)
+	_, _, _ = ch.stepLocked(chanfsm.Event{Kind: chanfsm.LocalCancelRequest, ReqID: id}, nil, nil)
+	ch.mu.Unlock()
 }

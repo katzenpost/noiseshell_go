@@ -160,7 +160,7 @@ func (bare) RemoteAddr() string   { return "" }
 // A short rekey interval forces per-stream rekeys during a transfer.
 func TestTimeBasedRekeyPerStream(t *testing.T) {
 	ma, mb := pair(t)
-	ma.rekeyInterval = 10 * time.Millisecond
+	ma.setRekeyInterval(10 * time.Millisecond)
 	a, b := muxtest.OpenPair(t, ma, mb, "file")
 	go func() {
 		for i := 0; i < 10; i++ {
@@ -185,4 +185,11 @@ func TestTimeBasedRekeyPerStream(t *testing.T) {
 	if err := ma.Ping(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// setRekeyInterval shrinks the time budget of streams opened from now on.
+func (m *Mux) setRekeyInterval(d time.Duration) {
+	m.mu.Lock()
+	m.rekeyInterval = d
+	m.mu.Unlock()
 }
