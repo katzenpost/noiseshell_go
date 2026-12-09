@@ -576,7 +576,8 @@ operations on data whose shape it validates.
 Each child has a stream socketpair to the process it serves and a separate
 log descriptor. Messages are `u32be length || u8 type || CBOR body`, where
 the length counts the type byte and the body and may not exceed
-`MaxMessage` (65536); one file descriptor may ride as `SCM_RIGHTS`
+`MaxMessage` (`MaxMessageSize` plus 64 KiB, room for a Classic McEliece
+public key); one file descriptor may ride as `SCM_RIGHTS`
 ancillary data. Bodies are strict deterministic CBOR. A request is answered
 by exactly one reply whose type the requester expects; any other type ends
 the connection.
