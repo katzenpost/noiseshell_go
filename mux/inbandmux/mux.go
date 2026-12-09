@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/katzenpost/noiseshell_go/frame"
@@ -32,6 +33,8 @@ type Mux struct {
 	closeOnce      sync.Once
 	loops          sync.WaitGroup // sendLoop and recvLoop; the session is wiped after both exit
 	sentSinceRekey int
+	lastRekey      time.Time
+	rekeys         atomic.Int64 // send-side rekeys so far; tests read it
 	rekeyRecv      bool // a rekey frame was seen in the record being processed
 	pingWaiters    []chan struct{}
 
@@ -40,6 +43,7 @@ type Mux struct {
 	collectionDelay time.Duration
 	interval        time.Duration
 	recordPlaintext int // largest batch plaintext per record
+	rekeyInterval   time.Duration
 	maxData         int // largest data/stderr payload per frame
 }
 
@@ -59,6 +63,8 @@ func New(conn transport.Conn, sess *noise.Session) *Mux {
 		interval:        mux.SendInterval(conn.Caps()),
 		recordPlaintext: DefaultRecordPlaintext,
 		maxData:         frame.MaxPayload,
+		rekeyInterval:   RekeyInterval,
+		lastRekey:       time.Now(),
 	}
 	if hint := conn.Caps().RecordSizeHint; hint > 0 && hint < MaxRecordSize {
 		if p := hint - noise.LengthPrefixSize - aeadOverhead; p > 0 && p < m.recordPlaintext {
@@ -344,11 +350,12 @@ func (m *Mux) flushRecords(all bool) error {
 		rekey := false
 		if len(items) > 0 {
 			m.sentSinceRekey += size
-			if m.sentSinceRekey >= RekeyAfterBytes {
+			if m.sentSinceRekey >= RekeyAfterBytes || time.Since(m.lastRekey) >= m.rekeyInterval {
 				if b, err := frame.Marshal(&frame.Rekey{}); err == nil && size+len(b) <= m.recordPlaintext {
 					items = append(items, b)
 					rekey = true
 					m.sentSinceRekey = 0
+					m.lastRekey = time.Now()
 				}
 			}
 		}
@@ -377,6 +384,7 @@ func (m *Mux) flushRecords(all bool) error {
 			if err := m.sess.Send.Rekey(); err != nil {
 				return err
 			}
+			m.rekeys.Add(1)
 		}
 		if partial {
 			return nil

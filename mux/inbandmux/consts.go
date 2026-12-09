@@ -1,6 +1,9 @@
 package inbandmux
 
-import "github.com/katzenpost/noiseshell_go/noise"
+import (
+	"github.com/katzenpost/noiseshell_go/mux"
+	"github.com/katzenpost/noiseshell_go/noise"
+)
 
 const (
 	// MaxRecordSize is the largest record body (ciphertext) a receiver
@@ -21,11 +24,9 @@ const (
 	// byte count).
 	arrayHeaderMax = 3
 
-	// RekeyAfterBytes is the plaintext budget of a send cipher state before
-	// the mux appends a rekey frame and rekeys (PLAN section 3.2). It is
-	// far below the nonce limit; time-based rekey belongs to phase 2's
-	// connection management.
-	RekeyAfterBytes = 1 << 30
+	// RekeyAfterBytes and RekeyInterval are the shared budgets (mux).
+	RekeyAfterBytes = mux.RekeyAfterBytes
+	RekeyInterval   = mux.RekeyInterval
 
 	// cborArrayMajor is the CBOR major type of an array, shifted.
 	cborArrayMajor = 0x80

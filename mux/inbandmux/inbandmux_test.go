@@ -2,8 +2,6 @@ package inbandmux
 
 import (
 	"bytes"
-	"context"
-	"errors"
 	"io"
 	"net"
 	"sync/atomic"
@@ -11,9 +9,9 @@ import (
 	"time"
 
 	"github.com/katzenpost/noiseshell_go/agent"
-	"github.com/katzenpost/noiseshell_go/frame"
 	"github.com/katzenpost/noiseshell_go/keyfile"
 	"github.com/katzenpost/noiseshell_go/mux"
+	"github.com/katzenpost/noiseshell_go/mux/muxtest"
 	"github.com/katzenpost/noiseshell_go/noise"
 	"github.com/katzenpost/noiseshell_go/protocol"
 	"github.com/katzenpost/noiseshell_go/transport"
@@ -84,189 +82,18 @@ func pair(t *testing.T, caps transport.Caps) (*Mux, *Mux, *pipeConn, *pipeConn) 
 	return ma, mb, ca, cb
 }
 
-func ctx(t *testing.T) context.Context {
-	c, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	t.Cleanup(cancel)
-	return c
-}
-
-// openPair opens a channel from a to b and accepts it.
-func openPair(t *testing.T, a, b *Mux, typ string) (mux.Channel, mux.Channel) {
-	t.Helper()
-	type res struct {
-		ch  mux.Channel
-		err error
-	}
-	rc := make(chan res, 1)
-	go func() {
-		in, err := b.Accept(ctx(t))
-		if err != nil {
-			rc <- res{nil, err}
-			return
-		}
-		if in.Type() != typ {
-			rc <- res{nil, errors.New("type " + in.Type())}
-			return
-		}
-		ch, err := in.Accept()
-		rc <- res{ch, err}
-	}()
-	ca, err := a.Open(ctx(t), typ, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := <-rc
-	if r.err != nil {
-		t.Fatal(r.err)
-	}
-	return ca, r.ch
-}
-
-func TestOpenBothDirectionsAndInterleave(t *testing.T) {
-	ma, mb, _, _ := pair(t, transport.Caps{RTTHint: time.Millisecond})
-	a1, b1 := openPair(t, ma, mb, "session")
-	b2, a2 := openPair(t, mb, ma, "file")
-	if a1.Type() != "session" || b2.Type() != "file" {
-		t.Fatal("types")
-	}
-	// Interleaved writes on two channels in both directions.
-	msgs := map[mux.Channel][]byte{a1: []byte("one"), b1: []byte("uno"), b2: []byte("two"), a2: []byte("dos")}
-	readers := map[mux.Channel]mux.Channel{a1: b1, b1: a1, b2: a2, a2: b2}
-	for i := 0; i < 20; i++ {
-		for w, m := range msgs {
-			if _, err := w.Write(m); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	for w, m := range msgs {
-		want := bytes.Repeat(m, 20)
-		got := make([]byte, len(want))
-		if _, err := io.ReadFull(readers[w], got); err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(got, want) {
-			t.Fatalf("got %q", got)
-		}
-	}
-	// Stderr is separate from data.
-	if _, err := b1.Stderr().Write([]byte("warn")); err != nil {
-		t.Fatal(err)
-	}
-	buf := make([]byte, 4)
-	if _, err := io.ReadFull(a1.Stderr(), buf); err != nil || string(buf) != "warn" {
-		t.Fatalf("stderr %q %v", buf, err)
-	}
-}
-
-func TestOpenRejectedAndParams(t *testing.T) {
-	ma, mb, _, _ := pair(t, transport.Caps{})
-	params := frame.Params{0xa1, 0x00, 0x01}
-	go func() {
-		in, err := mb.Accept(ctx(t))
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		if !bytes.Equal(in.Params(), params) {
-			t.Errorf("params %x", in.Params())
-		}
-		in.Reject(mux.OpenErrUnknownType, "no such type")
-	}()
-	_, err := ma.Open(ctx(t), "bogus", params)
-	var oe *mux.OpenError
-	if !errors.As(err, &oe) || oe.Code != mux.OpenErrUnknownType || oe.Msg != "no such type" {
-		t.Fatalf("want OpenError, got %v", err)
-	}
-}
-
-func TestRequestReply(t *testing.T) {
-	ma, mb, _, _ := pair(t, transport.Caps{})
-	a, b := openPair(t, ma, mb, "session")
-	go func() {
-		req := <-b.Requests()
-		if req.Kind != "exec" || !bytes.Equal(req.Params, frame.Params{0xa0}) {
-			t.Errorf("request %+v", req)
-		}
-		req.Reply(true, frame.Params{0xa1, 0x01, 0x02})
-		req = <-b.Requests()
-		req.Reply(false, nil)
-	}()
-	ok, reply, err := a.Request(ctx(t), "exec", frame.Params{0xa0})
-	if err != nil || !ok || !bytes.Equal(reply, frame.Params{0xa1, 0x01, 0x02}) {
-		t.Fatalf("%v %v %x", ok, err, reply)
-	}
-	ok, _, err = a.Request(ctx(t), "pty", nil)
-	if err != nil || ok {
-		t.Fatalf("second request: %v %v", ok, err)
-	}
-}
-
-func TestHalfClose(t *testing.T) {
-	ma, mb, _, _ := pair(t, transport.Caps{})
-	a, b := openPair(t, ma, mb, "session")
-	if _, err := a.Write([]byte("last words")); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.CloseWrite(); err != nil {
-		t.Fatal(err)
-	}
-	got, err := io.ReadAll(b)
-	if err != nil || string(got) != "last words" {
-		t.Fatalf("%q %v", got, err)
-	}
-	// eof did not close the other direction.
-	if _, err := b.Write([]byte("still here")); err != nil {
-		t.Fatal(err)
-	}
-	buf := make([]byte, 10)
-	if _, err := io.ReadFull(a, buf); err != nil || string(buf) != "still here" {
-		t.Fatalf("%q %v", buf, err)
-	}
-	// Writing after our own eof fails.
-	if _, err := a.Write([]byte("x")); !errors.Is(err, mux.ErrClosed) {
-		t.Fatalf("write after eof: %v", err)
-	}
-	// eor: a stops reading; b's writes fail once the eor arrives.
-	if err := a.CloseRead(); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		_, err := b.Write([]byte("into the void"))
-		if errors.Is(err, mux.ErrPeerStoppedReading) {
-			break
-		}
-		if err != nil || time.Now().After(deadline) {
-			t.Fatalf("want ErrPeerStoppedReading, got %v", err)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	// close: both directions end.
-	if err := b.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.ReadAll(a); err != nil {
-		t.Fatalf("read after peer close: %v", err)
-	}
-	deadline = time.Now().Add(5 * time.Second)
-	for {
-		_, _, err := a.Request(ctx(t), "exit_status", nil)
-		if errors.Is(err, mux.ErrClosed) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("want ErrClosed, got %v", err)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+func TestSuite(t *testing.T) {
+	muxtest.Suite(t, func(t *testing.T) (mux.Mux, mux.Mux) {
+		a, b, _, _ := pair(t, transport.Caps{RTTHint: time.Millisecond})
+		return a, b
+	})
 }
 
 func TestWindowExhaustionBlocksUntilCredit(t *testing.T) {
 	ma, mb, _, _ := pair(t, transport.Caps{})
 	const window = 64 * 1024
 	ma.window, mb.window = window, window
-	a, b := openPair(t, ma, mb, "file")
+	a, b := muxtest.OpenPair(t, ma, mb, "file")
 	payload := bytes.Repeat([]byte{7}, window)
 	if _, err := a.Write(payload); err != nil {
 		t.Fatal(err)
@@ -296,7 +123,7 @@ func TestWindowExhaustionBlocksUntilCredit(t *testing.T) {
 func TestBatchingOneRecord(t *testing.T) {
 	ma, mb, ca, _ := pair(t, transport.Caps{RTTHint: 400 * time.Millisecond})
 	ma.collectionDelay = 100 * time.Millisecond
-	a, b := openPair(t, ma, mb, "session")
+	a, b := muxtest.OpenPair(t, ma, mb, "session")
 	before := ca.writes.Load()
 	for i := 0; i < 50; i++ {
 		if _, err := a.Write([]byte{byte(i)}); err != nil {
@@ -330,100 +157,36 @@ func TestBatchingOneRecord(t *testing.T) {
 	}
 }
 
-func TestLargeWriteSplitsIntoMaxPayloadFrames(t *testing.T) {
-	ma, mb, _, _ := pair(t, transport.Caps{})
-	a, b := openPair(t, ma, mb, "file")
-	big := bytes.Repeat([]byte("abcdefgh"), 100*1024/8) // 100 KiB
-	go func() {
-		if _, err := a.Write(big); err != nil {
-			t.Error(err)
-		}
-		a.CloseWrite()
-	}()
-	got, err := io.ReadAll(b)
-	if err != nil || !bytes.Equal(got, big) {
-		t.Fatalf("len %d err %v", len(got), err)
-	}
-}
-
-func TestCloseFailsEverything(t *testing.T) {
-	ma, mb, _, _ := pair(t, transport.Caps{})
-	a, _ := openPair(t, ma, mb, "session")
-	ma.Close()
-	if _, err := a.Write([]byte("x")); !errors.Is(err, mux.ErrClosed) {
-		t.Fatalf("write: %v", err)
-	}
-	if _, err := ma.Open(ctx(t), "session", nil); !errors.Is(err, mux.ErrClosed) {
-		t.Fatalf("open: %v", err)
-	}
-	// The peer sees the connection go away.
-	if _, err := mb.Accept(ctx(t)); err == nil {
-		t.Fatal("accept on dead mux")
-	}
-}
-
 func TestPingPong(t *testing.T) {
 	ma, mb, _, _ := pair(t, transport.Caps{})
-	if err := ma.Ping(ctx(t)); err != nil {
+	if err := ma.Ping(muxtest.Ctx(t)); err != nil {
 		t.Fatal(err)
 	}
 	_ = mb
 }
 
-// A locally closed channel may still receive the peer's frames until the
-// peer's close arrives; they must not kill the connection.
-func TestFramesAfterLocalClose(t *testing.T) {
-	for i := 0; i < 20; i++ {
-		ma, mb, _, _ := pair(t, transport.Caps{RTTHint: 50 * time.Millisecond})
-		a, b := openPair(t, ma, mb, "session")
-		go func() {
-			b.Write([]byte("late data"))
-			b.Stderr().Write([]byte("late err"))
-			b.Request(ctx(t), "exit_status", nil)
-			b.CloseWrite()
-		}()
-		if err := a.Close(); err != nil {
-			t.Fatal(err)
-		}
-		// The connection is still fine: a new channel works.
-		c, d := openPair(t, ma, mb, "session")
-		if _, err := c.Write([]byte("alive")); err != nil {
-			t.Fatal(err)
-		}
-		buf := make([]byte, 5)
-		if _, err := io.ReadFull(d, buf); err != nil || string(buf) != "alive" {
-			t.Fatalf("%q %v", buf, err)
-		}
-		ma.Close()
-		mb.Close()
-	}
-}
-
-// An Open abandoned by its context still has an open_ok coming; the mux
-// answers it with close and the acceptor's channel ends.
-func TestOpenAbandoned(t *testing.T) {
+// A short rekey interval forces rekeys during a transfer; the data must
+// survive and the sender's key must have changed.
+func TestTimeBasedRekey(t *testing.T) {
 	ma, mb, _, _ := pair(t, transport.Caps{})
-	cctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := ma.Open(cctx, "session", nil); !errors.Is(err, context.Canceled) {
-		t.Fatalf("want context.Canceled, got %v", err)
+	ma.rekeyInterval = 20 * time.Millisecond
+	a, b := muxtest.OpenPair(t, ma, mb, "file")
+	var all []byte
+	go func() {
+		for i := 0; i < 10; i++ {
+			a.Write([]byte("chunk"))
+			ma.Flush()
+			time.Sleep(25 * time.Millisecond)
+		}
+		a.CloseWrite()
+	}()
+	got, err := io.ReadAll(b)
+	all = bytes.Repeat([]byte("chunk"), 10)
+	if err != nil || !bytes.Equal(got, all) {
+		t.Fatalf("%q %v", got, err)
 	}
-	in, err := mb.Accept(ctx(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ch, err := in.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.ReadAll(ch); err != nil {
-		t.Fatalf("abandoned channel must end with EOF, got %v", err)
-	}
-	c, d := openPair(t, ma, mb, "session")
-	c.Write([]byte("ok"))
-	buf := make([]byte, 2)
-	if _, err := io.ReadFull(d, buf); err != nil {
-		t.Fatal(err)
+	if n := ma.rekeys.Load(); n < 5 {
+		t.Fatalf("%d rekeys in 250 ms at a 20 ms interval", n)
 	}
 }
 
