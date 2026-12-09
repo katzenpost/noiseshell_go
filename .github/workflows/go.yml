@@ -1,0 +1,69 @@
+name: Go tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      # hpqc's CTIDH legs are cgo; these are hpqc's own CI settings.
+      CGO_ENABLED: "1"
+      HIGHCTIDH_PORTABLE: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Display Go version
+        run: go version
+      - name: gofmt
+        run: make fmt-check
+      - name: Vet
+        run: make vet
+      - name: Build
+        run: make build
+      - name: Test
+        env:
+          CGO_LDFLAGS: ${{ runner.os == 'macOS' && '-Wl,-stack_size,0x1F40000' || '' }}
+        run: go test -v ./...
+
+  freebsd:
+    name: freebsd
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build and test in a FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          # pkg's go bootstraps the toolchain go.mod asks for via GOTOOLCHAIN=auto.
+          prepare: |
+            pkg install -y go gmake git
+          run: |
+            set -e
+            # The VM syncs the checkout under another uid; git refuses VCS
+            # stamping on "dubious ownership" without this.
+            git config --global --add safe.directory "*"
+            export GOTOOLCHAIN=auto CGO_ENABLED=1 HIGHCTIDH_PORTABLE=1
+            go version
+            gmake fmt-check vet build
+            go test -v ./...

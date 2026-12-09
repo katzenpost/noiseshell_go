@@ -1,0 +1,49 @@
+# Works with GNU make and BSD make: no $(shell), no pattern rules, no foreach.
+GO ?= go
+BIN = bin
+MODULE = github.com/katzenpost/noiseshell_go
+BINARIES = noisesh noiseshd noisesh-agent noisesh-keygen
+# Full version via -ldflags; falls back to the development default in
+# internal/version when the tree is not a git checkout.
+VERSION_FLAG = -X $(MODULE)/internal/version.Version=$$(git describe --tags --always --dirty 2>/dev/null || echo 0.0.0-dev)
+
+.PHONY: all build test vet fmt-check lint completions clean
+
+all: build
+
+build:
+	@mkdir -p $(BIN)
+	@for b in $(BINARIES); do \
+		echo "$(GO) build -o $(BIN)/$$b ./cmd/$$b"; \
+		$(GO) build -ldflags "$(VERSION_FLAG)" -o $(BIN)/$$b ./cmd/$$b || exit 1; \
+	done
+
+test:
+	$(GO) test ./...
+
+vet:
+	$(GO) vet ./...
+
+fmt-check:
+	@out=$$(gofmt -l . ); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+
+# golangci-lint is optional: skip with a note when it is not installed.
+lint:
+	@if command -v golangci-lint >/dev/null 2>&1; then \
+		golangci-lint run ./...; \
+	else \
+		echo "lint: golangci-lint not installed, skipping"; \
+	fi
+
+# Regenerates the checked-in completion files from the built binaries.
+completions: build
+	@mkdir -p completions/bash completions/zsh completions/fish
+	@for b in $(BINARIES); do \
+		echo "completions for $$b"; \
+		$(BIN)/$$b completion bash > completions/bash/$$b || exit 1; \
+		$(BIN)/$$b completion zsh  > completions/zsh/_$$b || exit 1; \
+		$(BIN)/$$b completion fish > completions/fish/$$b.fish || exit 1; \
+	done
+
+clean:
+	rm -rf ./bin
