@@ -14,8 +14,9 @@ import (
 func openBeneath(dirfd int, name string, flags int, mode uint32) (int, error) {
 	how := unix.OpenHow{Flags: uint64(flags | unix.O_CLOEXEC), Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_MAGICLINKS}
 	// openat2, unlike openat, fails with EINVAL on a mode without O_CREAT
-	// or O_TMPFILE.
-	if flags&(unix.O_CREAT|unix.O_TMPFILE) != 0 {
+	// or O_TMPFILE (which includes the O_DIRECTORY bit, hence the full
+	// mask comparison).
+	if flags&unix.O_CREAT != 0 || flags&unix.O_TMPFILE == unix.O_TMPFILE {
 		how.Mode = uint64(mode)
 	}
 	for {
