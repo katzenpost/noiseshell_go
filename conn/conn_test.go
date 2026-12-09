@@ -359,3 +359,85 @@ func TestParsePolicyAndTimeout(t *testing.T) {
 	}
 	_ = mux.ErrClosed
 }
+
+// silentListener accepts transport connections and never speaks Noise.
+func silentListener(t *testing.T, transportName, listen string) string {
+	t.Helper()
+	ctor, err := all.Registry().Lookup(transportName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, err := ctor(transport.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := tr.Listen(context.Background(), listen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() { cancel(); l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept(ctx)
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { c.Close() })
+		}
+	}()
+	addr := l.Addr()
+	if transportName == transport.NameTCP {
+		addr = addr[len("tcp:"):]
+	}
+	return addr
+}
+
+// TestCancelledHandshakeIsNotMismatch: cancelling the context during a
+// handshake with a silent peer ends Dial and Accept promptly with the
+// context's error, not a protocol mismatch.
+func TestCancelledHandshakeIsNotMismatch(t *testing.T) {
+	for _, c := range []struct{ name, listen string }{{transport.NameTCP, "tcp:127.0.0.1:0"}, {transport.NameQUIC, "127.0.0.1:0"}} {
+		t.Run(c.name, func(t *testing.T) {
+			addr := silentListener(t, c.name, c.listen)
+			id, _ := newKey(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+			start := time.Now()
+			_, err := Dial(ctx, DialOptions{Registry: all.Registry(), Host: config.Host{Address: addr, Transport: c.name}, Protocol: xxInst, Identity: id, User: "alice"})
+			if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, noise.ErrProtocolMismatch) || time.Since(start) > 5*time.Second {
+				t.Fatalf("dial: %v after %v", err, time.Since(start))
+			}
+
+			// Accept against a client that connects and says nothing.
+			ctor, _ := all.Registry().Lookup(c.name)
+			tr, _ := ctor(transport.Options{})
+			l, err := tr.Listen(context.Background(), c.listen)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer l.Close()
+			laddr := l.Addr()
+			if c.name == transport.NameTCP {
+				laddr = laddr[len("tcp:"):]
+			}
+			go func() {
+				if cc, err := tr.Dial(context.Background(), laddr); err == nil {
+					cc.Write([]byte{0})
+					t.Cleanup(func() { cc.Close() })
+				}
+			}()
+			tc, err := l.Accept(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			static, pub := newKey(t)
+			actx, acancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer acancel()
+			_, err = Accept(actx, tc, AcceptOptions{Protocol: xxInst, Static: static, Authorizer: allowAll{"alice", pub}})
+			if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, noise.ErrProtocolMismatch) {
+				t.Fatalf("accept: %v", err)
+			}
+		})
+	}
+}

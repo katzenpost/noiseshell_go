@@ -152,9 +152,16 @@ func Dial(ctx context.Context, opts DialOptions) (*Client, error) {
 		tconn.Close()
 		return nil, err
 	}
+	// Cancelling ctx aborts the handshake; the result is ctx's error,
+	// not the protocol mismatch the closed connection would look like.
+	stop := context.AfterFunc(ctx, func() { tconn.Close() })
 	sess, _, err := noise.Run(hs, tconn, payloads)
+	stop()
 	if err != nil {
 		tconn.Close()
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, fmt.Errorf("conn: handshake with %s: %w", opts.Host.Address, cerr)
+		}
 		if errors.Is(err, noise.ErrPeerStatic) {
 			return nil, fmt.Errorf("%w: %s (pinned %s): %w", ErrHostKeyChanged, opts.Host.Address, keyfile.Fingerprint(scheme, pinned), err)
 		}
@@ -258,6 +265,9 @@ func Accept(ctx context.Context, tconn transport.Conn, opts AcceptOptions) (*Ser
 	stop()
 	if err != nil {
 		tconn.Close()
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, fmt.Errorf("conn: handshake: %w", cerr)
+		}
 		return nil, err
 	}
 	fail := func(err error) (*Server, error) {
