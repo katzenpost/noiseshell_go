@@ -33,8 +33,9 @@ type Constraints struct {
 	// Confirm prompts on the agent's controlling terminal before each use;
 	// with no terminal the use is refused.
 	Confirm bool `cbor:"1,keyasint,omitempty"`
-	// LifetimeSeconds removes the key this long after it is added; 0 keeps
-	// it until removed.
+	// LifetimeSeconds removes the key this long after it is added (any
+	// uint32 is valid; a value that does not fit is refused when the
+	// request is decoded); 0 keeps it until removed.
 	LifetimeSeconds uint32 `cbor:"2,keyasint,omitempty"`
 }
 

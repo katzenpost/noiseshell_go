@@ -36,8 +36,12 @@ func addCmd() *cobra.Command {
 	}
 	hosts := cmd.Flags().StringArray(flagHost, nil, "limit the key to this destination (host:port or protocol string); repeatable")
 	confirm := cmd.Flags().Bool(flagConfirm, false, "prompt on the agent's terminal before each use")
-	lifetime := cmd.Flags().Duration(flagLifetime, 0, "remove the key this long after adding it")
+	lifetime := cmd.Flags().Duration(flagLifetime, 0, "remove the key this long after adding it (whole seconds, 1s or more; 0 keeps it)")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		secs, err := lifetimeSeconds(*lifetime)
+		if err != nil {
+			return err
+		}
 		k, err := loadAndDecrypt(args[0])
 		if err != nil {
 			return err
@@ -47,7 +51,7 @@ func addCmd() *cobra.Command {
 			return err
 		}
 		defer c.Close()
-		cons := agent.Constraints{Hosts: *hosts, Confirm: *confirm, LifetimeSeconds: uint32((*lifetime).Seconds())}
+		cons := agent.Constraints{Hosts: *hosts, Confirm: *confirm, LifetimeSeconds: secs}
 		if err := c.Add(k.Kind, k.Scheme, k.Comment, k.Private, cons); err != nil {
 			return err
 		}

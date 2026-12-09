@@ -679,7 +679,7 @@ dh           = {0: 7, 1: fingerprint, 6: peer, 8: dest, 9: binding}   ; -> {secr
 decapsulate  = {0: 8, 1: fingerprint, 7: ciphertext, 8: dest, 9: binding} ; -> {secret}
 
 binding      = {? 0: protocol_hash, ? 1: peer_static, ? 2: handshake_hash}
-constraints  = {? 0: [* host], ? 1: confirm: bool, ? 2: lifetime_seconds: uint}
+constraints  = {? 0: [* host], ? 1: confirm: bool, ? 2: lifetime_seconds: uint .size 4}  ; 0 or absent: no lifetime
 identity     = {0: fingerprint, 1: scheme, 2: kind, 3: comment, 4: public}
 ```
 
