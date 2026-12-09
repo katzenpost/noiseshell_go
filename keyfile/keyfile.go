@@ -233,8 +233,8 @@ func Encrypt(k *Key, passphrase []byte, kdf KDFParams, rng io.Reader) (*File, er
 // encryptWith is Encrypt with a caller-chosen salt and nonce; the test
 // vectors use it.
 func encryptWith(k *Key, passphrase []byte, kdf KDFParams, salt, nonce []byte) (*File, error) {
-	kdf = kdf.withDefaults()
-	if err := checkKDF(kdf); err != nil {
+	kdf, err := kdf.resolve()
+	if err != nil {
 		return nil, err
 	}
 	if len(salt) != SaltSize || len(nonce) != NonceSize {
@@ -315,7 +315,18 @@ func Decrypt(f *File, passphrase []byte) (*Key, error) {
 // defaults), so a caller can refuse bad parameters before prompting for a
 // passphrase.
 func (p KDFParams) Validate() error {
-	return checkKDF(p.withDefaults())
+	_, err := p.resolve()
+	return err
+}
+
+// resolve fills the zero fields with the defaults and checks the result:
+// the one path from caller parameters to the parameters Encrypt writes,
+// shared by Validate and Encrypt so the two cannot disagree. Decrypt
+// checks a header with checkKDF alone, since a zero there is malformed,
+// not a default; checkKDF is the only implementation of the rules.
+func (p KDFParams) resolve() (KDFParams, error) {
+	p = p.withDefaults()
+	return p, checkKDF(p)
 }
 
 func checkKDF(p KDFParams) error {

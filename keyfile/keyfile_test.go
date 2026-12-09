@@ -445,3 +445,92 @@ func TestKDFMemoryBelowEightP(t *testing.T) {
 		t.Fatalf("decrypt m_kib=15 p=2: want an m_kib < 8*p error, got %v", err)
 	}
 }
+
+// TestKDFParamsMatrix: partial parameters are defaulted field by field and
+// the result checked against the one rule (caps, m_kib >= 8*p), the same
+// way by Validate and Encrypt; a header is checked literally, a zero field
+// there being malformed rather than a default. Accepted combinations whose
+// Argon2 run would be slow are checked through Validate and the header
+// check only.
+func TestKDFParamsMatrix(t *testing.T) {
+	const (
+		dt, dm, dp = DefaultArgon2Time, DefaultArgon2MemoryKiB, DefaultArgon2Threads
+		mt, mm, mp = MaxArgon2Time, MaxArgon2MemoryKiB, MaxArgon2Threads
+	)
+	type P = KDFParams
+	for _, tc := range []struct {
+		in       P
+		resolved P    // what Encrypt writes; zero if refused
+		header   bool // whether a header with in's literal values passes
+	}{
+		{P{}, P{dt, dm, dp}, false},
+		{P{0, 1024, 1}, P{dt, 1024, 1}, false},
+		{P{1, 0, 1}, P{1, dm, 1}, false},
+		{P{1, 1024, 0}, P{1, 1024, dp}, false},
+		{P{0, 0, 1}, P{dt, dm, 1}, false},
+		{P{0, 1024, 0}, P{dt, 1024, dp}, false},
+		{P{1, 0, 0}, P{1, dm, dp}, false},
+		// Explicitly small memory with defaulted threads: 8*4 = 32 KiB.
+		{P{1, 16, 0}, P{}, false},
+		{P{0, 16, 0}, P{}, false},
+		{P{1, 31, 0}, P{}, false},
+		{P{1, 32, 0}, P{1, 32, dp}, false},
+		{P{1, 16, 2}, P{1, 16, 2}, true},
+		{P{1, 15, 2}, P{}, false},
+		{P{1, 8, 1}, P{1, 8, 1}, true},
+		{P{1, 7, 1}, P{}, false},
+		// Explicit threads with defaulted memory.
+		{P{1, 0, mp}, P{1, dm, mp}, false},
+		{P{1, 0, mp + 1}, P{}, false},
+		{P{0, 0, mp}, P{dt, dm, mp}, false},
+		// Caps.
+		{P{mt, mm, mp}, P{mt, mm, mp}, true},
+		{P{mt + 1, 1024, 1}, P{}, false},
+		{P{1, mm + 1, 1}, P{}, false},
+		{P{1, 1024, mp + 1}, P{}, false},
+		{P{mt + 1, 0, 0}, P{}, false},
+		{P{0, mm + 1, 0}, P{}, false},
+		{P{0, 0, mp + 1}, P{}, false},
+		{P{0, mm, 0}, P{dt, mm, dp}, false},
+		{P{1, 8 * mp, mp}, P{1, 8 * mp, mp}, true},
+		{P{1, 8*mp - 1, mp}, P{}, false},
+	} {
+		ok := tc.resolved != P{}
+		cheap := uint64(tc.resolved.Time)*uint64(tc.resolved.MemoryKiB) <= dt*dm
+		hdrCheap := uint64(tc.in.Time)*uint64(tc.in.MemoryKiB) <= dt*dm
+
+		if err := tc.in.Validate(); (err == nil) != ok {
+			t.Errorf("Validate %+v: err %v, want accepted=%v", tc.in, err, ok)
+		} else if err != nil && !errors.Is(err, ErrFormat) {
+			t.Errorf("Validate %+v: %v is not ErrFormat", tc.in, err)
+		}
+
+		key := genKeyT(t, KindNIKE, "x25519")
+		if !ok || cheap {
+			f, err := Encrypt(key, []byte("p"), tc.in, nil)
+			switch {
+			case ok && err != nil:
+				t.Errorf("Encrypt %+v: %v", tc.in, err)
+			case ok && (P{f.KDF.T, f.KDF.MKiB, f.KDF.P}) != tc.resolved:
+				t.Errorf("Encrypt %+v wrote %+v, want %+v", tc.in, f.KDF, tc.resolved)
+			case !ok && !errors.Is(err, ErrFormat):
+				t.Errorf("Encrypt %+v: want ErrFormat, got %v", tc.in, err)
+			}
+		}
+
+		if tc.header && !hdrCheap {
+			continue
+		}
+		f, err := Encrypt(key, []byte("p"), fastKDF, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.KDF.T, f.KDF.MKiB, f.KDF.P = tc.in.Time, tc.in.MemoryKiB, tc.in.Threads
+		_, err = Decrypt(f, []byte("p"))
+		// A header that passes the check derives a key the AEAD (which
+		// authenticates the edited header) then refuses.
+		if want := map[bool]error{true: ErrPassphrase, false: ErrFormat}[tc.header]; !errors.Is(err, want) {
+			t.Errorf("Decrypt header %+v: want %v, got %v", tc.in, want, err)
+		}
+	}
+}
