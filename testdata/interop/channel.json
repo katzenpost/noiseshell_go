@@ -98,6 +98,7 @@
         {"in": {"kind": "open_ok", "ch": 1, "peer_ch": 9, "window": 2097152}},
         {"expect": "open_ok"},
         {"in": {"kind": "eor", "ch": 1}},
+        {"expect": "quiet"},
         {"act": "write", "data": "6869", "error": "peer_stopped_reading"},
         {"in": {"kind": "data", "ch": 1, "data": "6f7574"}},
         {"expect": "read", "data": "6f7574"}

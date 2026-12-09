@@ -23,7 +23,8 @@ is a list of steps, run in order against one fresh connection:
   last peer request).
 - `expect`: a local observation: `open_ok`, `open_err` (`code`), `incoming`
   (`type`), `read` (`data`), `read_eof`, `reply` (`ok`), `request` (`req`),
-  `quiet` (no frame is pending), `violation` (the connection is closed as a
+  `quiet` (no frame is pending; also a barrier: the frames sent before it
+  were processed), `violation` (the connection is closed as a
   protocol violation).
 
 After the last step, unless a violation was expected, no further frame may
