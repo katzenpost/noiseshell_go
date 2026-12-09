@@ -44,7 +44,6 @@ func needSandboxedPrivsep(t *testing.T) {
 // with the platform's mechanism, and the broker logs it at Info, under the
 // default sandbox = "required".
 func TestSandboxRolesReportFull(t *testing.T) {
-	defer func() { t.Log(f0.daemonLog()) }()
 	needSandboxedPrivsep(t)
 	f := start(t, transport.NameTCP, classical)
 	mech := mechanismOf[runtime.GOOS]

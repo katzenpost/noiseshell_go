@@ -56,7 +56,7 @@ transport = "quic"
 listen    = "127.0.0.1:7447"
 protocol  = "pq"
 EOT
-noiseshd --config /tmp/srv/noiseshd.toml &   # privilege-separated; add --no-privsep for one process
+noiseshd --config /tmp/srv/noiseshd.toml &   # privilege-separated (--no-privsep, one process, needs sandbox = "best-effort")
 # prints:  host line: noisesh://127.0.0.1:7447/#key=...&proto=Noise_pqXX_...
 
 # Client (same user): an identity, authorize it, pin the host, name the host.
