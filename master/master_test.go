@@ -142,3 +142,57 @@ func TestStaleSocketAndInUse(t *testing.T) {
 		t.Fatalf("second master: %v", err)
 	}
 }
+
+// echoStream is the master's "file channel" under test: an in-memory echo.
+type echoStream struct {
+	net.Conn
+}
+
+func TestFileBridge(t *testing.T) {
+	dir := testutil.ShortTempDir(t)
+	path := filepath.Join(dir, SocketPrefix+"f")
+	srv, err := Listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// Without OpenFile the request fails with a message.
+	go srv.Serve(ctx, echoHandler)
+	cl, err := Connect(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cl.File(ctx); err == nil || !strings.Contains(err.Error(), ErrNoFileChannel.Error()) {
+		t.Fatalf("no OpenFile: %v", err)
+	}
+	// With it, bytes flow both ways until the client closes.
+	srv.OpenFile = func(ctx context.Context) (io.ReadWriteCloser, error) {
+		a, b := net.Pipe()
+		go io.Copy(b, b)
+		return echoStream{a}, nil
+	}
+	cl, err = Connect(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := cl.File(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(s, buf); err != nil || string(buf) != "ping" {
+		t.Fatalf("%q %v", buf, err)
+	}
+	s.Close()
+	wctx, wcancel := context.WithTimeout(ctx, 5*time.Second)
+	defer wcancel()
+	srv.WaitIdle(wctx)
+	if wctx.Err() != nil {
+		t.Fatal("bridge did not end with the client")
+	}
+}
