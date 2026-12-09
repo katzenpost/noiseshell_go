@@ -26,6 +26,7 @@ import (
 	"github.com/katzenpost/noiseshell_go/internal/cli"
 	"github.com/katzenpost/noiseshell_go/internal/version"
 	"github.com/katzenpost/noiseshell_go/master"
+	"github.com/katzenpost/noiseshell_go/mux"
 	"github.com/katzenpost/noiseshell_go/session"
 	"github.com/katzenpost/noiseshell_go/sshcompat"
 	"github.com/katzenpost/noiseshell_go/term"
@@ -251,6 +252,9 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 	if err != nil {
 		if ctx.Err() != nil {
 			return sshcompat.ExitConnectionError, ctx.Err()
+		}
+		if errors.Is(err, mux.ErrRefused) {
+			return sshcompat.ExitConnectionError, fmt.Errorf(msgRefused, host.Address)
 		}
 		return sshcompat.ExitConnectionError, err
 	}

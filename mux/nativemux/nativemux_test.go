@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -71,6 +72,12 @@ func quicPair(t *testing.T) (transport.Conn, transport.Conn) {
 // pair runs a real XX handshake over QUIC and returns the two muxes.
 func pair(t *testing.T) (*Mux, *Mux) {
 	t.Helper()
+	return pairWith(t, nil)
+}
+
+// pairWith is pair with the first mux's conn wrapped by wrap, if set.
+func pairWith(t *testing.T, wrap func(transport.Conn) transport.Conn) (*Mux, *Mux) {
+	t.Helper()
 	ca, cb := quicPair(t)
 	ini, err := noise.Initiator(xxInst, static(t), nil, ca.Binding())
 	if err != nil {
@@ -95,6 +102,9 @@ func pair(t *testing.T) (*Mux, *Mux) {
 	sr := <-done
 	if sr == nil {
 		t.FailNow()
+	}
+	if wrap != nil {
+		ca = wrap(ca)
 	}
 	ma, err := New(ca, si)
 	if err != nil {
@@ -201,4 +211,55 @@ func TestSessionExitOrder(t *testing.T) {
 	var tr muxtest.Trace
 	ma.SetTrace(tr.Record)
 	muxtest.SessionExitOrder(t, ma, mb, &tr)
+}
+
+// failingStream fails the mux with ErrRefused (as a refused record on the
+// control stream does) at the moment of a write, then fails the write as
+// the transport the mux just closed would.
+type failingStream struct {
+	transport.Stream
+	m *Mux
+}
+
+func (s failingStream) Write([]byte) (int, error) {
+	s.m.fail(mux.ErrRefused)
+	return 0, errors.New("Application error 0x0 (local): closed")
+}
+
+// failingOpener opens streams whose writes fail the mux set in m.
+type failingOpener struct {
+	transport.Conn
+	m atomic.Pointer[Mux]
+}
+
+func (o *failingOpener) OpenStream(ctx context.Context) (transport.Stream, error) {
+	s, err := o.Conn.(transport.Multiplexed).OpenStream(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return failingStream{s, o.m.Load()}, nil
+}
+
+func (o *failingOpener) AcceptStream(ctx context.Context) (transport.Stream, error) {
+	return o.Conn.(transport.Multiplexed).AcceptStream(ctx)
+}
+
+// TestRefusedDuringSend: an Open or Request whose write fails because the
+// mux failed meanwhile reports the mux's error (refused), not the
+// transport's close.
+func TestRefusedDuringSend(t *testing.T) {
+	a, b := pair(t)
+	ca, _ := muxtest.OpenPair(t, a, b, "session")
+	ch := ca.(*channel)
+	ch.w.w = failingStream{ch.s, a}
+	if _, _, err := ch.Request(muxtest.Ctx(t), "x", nil); !errors.Is(err, mux.ErrRefused) {
+		t.Fatalf("request: %v", err)
+	}
+
+	fo := &failingOpener{}
+	a, _ = pairWith(t, func(c transport.Conn) transport.Conn { fo.Conn = c; return fo })
+	fo.m.Store(a)
+	if _, err := a.Open(muxtest.Ctx(t), "session", nil); !errors.Is(err, mux.ErrRefused) {
+		t.Fatalf("open: %v", err)
+	}
 }

@@ -104,7 +104,7 @@ func (b *Broker) User() string { return b.user.Username }
 // Authorize implements conn.Authorizer for the Transport role: the only
 // account served is the server's own, and its authorized.toml decides.
 func (b *Broker) Authorize(user, scheme string, key []byte) error {
-	a := &conn.FileAuthorizer{User: b.user.Username, Path: b.authorizedPath}
+	a := &conn.FileAuthorizer{User: b.user.Username, Path: b.authorizedPath, UID: os.Getuid()}
 	return a.Authorize(user, scheme, key)
 }
 

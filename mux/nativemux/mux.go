@@ -151,7 +151,7 @@ func (m *Mux) Open(ctx context.Context, typ string, params frame.Params) (mux.Ch
 	select {
 	case err := <-ch.opened:
 		if err != nil {
-			return nil, err
+			return nil, m.errOr(err)
 		}
 		return ch, nil
 	case <-ctx.Done():
@@ -162,6 +162,16 @@ func (m *Mux) Open(ctx context.Context, typ string, params frame.Params) (mux.Ch
 	case <-m.closed:
 		return nil, m.closeErr
 	}
+}
+
+// errOr is the connection's error once the mux has failed (refused, say),
+// else err: a stream operation that fails because the mux closed the
+// transport must report why it closed, not the transport's own "closed".
+func (m *Mux) errOr(err error) error {
+	if m.isClosed() {
+		return m.closeErr
+	}
+	return err
 }
 
 // register adds ch to the table unless the mux has closed.
@@ -249,6 +259,8 @@ func (m *Mux) dispatchControl(f frame.Frame) error {
 		return m.ctrl.send(&frame.GlobalReply{ID: f.ID, OK: false})
 	case *frame.GlobalReply:
 		// None are outstanding; ignore.
+	case *frame.Refused:
+		return mux.ErrRefused
 	default:
 		return fmt.Errorf("%w: frame %T on the control stream", mux.ErrProtocol, f)
 	}

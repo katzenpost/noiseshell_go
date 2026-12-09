@@ -61,9 +61,9 @@ func TestEnvAndConnectionFailures(t *testing.T) {
 	if r.code != 255 || len(r.stdout) != 0 {
 		t.Fatalf("unknown host: code %d stdout %q", r.code, r.stdout)
 	}
-	// Wrong user: the server refuses after the handshake.
+	// Wrong user: the server refuses after the handshake, saying only that.
 	r = f.noisesh(nil, "-l", "nobody-"+f.user, hostName, "true")
-	if r.code != 255 || len(r.stdout) != 0 {
+	if r.code != 255 || len(r.stdout) != 0 || !strings.Contains(string(r.stderr), "authentication refused by "+f.address) {
 		t.Fatalf("wrong user: code %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
 	}
 	// Strict checking against an address that is not pinned.
@@ -117,14 +117,26 @@ func TestPQProtocolAndPassphrase(t *testing.T) {
 }
 
 // TestMcEliece runs pqXX with the largest Classic McEliece KEM, whose
-// handshake messages (about 1.3 MiB) need the u32 Noise framing.
+// handshake messages (about 1.3 MiB) need the u32 Noise framing. Under
+// privsep the key role decapsulates the McEliece ciphertext through ipc
+// and the public keys cross ipc and the session hand-off.
 func TestMcEliece(t *testing.T) {
-	for _, tr := range []string{transport.NameQUIC, transport.NameTCP} {
-		t.Run(tr, func(t *testing.T) {
-			f := start(t, tr, mceliece)
-			r := f.noisesh(nil, f.dest(), "echo", "mceliece")
-			if r.code != 0 || string(r.stdout) != "mceliece\n" {
-				t.Fatalf("mceliece exec: code %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
+	for _, m := range []struct {
+		name      string
+		noPrivsep bool
+	}{{"privsep", false}, {"no-privsep", true}} {
+		t.Run(m.name, func(t *testing.T) {
+			if !m.noPrivsep && !privsepRunnable() {
+				t.Skip("privsep needs an unprivileged daemon or the root-mode env")
+			}
+			for _, tr := range []string{transport.NameQUIC, transport.NameTCP} {
+				t.Run(tr, func(t *testing.T) {
+					f := startMode(t, tr, mceliece, m.noPrivsep)
+					r := f.noisesh(nil, f.dest(), "echo", "mceliece")
+					if r.code != 0 || string(r.stdout) != "mceliece\n" {
+						t.Fatalf("mceliece exec: code %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
+					}
+				})
 			}
 		})
 	}

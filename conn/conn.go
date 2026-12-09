@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katzenpost/noiseshell_go/config"
+	"github.com/katzenpost/noiseshell_go/frame"
 	"github.com/katzenpost/noiseshell_go/keyfile"
 	"github.com/katzenpost/noiseshell_go/mux"
 	"github.com/katzenpost/noiseshell_go/mux/inbandmux"
@@ -142,6 +143,23 @@ func Dial(ctx context.Context, opts DialOptions) (*Client, error) {
 		tconn.Close()
 		return nil, err
 	}
+	// The host key decision is made the moment message 2 reveals the
+	// server's static key, before message 3 would carry ours: a server we
+	// do not trust never learns who tried to connect.
+	hs.OnPeerStatic = func(rs []byte) error {
+		if known != nil || opts.KnownHosts == nil || opts.Policy == PolicyNone || opts.Policy != PolicyAsk {
+			return nil
+		}
+		fp := keyfile.Fingerprint(scheme, rs)
+		ok, err := opts.Confirm(opts.Host.Address, scheme, fp)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%w: %s %s", ErrHostKeyRejected, opts.Host.Address, fp)
+		}
+		return nil
+	}
 	payloads, err := noise.HelloPayloads(&noise.Hello{User: opts.User})
 	if err != nil {
 		tconn.Close()
@@ -177,17 +195,7 @@ func Dial(ctx context.Context, opts DialOptions) (*Client, error) {
 
 	c := &Client{Session: sess, Conn: tconn, Caps: caps, HostKey: sess.PeerStatic}
 	if known == nil && opts.KnownHosts != nil && opts.Policy != PolicyNone {
-		if opts.Policy == PolicyAsk {
-			ok, err := opts.Confirm(opts.Host.Address, scheme, fp)
-			if err != nil || !ok {
-				tconn.Close()
-				sess.Reset()
-				if err != nil {
-					return nil, err
-				}
-				return nil, fmt.Errorf("%w: %s %s", ErrHostKeyRejected, opts.Host.Address, fp)
-			}
-		}
+		// Under PolicyAsk the Confirmer already said yes (OnPeerStatic).
 		if err := opts.KnownHosts.Add(config.KnownHost{Address: opts.Host.Address, Scheme: scheme, Key: sess.PeerStatic}); err != nil {
 			tconn.Close()
 			sess.Reset()
@@ -237,18 +245,51 @@ type Server struct {
 // Close ends the connection.
 func (s *Server) Close() error { return s.Mux.Close() }
 
+// Pending is a connection whose handshake completed and whose hello was
+// read: the client's identity and requested account are known, the
+// decision is not yet made. Server or Refuse ends the state.
+type Pending struct {
+	Session *noise.Session
+	Conn    transport.Conn
+	Caps    transport.Caps
+	// User is the requested account, ClientKey the client's static key,
+	// Scheme its hpqc scheme (the protocol's).
+	User      string
+	ClientKey []byte
+	Scheme    string
+}
+
 // Accept runs the responder handshake on an accepted transport connection,
 // authorizes the client and returns the Server. On any failure the
-// transport connection is closed.
+// transport connection is closed; a client the Authorizer refuses is told
+// so with a refused record first.
 func Accept(ctx context.Context, tconn transport.Conn, opts AcceptOptions) (*Server, error) {
 	log := logger(opts.Log)
-	if err := opts.Protocol.Validate(); err != nil {
-		tconn.Close()
-		return nil, err
-	}
 	if opts.Authorizer == nil {
 		tconn.Close()
 		return nil, errors.New("conn: no authorizer")
+	}
+	p, err := AcceptHandshake(ctx, tconn, opts)
+	if err != nil {
+		return nil, err
+	}
+	fp := keyfile.Fingerprint(p.Scheme, p.ClientKey)
+	if err := opts.Authorizer.Authorize(p.User, p.Scheme, p.ClientKey); err != nil {
+		log.Warn("refused", "user", p.User, "key", fp, "remote", tconn.RemoteAddr(), "err", err)
+		p.Refuse()
+		return nil, err
+	}
+	log.Info("authenticated", "user", p.User, "key", fp, "remote", tconn.RemoteAddr())
+	return p.Server()
+}
+
+// AcceptHandshake runs the responder handshake and reads the hello. On
+// failure the transport connection is closed. The Authorizer is not
+// consulted: the caller decides and calls Server or Refuse.
+func AcceptHandshake(ctx context.Context, tconn transport.Conn, opts AcceptOptions) (*Pending, error) {
+	if err := opts.Protocol.Validate(); err != nil {
+		tconn.Close()
+		return nil, err
 	}
 	hs, err := noise.Responder(opts.Protocol, opts.Static, tconn.Binding())
 	if err != nil {
@@ -270,7 +311,7 @@ func Accept(ctx context.Context, tconn transport.Conn, opts AcceptOptions) (*Ser
 		}
 		return nil, err
 	}
-	fail := func(err error) (*Server, error) {
+	fail := func(err error) (*Pending, error) {
 		tconn.Close()
 		sess.Reset()
 		return nil, err
@@ -285,18 +326,57 @@ func Accept(ctx context.Context, tconn transport.Conn, opts AcceptOptions) (*Ser
 	if err != nil {
 		return fail(fmt.Errorf("%w: %v", ErrHello, err))
 	}
-	scheme := opts.Protocol.Scheme()
-	fp := keyfile.Fingerprint(scheme, sess.PeerStatic)
-	if err := opts.Authorizer.Authorize(hello.User, scheme, sess.PeerStatic); err != nil {
-		log.Warn("refused", "user", hello.User, "key", fp, "remote", tconn.RemoteAddr(), "err", err)
-		return fail(err)
+	return &Pending{Session: sess, Conn: tconn, Caps: caps, User: hello.User, ClientKey: sess.PeerStatic, Scheme: opts.Protocol.Scheme()}, nil
+}
+
+// Server builds the authenticated connection's multiplexer. On failure the
+// transport connection is closed.
+func (p *Pending) Server() (*Server, error) {
+	return NewServer(p.Conn, p.Session, p.User, p.ClientKey)
+}
+
+// NewServer wraps an authenticated connection whose handshake produced sess
+// in the multiplexer the transport calls for. The session process of a
+// privilege-separated server calls it with the relayed connection.
+func NewServer(tconn transport.Conn, sess *noise.Session, user string, clientKey []byte) (*Server, error) {
+	s := &Server{Session: sess, Conn: tconn, Caps: tconn.Caps(), User: user, ClientKey: clientKey}
+	m, err := newMux(tconn, sess)
+	if err != nil {
+		tconn.Close()
+		sess.Reset()
+		return nil, err
 	}
-	log.Info("authenticated", "user", hello.User, "key", fp, "remote", tconn.RemoteAddr())
-	s := &Server{Session: sess, Conn: tconn, Caps: caps, User: hello.User, ClientKey: sess.PeerStatic}
-	if s.Mux, err = newMux(tconn, sess); err != nil {
-		return fail(err)
-	}
+	s.Mux = m
 	return s, nil
+}
+
+// Refuse tells the client it is not authorized, with one refused record
+// under the session's send key and no reason, then waits up to
+// RefusedLinger for the client to hang up (so the record is not lost in a
+// transport close racing it), closes the connection and wipes the keys.
+func (p *Pending) Refuse() error {
+	defer p.Session.Reset()
+	defer p.Conn.Close()
+	b, err := frame.Marshal(&frame.Refused{})
+	if err != nil {
+		return err
+	}
+	ct, err := p.Session.Send.Encrypt(nil, nil, frame.EncodeBatch([][]byte{b}))
+	if err != nil {
+		return err
+	}
+	if err := noise.WriteRecord(p.Conn, ct); err != nil {
+		return err
+	}
+	if err := p.Conn.SetDeadline(time.Now().Add(RefusedLinger)); err != nil {
+		return err
+	}
+	var buf [lingerReadSize]byte
+	for {
+		if _, err := p.Conn.Read(buf[:]); err != nil {
+			return nil
+		}
+	}
 }
 
 func equalFoldScheme(a, b string) bool { return strings.EqualFold(a, b) }

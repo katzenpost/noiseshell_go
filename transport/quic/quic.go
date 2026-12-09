@@ -25,6 +25,8 @@ var (
 	// ErrNoBinding is returned when the TLS exporter is unavailable; the
 	// handshake must not proceed without the binding.
 	ErrNoBinding = errors.New("quic: TLS exporter unavailable")
+	// ErrNotUDP is a ListenFile descriptor that is not a UDP socket.
+	ErrNotUDP = errors.New("quic: descriptor is not a UDP socket")
 )
 
 // Transport dials and listens over QUIC.
@@ -97,6 +99,16 @@ func localIPFor(raddr *net.UDPAddr) net.IP {
 // Listen implements transport.Transport. addr is "host:port"; port 0 picks
 // a free one and Addr reports it.
 func (t *Transport) Listen(ctx context.Context, addr string) (transport.Listener, error) {
+	f, err := t.Bind(ctx, addr)
+	if err != nil {
+		return nil, err
+	}
+	return t.ListenFile(f)
+}
+
+// Bind implements transport.Transport: the bound UDP socket, not yet
+// serving QUIC.
+func (t *Transport) Bind(_ context.Context, addr string) (*os.File, error) {
 	laddr, err := net.ResolveUDPAddr(networkUDP, addr)
 	if err != nil {
 		return nil, err
@@ -104,6 +116,24 @@ func (t *Transport) Listen(ctx context.Context, addr string) (transport.Listener
 	udp, err := net.ListenUDP(networkUDP, laddr)
 	if err != nil {
 		return nil, err
+	}
+	defer udp.Close()
+	return udp.File()
+}
+
+// ListenFile implements transport.Transport: QUIC over a bound UDP socket
+// (from Bind, possibly in another process). f is closed; the listener owns
+// a duplicate.
+func (t *Transport) ListenFile(f *os.File) (transport.Listener, error) {
+	defer f.Close()
+	pc, err := net.FilePacketConn(f)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrNotUDP, err)
+	}
+	udp, ok := pc.(*net.UDPConn)
+	if !ok {
+		pc.Close()
+		return nil, fmt.Errorf("%w: %T", ErrNotUDP, pc)
 	}
 	cert, err := ephemeralCert()
 	if err != nil {

@@ -10,8 +10,38 @@ const (
 
 	// RoleFlag is the hidden flag that selects a role on re-exec.
 	RoleFlag = "role"
-	// NoPrivsepFlag runs every role in one process (phase 2).
+	// NoPrivsepFlag runs every role in one process (development).
 	NoPrivsepFlag = "no-privsep"
+
+	// Hidden flags that carry a session role's non-secret parameters from
+	// the broker; the cipher material comes from the transport over the
+	// socketpair, never on the command line.
+	FlagUser      = "user"
+	FlagHome      = "home"
+	FlagShell     = "shell"
+	FlagAcceptEnv = "accept-env"
+
+	// ExtraFiles indices (the inherited descriptor is extraFileBase+index)
+	// for each role: the endowment the broker hands it.
+	fdKeyLog     = 0
+	fdKeyHostKey = 1
+	fdKeyIPC     = 2
+
+	fdTransportLog       = 0
+	fdTransportBrokerIPC = 1
+	fdTransportKeyIPC    = 2
+	fdTransportListener0 = 3 // first listener; the rest follow in order
+
+	fdSessionLog  = 0
+	fdSessionPair = 1
+
+	// extraFileBase is Go's offset: ExtraFiles entry i is descriptor 3+i.
+	extraFileBase = 3
+
+	// LinuxEmptyChroot is the empty, root-owned directory the transport
+	// role is chrooted into on Linux when the server runs as root; on
+	// FreeBSD Capsicum removes filesystem authority instead.
+	LinuxEmptyChroot = "/var/empty"
 
 	// ServiceUser is the unprivileged account the key and transport roles
 	// run as.
@@ -32,3 +62,7 @@ const (
 
 // Roles lists the valid role names.
 var Roles = []string{RoleKey, RoleTransport, RoleSession}
+
+// LogFD is the inherited descriptor every role writes its log to (the
+// broker's stderr), 3 + the per-role log index.
+func LogFD() int { return extraFileBase + fdKeyLog }

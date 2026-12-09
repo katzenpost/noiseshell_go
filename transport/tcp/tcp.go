@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -60,6 +61,17 @@ func (t *Transport) Dial(ctx context.Context, addr string) (transport.Conn, erro
 
 // Listen implements transport.Transport.
 func (t *Transport) Listen(ctx context.Context, addr string) (transport.Listener, error) {
+	f, err := t.Bind(ctx, addr)
+	if err != nil {
+		return nil, err
+	}
+	return t.ListenFile(f)
+}
+
+// Bind implements transport.Transport. A unix socket's path is created
+// here and is not removed when the socket closes: whoever called Bind
+// removes it (Unlink).
+func (t *Transport) Bind(ctx context.Context, addr string) (*os.File, error) {
 	network, address, err := SplitAddress(addr)
 	if err != nil {
 		return nil, err
@@ -69,7 +81,37 @@ func (t *Transport) Listen(ctx context.Context, addr string) (transport.Listener
 	if err != nil {
 		return nil, err
 	}
+	defer l.Close()
+	if ul, ok := l.(*net.UnixListener); ok {
+		ul.SetUnlinkOnClose(false)
+	}
+	return l.(interface{ File() (*os.File, error) }).File()
+}
+
+// ListenFile implements transport.Transport. f is closed; the listener
+// owns a duplicate.
+func (t *Transport) ListenFile(f *os.File) (transport.Listener, error) {
+	defer f.Close()
+	l, err := net.FileListener(f)
+	if err != nil {
+		return nil, err
+	}
+	network := l.Addr().Network()
+	if network != NetworkTCP && network != NetworkUnix {
+		l.Close()
+		return nil, fmt.Errorf("%w: descriptor is a %s socket", ErrAddress, network)
+	}
 	return &listener{l: l, network: network, results: make(chan acceptResult), closed: make(chan struct{})}, nil
+}
+
+// Unlink removes the socket file of a "unix:/path" address bound with
+// Bind; other addresses need nothing.
+func Unlink(addr string) error {
+	network, address, err := SplitAddress(addr)
+	if err != nil || network != NetworkUnix {
+		return err
+	}
+	return os.Remove(address)
 }
 
 // listener wraps a net.Listener. net.Listener.Accept takes no context, so

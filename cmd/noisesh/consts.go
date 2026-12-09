@@ -27,6 +27,9 @@ const (
 	promptPassphrase = "Enter passphrase for %s: "
 	promptHostKey    = "The authenticity of host %s cannot be established.\n%s key fingerprint is %s.\nAre you sure you want to continue connecting (yes/no)? "
 	answerYes        = "yes"
+	// msgRefused is printed when the server answers the handshake with
+	// refused; the server gives no reason, so neither can we.
+	msgRefused = "authentication refused by %s"
 )
 
 // Terminal defaults when a pty is forced (-tt) without a local terminal.

@@ -1,0 +1,59 @@
+package e2e
+
+import (
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katzenpost/noiseshell_go/transport"
+)
+
+// Killing the transport role mid-session must not hang anything: the
+// in-flight client command returns promptly with an error, and the daemon
+// tears down (a transport exit is fatal to the broker, which Pdeathsig-kills
+// the session). TCP, so the kernel resets the client at once; a killed QUIC
+// peer sends no close and the client would wait out the idle timeout.
+func TestTransportKillEndsSession(t *testing.T) {
+	if !privsepRunnable() {
+		t.Skip("needs the privilege-separated daemon (run unprivileged, or NOISESH_TEST_ROOT=1)")
+	}
+	f := start(t, transport.NameTCP, classical)
+	pid := f.transportPID()
+	if pid == 0 {
+		t.Fatal("no transport pid in the startup log")
+	}
+	done := make(chan result, 1)
+	go func() {
+		done <- f.noisesh(nil, "-o", "ControlMaster=no", f.dest(), "sleep 30")
+	}()
+	time.Sleep(2 * time.Second) // let the handshake and exec start
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-done:
+		if r.code == 0 {
+			t.Fatalf("client reported success after the transport died: %q", r.stderr)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("client hung after the transport was killed")
+	}
+}
+
+// A connection refused after the handshake (wrong user) is reported to the
+// client as a generic refusal naming only the host, under privsep.
+func TestPrivsepRefusalIsGeneric(t *testing.T) {
+	f := start(t, transport.NameTCP, classical)
+	r := f.noisesh(nil, "-o", "ControlMaster=no", "-l", "nobody-"+f.user, hostName, "true")
+	if r.code != 255 || len(r.stdout) != 0 {
+		t.Fatalf("refused: code %d stdout %q", r.code, r.stdout)
+	}
+	if !strings.Contains(string(r.stderr), "authentication refused by "+f.address) {
+		t.Fatalf("stderr %q", r.stderr)
+	}
+}

@@ -11,6 +11,9 @@ const (
 	ProtocolsDir     = "protocols"
 	KnownHostsFile   = "known_hosts.toml"
 	AuthorizedFile   = "authorized.toml"
+	// AuthorizedDir, under SystemConfigDir, holds the operator's per-user
+	// authorized files, <user>.toml, consulted before the user's own.
+	AuthorizedDir = "authorized.d"
 	// KeysDir is under the data directory.
 	KeysDir = "keys"
 

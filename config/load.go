@@ -111,3 +111,23 @@ func xdgDir(env, fallback string) (string, error) {
 	}
 	return filepath.Join(home, fallback, AppDir), nil
 }
+
+// ErrUserName is an account name that cannot name a file.
+var ErrUserName = errors.New("config: account name is not a plain file name")
+
+// SystemAuthorizedPath is the operator's authorized file for an account:
+// /etc/noisesh/authorized.d/<user>.toml. The name must be a plain file
+// name.
+func SystemAuthorizedPath(user string) (string, error) {
+	if user == "" || user != filepath.Base(user) || user[0] == '.' {
+		return "", fmt.Errorf("%w: %q", ErrUserName, user)
+	}
+	return filepath.Join(SystemConfigDir, AuthorizedDir, user+ProtocolFileSuffix), nil
+}
+
+// UserAuthorizedPath is an account's own authorized file, at the XDG
+// default under its home directory: <home>/.config/noisesh/authorized.toml.
+// A server cannot see the user's environment, so nothing else is honoured.
+func UserAuthorizedPath(home string) string {
+	return filepath.Join(home, fallbackConfigHome, AppDir, AuthorizedFile)
+}

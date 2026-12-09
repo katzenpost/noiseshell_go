@@ -264,3 +264,52 @@ type eofRW struct{}
 
 func (eofRW) Read([]byte) (int, error)    { return 0, io.EOF }
 func (eofRW) Write(p []byte) (int, error) { return len(p), nil }
+
+// An initiator that refuses the responder's static key (a pin mismatch or
+// OnPeerStatic saying no) stops after message 2: the responder never sees
+// message 3 and so never learns the initiator's static key.
+func TestPeerStaticCheckedBeforeMessage3(t *testing.T) {
+	for _, inst := range []protocol.Instance{xxInst, pqInst} {
+		t.Run(inst.Kind, func(t *testing.T) {
+			cs, ss, other := staticFor(t, inst), staticFor(t, inst), staticFor(t, inst)
+			// Pin mismatch.
+			ini, _ := Initiator(inst, cs, other.Public(), nil)
+			res, _ := Responder(inst, ss, nil)
+			_, _, err := runPair(t, ini, res)
+			if !errors.Is(err, ErrPeerStatic) {
+				t.Fatalf("want ErrPeerStatic, got %v", err)
+			}
+			if res.PeerStatic() != nil || res.Done() {
+				t.Fatal("impostor responder learned the initiator's static key")
+			}
+			// Hook refusal.
+			refused := errors.New("no thanks")
+			var seen []byte
+			ini, _ = Initiator(inst, cs, nil, nil)
+			ini.OnPeerStatic = func(rs []byte) error { seen = rs; return refused }
+			res, _ = Responder(inst, ss, nil)
+			_, _, err = runPair(t, ini, res)
+			if !errors.Is(err, refused) {
+				t.Fatalf("want hook error, got %v", err)
+			}
+			if string(seen) != string(ss.Public()) {
+				t.Fatal("hook did not see the responder's static key")
+			}
+			if res.PeerStatic() != nil || res.Done() {
+				t.Fatal("refused responder learned the initiator's static key")
+			}
+			// Hook acceptance completes, and both sides report the peer.
+			ini, _ = Initiator(inst, cs, nil, nil)
+			calls := 0
+			ini.OnPeerStatic = func([]byte) error { calls++; return nil }
+			res, _ = Responder(inst, ss, nil)
+			si, sr, err := runPair(t, ini, res)
+			if err != nil || calls != 1 {
+				t.Fatalf("%v, %d hook calls", err, calls)
+			}
+			if string(si.PeerStatic) != string(ss.Public()) || string(sr.PeerStatic) != string(cs.Public()) || string(res.PeerStatic()) != string(cs.Public()) {
+				t.Fatal("peer statics")
+			}
+		})
+	}
+}

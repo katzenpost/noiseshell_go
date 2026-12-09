@@ -17,6 +17,20 @@ const (
 	maxNestedLevels  = 8
 	maxMapPairs      = 128
 	maxArrayElements = 16
+
+	// MaxFramesPerRecord bounds the batch array of one record on decode;
+	// the smallest frame (ping, 5 bytes) would allow about 13000.
+	MaxFramesPerRecord = 16384
+	// BatchHeaderMax is the longest CBOR array header a batch needs (a
+	// two-byte count).
+	BatchHeaderMax = 3
+
+	// cborArrayMajor is the CBOR major type of an array, shifted;
+	// cborOneByteLen and cborTwoByteLen are the additional-information
+	// values for one- and two-byte counts.
+	cborArrayMajor = 0x80
+	cborOneByteLen = 0x18
+	cborTwoByteLen = 0x19
 )
 
 // Envelope keys.

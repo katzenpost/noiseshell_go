@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -101,6 +102,10 @@ type fixture struct {
 	daemon    *exec.Cmd
 	daemonErr bytes.Buffer
 	logMu     sync.Mutex
+	// noPrivsep runs the daemon with every role in one process; the
+	// default is the privilege-separated daemon (PLAN section 4).
+	noPrivsep bool
+	transPID  int // the transport role's pid, from the startup log (privsep)
 }
 
 func localUser(t *testing.T) string {
@@ -148,9 +153,28 @@ func xdgEnv(cfgHome, dataHome string) []string {
 	return env
 }
 
-// start builds the server and client configuration, starts noiseshd and
-// records its host key on the client side.
+// privsepRunnable reports whether the privilege-separated daemon can be
+// exercised here. It runs the four roles and, run unprivileged, serves the
+// invoking user from its XDG authorized file (what the tests set up). Run
+// as root it switches uid and reads the account's real authorized file, a
+// setup only the gated root-mode e2e provides (NOISESH_TEST_ROOT=1); so as
+// root without that env the fixtures use --no-privsep, keeping the
+// functional tests meaningful on a root CI while privsep is covered on the
+// unprivileged runners.
+func privsepRunnable() bool {
+	return os.Geteuid() != 0 || os.Getenv("NOISESH_TEST_ROOT") == "1"
+}
+
+// start builds a daemon fixture: privilege-separated (the default) when
+// that can run here, else single-process.
 func start(t *testing.T, transportName string, proto protoSpec) *fixture {
+	return startMode(t, transportName, proto, !privsepRunnable())
+}
+
+// startMode builds the server and client configuration, starts noiseshd
+// (privilege-separated unless noPrivsep) and records its host key on the
+// client side.
+func startMode(t *testing.T, transportName string, proto protoSpec, noPrivsep bool) *fixture {
 	t.Helper()
 	if bins.buildErr != nil {
 		t.Fatal(bins.buildErr)
@@ -160,6 +184,7 @@ func start(t *testing.T, transportName string, proto protoSpec) *fixture {
 		t:         t,
 		transport: transportName,
 		proto:     proto,
+		noPrivsep: noPrivsep,
 		serverCfg: filepath.Join(root, "server-config"),
 		clientCfg: filepath.Join(root, "client-config"),
 		clientDat: filepath.Join(root, "client-data"),
@@ -248,7 +273,11 @@ func (f *fixture) authorize(pubPath string) {
 func (f *fixture) startDaemon(cfgPath string) {
 	f.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, bins.noiseshd, "--config", cfgPath, "--no-privsep", "-v")
+	args := []string{"--config", cfgPath, "-v"}
+	if f.noPrivsep {
+		args = append(args, "--no-privsep")
+	}
+	cmd := exec.CommandContext(ctx, bins.noiseshd, args...)
 	cmd.Env = xdgEnv(f.serverCfg, filepath.Dir(f.serverCfg))
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
@@ -283,6 +312,13 @@ func (f *fixture) startDaemon(cfgPath string) {
 				default:
 				}
 			}
+			if _, rest, ok := strings.Cut(line, "role=transport pid="); ok {
+				if n, err := strconv.Atoi(strings.Fields(rest)[0]); err == nil {
+					f.logMu.Lock()
+					f.transPID = n
+					f.logMu.Unlock()
+				}
+			}
 		}
 	}()
 	select {
@@ -298,6 +334,20 @@ func (f *fixture) startDaemon(cfgPath string) {
 	if _, _, err := net.SplitHostPort(f.address); err != nil {
 		f.t.Fatal(err)
 	}
+}
+
+// transportPID waits for the transport role's spawn line, which the
+// daemon may log after the host line start waits for.
+func (f *fixture) transportPID() int {
+	for deadline := time.Now().Add(startupWait); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		f.logMu.Lock()
+		pid := f.transPID
+		f.logMu.Unlock()
+		if pid != 0 {
+			return pid
+		}
+	}
+	return 0
 }
 
 // result of one noisesh run.
@@ -337,9 +387,20 @@ func (f *fixture) dest() string { return f.user + "@" + hostName }
 
 // each runs fn for every transport with the classical protocol.
 func each(t *testing.T, fn func(t *testing.T, f *fixture)) {
-	for _, tr := range []string{transport.NameQUIC, transport.NameTCP, transport.NameSOCKS} {
-		t.Run(tr, func(t *testing.T) {
-			fn(t, start(t, tr, classical))
+	modes := []struct {
+		name      string
+		noPrivsep bool
+	}{{"privsep", false}, {"no-privsep", true}}
+	for _, m := range modes {
+		if !m.noPrivsep && !privsepRunnable() {
+			continue // privsep needs an unprivileged daemon or the root-mode env
+		}
+		t.Run(m.name, func(t *testing.T) {
+			for _, tr := range []string{transport.NameQUIC, transport.NameTCP, transport.NameSOCKS} {
+				t.Run(tr, func(t *testing.T) {
+					fn(t, startMode(t, tr, classical, m.noPrivsep))
+				})
+			}
 		})
 	}
 }

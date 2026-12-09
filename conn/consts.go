@@ -10,6 +10,13 @@ const (
 	HandshakeTimeoutMin = 10 * time.Second
 	HandshakeRTTFactor  = 60
 
+	// RefusedLinger is how long a server keeps a refused connection open
+	// after sending the refused record, waiting for the client to close,
+	// so the record reaches the client before the transport's close does.
+	RefusedLinger = 5 * time.Second
+	// lingerReadSize is the scratch buffer Refuse drains the client with.
+	lingerReadSize = 1024
+
 	// StrictHostKeyChecking values, OpenSSH's spelling.
 	PolicyNameAsk       = "ask"
 	PolicyNameAcceptNew = "accept-new"

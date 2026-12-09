@@ -1,6 +1,7 @@
 package nativemux
 
 import (
+	"github.com/katzenpost/noiseshell_go/frame"
 	"github.com/katzenpost/noiseshell_go/mux"
 	"github.com/katzenpost/noiseshell_go/noise"
 )
@@ -13,8 +14,8 @@ const (
 	aeadOverhead = 16
 	// MaxRecordPlaintext is the largest CBOR batch a record can carry.
 	MaxRecordPlaintext = MaxRecordSize - aeadOverhead
-	// MaxFramesPerRecord bounds the batch array on decode.
-	MaxFramesPerRecord = 16384
+	// MaxFramesPerRecord bounds the batch array on decode (frame).
+	MaxFramesPerRecord = frame.MaxFramesPerRecord
 
 	// ReadBufferLimit is how many unread bytes a channel buffers (data plus
 	// stderr) before its reader stops taking records off the stream, so
@@ -31,9 +32,6 @@ const (
 	// a reader of a capture sees a meaningful number.
 	Window uint32 = ReadBufferLimit
 
-	// cborArrayMajor is the CBOR major type of an array, shifted.
-	cborArrayMajor = 0x80
-	cborOneByteLen = 0x18
-	cborTwoByteLen = 0x19
-	arrayHeaderMax = 3
+	// arrayHeaderMax is the longest CBOR array header a batch needs.
+	arrayHeaderMax = frame.BatchHeaderMax
 )

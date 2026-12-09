@@ -188,6 +188,10 @@ func (m *Mux) Open(ctx context.Context, typ string, params frame.Params) (mux.Ch
 	select {
 	case err := <-ch.opened:
 		if err != nil {
+			if m.isClosed() {
+				// failLocked's ErrClosed raced m.closed: report why.
+				return nil, m.closeErr
+			}
 			return nil, err
 		}
 		return ch, nil
@@ -472,6 +476,8 @@ func (m *Mux) dispatchLocked(f frame.Frame) error {
 	case *frame.EchoAck:
 		// Phase 5.
 		return nil
+	case *frame.Refused:
+		return mux.ErrRefused
 	}
 	ch, err := m.channelLocked(frameChannel(f))
 	if err != nil {

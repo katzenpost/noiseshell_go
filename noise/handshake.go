@@ -48,12 +48,21 @@ type StaticKey = agent.Backend
 
 // Handshake is one side of a handshake in progress.
 type Handshake struct {
+	// OnPeerStatic, if set, is called once, as soon as a received message
+	// reveals the peer's static public key and before this side sends
+	// anything further. For the initiator of XX and pqXX that is after
+	// message 2, before message 3 carries its own static key: a non-nil
+	// error aborts the handshake there, so a server that fails the host
+	// key check never learns who tried to connect.
+	OnPeerStatic func(peerStatic []byte) error
+
 	inst      protocol.Instance
 	initiator bool
 	hs        *nyquist.HandshakeState
 	rec       *keyRecorder
 	cipher    nycipher.Cipher
 	expectRS  []byte
+	rsChecked bool
 	sess      *Session
 }
 
@@ -105,11 +114,13 @@ func newHandshake(inst protocol.Instance, static StaticKey, peerStatic, binding 
 	if err != nil {
 		return nil, err
 	}
+	ciph, hsh, err := primitives(inst)
+	if err != nil {
+		return nil, err
+	}
 	pat := pattern.FromString(inst.Pattern())
-	ciph := nycipher.FromString(inst.Cipher)
-	hsh := nyhash.FromString(inst.Hash)
-	if pat == nil || ciph == nil || hsh == nil {
-		return nil, fmt.Errorf("%w: nyquist does not know pattern %q, cipher %q or hash %q", protocol.ErrInvalid, inst.Pattern(), inst.Cipher, inst.Hash)
+	if pat == nil {
+		return nil, fmt.Errorf("%w: nyquist does not know pattern %q", protocol.ErrInvalid, inst.Pattern())
 	}
 	rec := &keyRecorder{Cipher: ciph}
 	proto := &nyquist.Protocol{Pattern: pat, Cipher: rec, Hash: hsh}
@@ -174,8 +185,61 @@ func MaxNIKEHandshakeMessage(pkSize int) int {
 	return 2*pkSize + 2*aeadOverheadMax
 }
 
+// primitives maps the instance's cipher and hash to nyquist's.
+func primitives(inst protocol.Instance) (nycipher.Cipher, nyhash.Hash, error) {
+	ciph := nycipher.FromString(inst.Cipher)
+	hsh := nyhash.FromString(inst.Hash)
+	if ciph == nil || hsh == nil {
+		return nil, nil, fmt.Errorf("%w: nyquist does not know cipher %q or hash %q", protocol.ErrInvalid, inst.Cipher, inst.Hash)
+	}
+	return ciph, hsh, nil
+}
+
 // Done reports whether the handshake has completed successfully.
 func (h *Handshake) Done() bool { return h.sess != nil }
+
+// PeerStatic returns the peer's static public key once a message has
+// revealed it, else nil.
+func (h *Handshake) PeerStatic() []byte {
+	rs, _ := h.peerStatic()
+	return rs
+}
+
+func (h *Handshake) peerStatic() ([]byte, error) {
+	st := h.hs.GetStatus()
+	switch {
+	case st.DH != nil && st.DH.RemoteStatic != nil:
+		return append([]byte(nil), st.DH.RemoteStatic.Bytes()...), nil
+	case st.KEM != nil && st.KEM.RemoteStatic != nil:
+		return st.KEM.RemoteStatic.MarshalBinary()
+	}
+	return nil, nil
+}
+
+// checkPeerStatic runs the pin check and OnPeerStatic the first time the
+// peer's static key is known.
+func (h *Handshake) checkPeerStatic() error {
+	if h.rsChecked {
+		return nil
+	}
+	rs, err := h.peerStatic()
+	if err != nil {
+		return err
+	}
+	if rs == nil {
+		return nil
+	}
+	h.rsChecked = true
+	if h.expectRS != nil && string(h.expectRS) != string(rs) {
+		return ErrPeerStatic
+	}
+	if h.OnPeerStatic != nil {
+		if err := h.OnPeerStatic(rs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // Session returns the result once Done, else nil.
 func (h *Handshake) Session() *Session { return h.sess }
@@ -216,8 +280,14 @@ func (h *Handshake) ReadMessage(msg []byte) ([]byte, error) {
 	payload, err := h.hs.ReadMessage(nil, msg)
 	switch {
 	case err == nil:
+		if err := h.checkPeerStatic(); err != nil {
+			return nil, err
+		}
 		return payload, nil
 	case errors.Is(err, nyquist.ErrDone):
+		if err := h.checkPeerStatic(); err != nil {
+			return nil, err
+		}
 		if err := h.finish(); err != nil {
 			return nil, err
 		}
