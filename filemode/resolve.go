@@ -16,6 +16,14 @@ func openNoFollow(dirfd int, name string, flags int, mode uint32) (int, error) {
 		if errors.Is(err, syscall.EINTR) {
 			continue
 		}
+		// macOS reports a symlink opened with O_NOFOLLOW|O_DIRECTORY as
+		// ENOTDIR; it is a refused link, as ELOOP says everywhere else.
+		if errors.Is(err, syscall.ENOTDIR) {
+			var st unix.Stat_t
+			if unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && st.Mode&unix.S_IFMT == unix.S_IFLNK {
+				return fd, syscall.ELOOP
+			}
+		}
 		return fd, err
 	}
 }

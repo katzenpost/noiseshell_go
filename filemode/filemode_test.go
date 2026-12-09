@@ -677,7 +677,11 @@ func TestTransfers(t *testing.T) {
 		t.Fatalf("put: %v %d bytes, progress %d", err, len(got), last)
 	}
 	st, _ := os.Stat(filepath.Join(root, "up", "big.bin"))
-	if st.Mode().Perm() != 0o640 || !st.ModTime().Equal(time.Unix(1500000000, 250)) {
+	wantMtime := time.Unix(1500000000, 250)
+	if runtime.GOOS != "linux" && runtime.GOOS != "freebsd" {
+		wantMtime = wantMtime.Truncate(time.Microsecond) // futimes
+	}
+	if st.Mode().Perm() != 0o640 || !st.ModTime().Equal(wantMtime) {
 		t.Fatalf("put attrs %v %v", st.Mode(), st.ModTime())
 	}
 	if _, err := os.Lstat(filepath.Join(root, "up", "big.bin"+PartSuffix)); !errors.Is(err, os.ErrNotExist) {
