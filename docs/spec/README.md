@@ -1,6 +1,6 @@
 # noisesh protocol specification
 
-Status: phase 2b draft, 2026-12-09. Sections 1 to 5 and 7 to 10 describe
+Status: phase 3a draft, 2026-12-09. Sections 1 to 5 and 7 to 11 describe
 what the Go reference implementation puts on the wire and on disk today;
 sections 1 to 4 and 7 are fixed by test vectors. Section 6 is still open.
 Nothing is frozen until phase 6 (PLAN section 10). This directory is the language-neutral
@@ -539,3 +539,114 @@ session have ended (OpenSSH's `ControlMaster auto` without
 `ControlPersist`); `-o ControlMaster=no` neither uses nor becomes one.
 A socket nothing listens on is removed by whoever finds it and the
 connection is made directly. Reference: `master`.
+
+## 11. Privilege separation
+
+The server is four processes with disjoint address spaces (PLAN section 4,
+D3). One binary, `noiseshd`, re-execs itself with a hidden
+`--role key|transport|session` for each child and hands each its endowment
+as inherited descriptors (`exec.Cmd.ExtraFiles`) and nothing else.
+`--no-privsep` runs every role in one process for development. This is
+local to one server and is not part of the wire protocol; it is specified
+so the three implementations behave alike.
+
+```
+ noiseshd (broker; parses config; opens host key file + listener sockets;
+           spawns; authorizes; holds no session key and no network byte)
+   |-- key        reads/decrypts the host key from an inherited fd; answers
+   |              DH and Decapsulate only; sandboxed
+   |-- transport  owns the listener sockets; runs every handshake, asking
+   |              key for the static operations; relays ciphertext; sandboxed
+   |-- session    one per connection, run as the authenticated user;
+                  receives the cipher material and the relay; runs channels
+```
+
+Flow for one connection: the transport completes the handshake (the static
+key operations delegated to key), reads the hello, and asks the broker to
+authorize `{user, scheme, client static key}`. On success the broker looks
+the account up, spawns a session process as it with one end of a fresh
+socketpair, and returns the other end to the transport. The transport
+exports the session's cipher material (section 2), sends it to the session
+over the socketpair, zeroes its copy, and from then on relays opaque bytes.
+The broker never sees a session key; the key holder performs only static
+operations on data whose shape it validates.
+
+### 11.1 Role IPC
+
+Each child has a stream socketpair to the process it serves and a separate
+log descriptor. Messages are `u32be length || u8 type || CBOR body`, where
+the length counts the type byte and the body and may not exceed
+`MaxMessage` (65536); one file descriptor may ride as `SCM_RIGHTS`
+ancillary data. Bodies are strict deterministic CBOR. A request is answered
+by exactly one reply whose type the requester expects; any other type ends
+the connection.
+
+The serving side runs a permitted-request state machine like sshd's monitor
+(research/01 section 1.3): each request type has a permit bit and an
+optional once bit; a request that is unknown, not permitted, oversize, or
+whose handler fails is a fatal violation that closes the connection and is
+logged, and a once request loses its permit after one dispatch. A handler
+may grant further types, which is how a role's state advances.
+
+Transport to key: `info` → `info_reply{scheme, public, kind}`; `dh{peer}`
+and `decapsulate{ciphertext}` → `result{secret, ok, err}`. The key checks
+the peer or ciphertext length (a wrong length is a transport fault and is
+fatal) and reports a crypto failure on valid-sized input as `ok = false`,
+which fails one handshake rather than tearing the shared process down.
+
+Broker to transport: the broker sends one `config` (host key identity and
+the listener specs) before serving, then answers `authorize{user, scheme,
+key}` with `authorize_ok` carrying the transport's socketpair end, or
+`authorize_no`. A refusal is an ordinary reply, not a violation.
+
+### 11.2 Session relay
+
+Between the transport and the session the socketpair carries the
+connection's ciphertext, which the transport cannot decrypt, so stream
+boundaries must survive. The transport first writes a handoff,
+`u32be length || CBOR {material, rtt_hint, framed}`, carrying the exported
+cipher material (section 2) and the transport's characteristics; the relay
+follows on the same socket. For a bare stream (`tcp`, `socks`) the relay is
+a plain byte copy. For a multiplexed transport (`quic`) it is framed:
+
+```
+relay_frame = u64be stream_id || u8 flag || u32be length || payload
+flag        = 0 open / 1 data / 2 fin / 3 reset
+```
+
+where `open` announces a stream (opened by the client, so its id is the
+real transport stream id and the session's per-stream keys, section 3,
+match), `data` carries bytes, `fin` is the sender's half-close and `reset`
+ends the stream both ways. The control stream (id 0) is implicit. The
+session reconstructs the multiplexer over this relay; a server-initiated
+stream open is not carried, as the session role never opens one.
+
+### 11.3 Authorized keys
+
+A privileged `noiseshd` serves every account and reads, first match wins,
+`/etc/noisesh/authorized.d/<user>.toml` (the operator's) else
+`<home>/.config/noisesh/authorized.toml` (the user's own, the XDG default;
+the server cannot see the user's environment and honours nothing else). An
+unprivileged `noiseshd` serves only the account it runs as and reads that
+account's `$XDG_CONFIG_HOME/noisesh/authorized.toml` (section 9). Every
+file is read with sshd-style strict modes: the file and its directory must
+be owned by the account or root and be neither group nor world writable,
+and the file must be a regular file; otherwise it is ignored and the login
+refused. The account name must be a plain file name.
+
+### 11.4 Sandbox matrix
+
+Each role confines itself after setup with the host mechanism; seccomp is
+not used (a Go-version-specific allowlist is a liability, research/01
+section 1.6). The operator's outer containment (a jail, a chroot) composes
+with this.
+
+| OS | key | transport |
+|---|---|---|
+| FreeBSD | `cap_enter`, per-fd rights | per-fd rights; no `cap_enter` when a listener is datagram (QUIC), because capability mode forbids `sendto` to a client address |
+| Linux | Landlock (no paths), `no_new_privs`, `RLIMIT_FSIZE=0` | same, plus a chroot into an empty dir imposed by the broker when root |
+| OpenBSD | `pledge("stdio")` | `pledge("stdio")` (compile-checked only) |
+| other | none (logged); outer containment only | none (logged) |
+
+The session role is not sandboxed: it runs the user's own programs with the
+user's authority.

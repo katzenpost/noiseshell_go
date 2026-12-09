@@ -13,14 +13,18 @@ rsync and git.
 
 ## Is it for you?
 
-Only for reading, contributing and trying on loopback. Phase 2 works end
-to end: `noiseshd --no-privsep` serves exec and interactive shell
-sessions over `quic`, `tcp` and `socks`, `noisesh` runs remote commands
-and shells with ssh's flag subset and shares one connection between
-concurrent invocations (ControlMaster), and rsync and git use it as their
-transport. There is no privilege separation (the server runs every role in one process as the
-invoking user and serves only that account; phase 3), no file mode or
-port forwarding (phase 4). It does not implement the SSH protocol or SFTP,
+Only for reading, contributing and trying on loopback. Phase 3a works end
+to end: `noiseshd` serves exec and interactive shell sessions over `quic`,
+`tcp` and `socks`, privilege-separated by default (a broker, a key holder,
+a transport and one session process per connection, each sandboxed where
+the platform allows; `--no-privsep` keeps the single-process development
+path), `noisesh` runs remote commands and shells with ssh's flag subset
+and shares one connection between concurrent invocations (ControlMaster),
+and rsync and git use it as their transport. Run unprivileged the server
+serves only its own account; run as root it serves every account, though
+root-mode uid switching has had little real-world exercise yet. There is
+no agent (phase 3b), no file mode or port forwarding (phase 4). It does
+not implement the SSH protocol or SFTP,
 its config files are not OpenSSH's, and it has had no security review. If
 you need a remote shell today, use [OpenSSH](https://www.openssh.com/).
 
@@ -47,7 +51,7 @@ transport = "quic"
 listen    = "127.0.0.1:7447"
 protocol  = "pq"
 EOT
-noiseshd --config /tmp/srv/noiseshd.toml --no-privsep &
+noiseshd --config /tmp/srv/noiseshd.toml &   # privilege-separated; add --no-privsep for one process
 # prints:  host line: noisesh://127.0.0.1:7447/#key=...&proto=Noise_pqXX_...
 
 # Client (same user): an identity, authorize it, pin the host, name the host.
@@ -78,7 +82,7 @@ both work; the Makefile avoids GNU-only syntax.
 ## Map
 
 - `cmd/noisesh` — client: `[user@]host [command]`, `-l -p -i -o SendEnv= -o StrictHostKeyChecking= -o ControlMaster= -t -tt -T -q -v -G -N -n -F`, hidden `--passphrase-fd`; raw mode and winch on a tty; connection master or thin client.
-- `cmd/noiseshd` — server: `--config`, `--no-privsep` (all roles in one process), hidden `--role` dispatch for phase 3.
+- `cmd/noiseshd` — server: `--config`, privilege-separated by default, `--no-privsep` (all roles in one process), hidden `--role` dispatch.
 - `cmd/noisesh-agent` — identity key agent; stub.
 - `cmd/noisesh-keygen` — `key new|pub|passwd|fingerprint`, `protocol show|import|new`, `host add`.
 - `protocol` — `[protocol]` table to canonical Noise string and back, validated against hpqc registries.
@@ -90,14 +94,14 @@ both work; the Makefile avoids GNU-only syntax.
 - `session` — the session channel: server (exec/shell/pty/env/winch/signal, exit status) and client (stdio piping, pty request, exit code).
 - `master` — connection master: hashed unix socket in `$XDG_RUNTIME_DIR/noisesh`, fds 0/1/2 by SCM_RIGHTS, CBOR request/winch/exit.
 - `term` — raw mode, size, SIGWINCH, RFC 4254 terminal modes to and from termios.
-- `privsep` — the server roles as types: Broker, Key, Transport, Session; one process in phase 2.
+- `privsep` — the four roles as processes: supervisor (broker), key, transport, session; the `ipc` role protocol and permit table, and `relay`, the transport↔session ciphertext relay.
 - `channel` — channel types, typed request bodies, type registry.
 - `config` — TOML structs, strict decoding, XDG paths, known_hosts and authorized files, host resolution.
 - `sshcompat` — ssh command-line parsing and `-G` output.
 - `keyfile` — Argon2id + XChaCha20-Poly1305 key files, hpqc public key PEM, fingerprints.
 - `agent` — key backend interfaces and the in-process softkey backend.
 - `e2e` — end-to-end tests: built binaries over every transport, rsync, git.
-- `sandbox` — responsibilities and constants, stub.
+- `sandbox` — per-platform in-process confinement (Capsicum, Landlock, pledge) for the key and transport roles.
 - `internal/cli`, `internal/version` — shared cobra root and version string.
 - `docs/PLAN.md` — the design; `docs/research/` — the research behind it; `docs/spec/` — the wire and on-disk specification with CDDL and vectors.
 - `completions/` — generated bash, zsh and fish completions (`make completions`).
@@ -110,10 +114,11 @@ specification, with CDDL and test vectors as they appear, is
 
 ## Status
 
-Pre-alpha, phase 2 of the plan in `docs/PLAN.md`: exec and pty sessions
-work end to end over `quic`, `tcp` and `socks` with rsync and git, and
-concurrent invocations share a connection; no privilege separation yet. Depends on hpqc v0.0.96,
-nyquist v0.0.13, quic-go v0.66.0, creack/pty v1.1.24. No security review. Interoperates with:
+Pre-alpha, phase 3a of the plan in `docs/PLAN.md`: exec and pty sessions
+work end to end over `quic`, `tcp` and `socks` with rsync and git,
+concurrent invocations share a connection, and the server is
+privilege-separated by default with per-platform sandboxes. Depends on hpqc v0.0.96,
+nyquist v0.0.13, quic-go v0.66.0, creack/pty v1.1.24, go-landlock v0.11.2. No security review. Interoperates with:
 nothing yet (no other implementation exists). Test vectors: key files
 (`keyfile/testdata`), XX handshake transcripts and per-stream keys
 (`noise/testdata`), frame and hello encodings (`docs/spec/README.md`).
