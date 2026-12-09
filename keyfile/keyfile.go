@@ -349,8 +349,11 @@ func checkKDF(p KDFParams) error {
 	return nil
 }
 
+// argon2IDKey is argon2.IDKey; tests replace it to count KDF runs.
+var argon2IDKey = argon2.IDKey
+
 func deriveKey(passphrase []byte, k KDF) []byte {
-	return argon2.IDKey(passphrase, k.Salt, k.T, k.MKiB, uint8(k.P), KeySize)
+	return argon2IDKey(passphrase, k.Salt, k.T, k.MKiB, uint8(k.P), KeySize)
 }
 
 // Encode renders the file as PEM.
