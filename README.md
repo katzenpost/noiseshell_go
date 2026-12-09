@@ -84,24 +84,28 @@ the key to it; `noisesh` uses the agent automatically when its socket
 exists (`-o IdentityAgent=none` opts out):
 
 ```sh
-eval "$(noisesh-agent &)"                    # prints NOISESH_AUTH_SOCK=...
+eval "$(noisesh-agent)"                      # starts it in the background; sets NOISESH_AUTH_SOCK, NOISESH_AGENT_PID
 noisesh-agent add ~/.local/share/noisesh/keys/id_x25519 \
-  --host 127.0.0.1:7447 --confirm --lifetime 1h
+  --host 127.0.0.1:7447 --lifetime 1h
 noisesh-agent list
 noisesh local uname -a                       # the handshake's DH runs in the agent
+eval "$(noisesh-agent -k)"                   # stops it and unsets both
 ```
 
 `noisesh-agent lock` works as ssh-agent's does: it hides the keys and
 refuses every operation until `unlock`, but the decrypted keys stay in the
 agent's memory; `remove`, `remove-all`, a key's lifetime or stopping the
 agent are what clear them. The lock passphrase is kept only as an Argon2id
-hash, and failed unlocks are answered after a growing delay.
+hash, and failed unlocks are answered after a growing delay. `--confirm`
+prompts on the agent's terminal, which a daemonised agent does not have:
+run `noisesh-agent -D` in a terminal for confirm keys. The agent serves only
+its own uid (checked on every connection) and at most 32 connections at once.
 
 ## Map
 
 - `cmd/noisesh` — client: `[user@]host [command]`, `-l -p -i -o SendEnv= -o StrictHostKeyChecking= -o ControlMaster= -t -tt -T -q -v -G -N -n -F`, hidden `--passphrase-fd`; raw mode and winch on a tty; connection master or thin client.
 - `cmd/noiseshd` — server: `--config`, privilege-separated by default, `--no-privsep` (all roles in one process), hidden `--role` dispatch.
-- `cmd/noisesh-agent` — identity key agent: foreground daemon, `add <keyfile>`, `list`, `remove`, `remove-all`, `lock`, `unlock`; session binding and per-key `--host`/`--confirm`/`--lifetime` constraints.
+- `cmd/noisesh-agent` — identity key agent: daemonises like ssh-agent (`-c`/`-s` csh or sh output, `-D` foreground for a supervisor, `-k` stop), `add <keyfile>`, `list`, `remove`, `remove-all`, `lock`, `unlock`; session binding and per-key `--host`/`--confirm`/`--lifetime` constraints.
 - `cmd/noisesh-keygen` — `key new|pub|passwd|fingerprint`, `protocol show|import|new`, `host add`.
 - `protocol` — `[protocol]` table to canonical Noise string and back, validated against hpqc registries.
 - `noise` — XX / pqXX handshake from an instance via nyquist, Session, CipherState, per-stream keys, the hello payload.

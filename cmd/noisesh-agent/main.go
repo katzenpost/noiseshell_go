@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -22,13 +23,59 @@ const (
 	short = "identity key agent for noisesh"
 	long  = `noisesh-agent decrypts identity key files and answers DH and decapsulation
 requests from noisesh with session binding on every request. There is no
-agent forwarding. Run with no subcommand it is the foreground daemon and
-prints its socket path; the subcommands manage a running agent.`
+agent forwarding.
+
+Run with no subcommand it starts the agent in the background, as ssh-agent
+does, and prints shell commands that set NOISESH_AUTH_SOCK and
+NOISESH_AGENT_PID:
+
+    eval "$(noisesh-agent)"
+
+-c prints csh commands and -s sh commands (the default unless $SHELL ends
+in csh). -D (--foreground) serves in the foreground instead, for a
+supervisor; -k stops the agent named by NOISESH_AGENT_PID. A daemonised
+agent has no controlling terminal, so --confirm keys need -D on a terminal.
+The subcommands manage a running agent.`
+
+	flagForeground = "foreground"
+	flagCsh        = "csh"
+	flagSh         = "sh"
+	flagKill       = "kill"
+	// flagReadyFD is the hidden flag a daemonising parent passes its
+	// re-executed child: the descriptor to report readiness on.
+	flagReadyFD = "ready-fd"
+	noReadyFD   = -1
 )
+
+// daemonFlags are the root command's own flags.
+type daemonFlags struct {
+	foreground, csh, sh, kill bool
+	readyFD                   int
+}
 
 func main() {
 	root := cli.NewRoot(name, short, long)
-	root.RunE = runDaemon // no subcommand: be the daemon
+	var f daemonFlags
+	root.Flags().BoolVarP(&f.foreground, flagForeground, "D", false, "serve in the foreground (for a supervisor) instead of daemonising")
+	root.Flags().BoolVarP(&f.csh, flagCsh, "c", false, "print csh commands")
+	root.Flags().BoolVarP(&f.sh, flagSh, "s", false, "print sh commands")
+	root.Flags().BoolVarP(&f.kill, flagKill, "k", false, "stop the agent named by "+agent.EnvAgentPID)
+	root.Flags().IntVar(&f.readyFD, flagReadyFD, noReadyFD, "")
+	root.Flags().MarkHidden(flagReadyFD)
+	root.Args = cobra.NoArgs
+	root.RunE = func(cmd *cobra.Command, _ []string) error {
+		shell, err := pickShell(f.csh, f.sh, os.Getenv("SHELL"))
+		if err != nil {
+			return err
+		}
+		switch {
+		case f.kill:
+			return runKill(cmd.OutOrStdout(), shell)
+		case f.foreground:
+			return runForeground(cmd, shell, f.readyFD)
+		}
+		return runDaemonise(cmd.OutOrStdout(), shell)
+	}
 	root.AddCommand(addCmd(), listCmd(), removeCmd(), removeAllCmd(), lockCmd(), unlockCmd())
 	if err := root.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
@@ -36,23 +83,39 @@ func main() {
 	}
 }
 
-// runDaemon listens on the agent socket and serves until a signal.
-func runDaemon(cmd *cobra.Command, _ []string) error {
-	path, err := agent.SocketPath()
+// runForeground listens on the agent socket and serves until a signal.
+// With a ready descriptor (the daemonising parent's) it reports the
+// outcome of Listen there; otherwise it prints the shell commands itself.
+func runForeground(cmd *cobra.Command, shell shellKind, readyFD int) error {
+	var ready *os.File
+	if readyFD != noReadyFD {
+		ready = os.NewFile(uintptr(readyFD), flagReadyFD)
+		if ready == nil {
+			return errors.New("bad --" + flagReadyFD)
+		}
+	}
+	srv, err := listen()
+	if ready != nil {
+		reportReady(ready, err)
+	}
 	if err != nil {
 		return err
 	}
-	store := agent.NewStore(agent.TerminalConfirmer())
-	srv, err := agent.Listen(path, store, logger())
-	if err != nil {
-		return err
+	if ready == nil {
+		writeEnv(cmd.OutOrStdout(), shell, srv.Path(), os.Getpid())
 	}
-	w := cmd.OutOrStdout()
-	fmt.Fprintf(w, "%s=%s; export %s;\n", agent.EnvAuthSock, srv.Path(), agent.EnvAuthSock)
-	fmt.Fprintf(w, "noisesh-agent listening on %s\n", srv.Path())
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	return srv.Serve(ctx)
+}
+
+// listen binds the agent socket.
+func listen() (*agent.Server, error) {
+	path, err := agent.SocketPath()
+	if err != nil {
+		return nil, err
+	}
+	return agent.Listen(path, agent.NewStore(agent.TerminalConfirmer()), logger())
 }
 
 // dial connects to a running agent for the management subcommands.

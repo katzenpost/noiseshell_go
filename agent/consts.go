@@ -8,6 +8,9 @@ const (
 	// EnvAuthSock overrides the agent socket path for the client, as
 	// SSH_AUTH_SOCK does for ssh.
 	EnvAuthSock = "NOISESH_AUTH_SOCK"
+	// EnvAgentPID is the daemonised agent's pid, as SSH_AGENT_PID is for
+	// ssh-agent; noisesh-agent -k signals it.
+	EnvAgentPID = "NOISESH_AGENT_PID"
 	// MasterSocketPrefix prefixes the connection-master sockets noisesh
 	// creates in the runtime directory; the rest is a hash of
 	// (host, port, user, protocol).

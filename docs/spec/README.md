@@ -660,7 +660,15 @@ static key operations so `noisesh` never reads the private key (PLAN
 section 5, 5.1, D4). It is local to one machine and one user, not part of
 the network protocol, but specified so every implementation's client and
 agent interoperate. The socket is `$XDG_RUNTIME_DIR/noisesh/agent.sock`
-(mode 0600), overridable with `NOISESH_AUTH_SOCK`. There is no agent
+(mode 0600), overridable with `NOISESH_AUTH_SOCK`. The agent owns the path
+as a connection master does (section 10): it holds a flock on
+`agent.sock.lock` for its whole life and removes a socket file only while
+holding it, after a connect fails, and only if it is a socket. Both ends
+check the peer's uid (LOCAL_PEERCRED / SO_PEERCRED) on every connection
+and refuse any other uid; at most 32 connections are served at once.
+`noisesh-agent` with no arguments daemonises as ssh-agent does and prints
+`NOISESH_AUTH_SOCK` and `NOISESH_AGENT_PID` for `eval`; `-D` stays in the
+foreground and `-k` stops the agent. There is no agent
 forwarding.
 
 Messages are `u32be length || CBOR`, at most `MaxMessage` (32 MiB, room
