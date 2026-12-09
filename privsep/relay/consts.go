@@ -10,9 +10,10 @@ const (
 	flagFin   = 2 // the sender writes no more on the stream (half-close)
 	flagReset = 3 // the stream is finished in both directions
 
-	// MaxFramePayload bounds one data frame's payload. A QUIC stream
-	// carries Noise records of at most 65535 bytes plus a 2-byte length;
-	// the pump reads in chunks no larger than this.
+	// MaxFramePayload bounds one data frame's payload. The relay moves
+	// stream bytes, not records: the pump reads in chunks no larger than
+	// this, so a large Noise message (up to noise.MaxMessageSize, a
+	// Classic McEliece handshake message is about 1.3 MiB) spans frames.
 	MaxFramePayload = 64 * 1024
 
 	// StreamBufferLimit is how many unread bytes one virtual stream buffers
