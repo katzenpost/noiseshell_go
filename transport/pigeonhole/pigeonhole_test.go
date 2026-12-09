@@ -14,6 +14,7 @@ import (
 
 	"github.com/katzenpost/katzenpost/pigeonservice/common/phtest"
 
+	"github.com/katzenpost/noiseshell_go/noise"
 	"github.com/katzenpost/noiseshell_go/transport"
 )
 
@@ -341,5 +342,23 @@ func TestNewNeedsOptions(t *testing.T) {
 	}
 	if _, err := NewWith(phtest.NewNetwork(), &MemStore{}, 0).ListenFile(nil); !errors.Is(err, ErrNoFD) {
 		t.Fatal("ListenFile accepted")
+	}
+}
+
+// TestNoiseRecordSpansBoxes writes a u32be-framed Noise record larger than
+// the old 64 KiB limit and many boxes long, and reads it back whole.
+func TestNoiseRecordSpansBoxes(t *testing.T) {
+	_, _, client, l := pair(t)
+	cc, sc := connect(t, client, l)
+	msg := make([]byte, 100<<10)
+	rand.Read(msg)
+	errc := make(chan error, 1)
+	go func() { errc <- noise.WriteRecord(cc, msg) }()
+	got, err := noise.ReadRecord(sc)
+	if err != nil || !bytes.Equal(got, msg) {
+		t.Fatalf("record: %d bytes, %v", len(got), err)
+	}
+	if err := <-errc; err != nil {
+		t.Fatal(err)
 	}
 }

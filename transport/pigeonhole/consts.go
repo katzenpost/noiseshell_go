@@ -18,6 +18,8 @@ const (
 	DefaultPollInterval = 5 * time.Second
 	// lengthPrefixSize is the u16be length inside a box.
 	lengthPrefixSize = 2
+	// maxBoxData is the most data the u16be box length can describe.
+	maxBoxData = 1<<16 - 1
 
 	// DefaultListenerName is the state entry a listener with an empty
 	// listen string uses.

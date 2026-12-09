@@ -982,7 +982,9 @@ and a `Conn` is a byte stream (PLAN D9). What the transport defines:
 **Boxes.** Each stream box is `u16be length || data || zero padding` to the
 network's box size (`GetPigeonholeGeometry().MaxPlaintextPayloadLength`,
 1549 bytes on the current mixnet). `Caps().RecordSizeHint` is the box size
-minus 2, so a full Noise record fills one box; `Caps().RTTHint` is 30 s.
+minus 2, so a full Noise record (with its 4-byte length) fills one box;
+larger Noise messages, such as Classic McEliece handshake messages, span
+as many boxes as they need. `Caps().RTTHint` is 30 s.
 
 **Address.** `pigeonhole:<base64url, unpadded>` of a CBOR rendezvous
 descriptor:
