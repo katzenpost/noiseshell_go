@@ -216,7 +216,7 @@ func (f *fixture) authorize(pubPath string) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	pub, err := keyfile.ParsePublicPEM(b)
+	pub, err := keyfile.ParsePublicPEM(b, f.proto.keyKind)
 	if err != nil {
 		f.t.Fatal(err)
 	}

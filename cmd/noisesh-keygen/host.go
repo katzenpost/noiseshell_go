@@ -64,7 +64,11 @@ func ParseHostLine(s, name string) (*HostLine, error) {
 	}
 	var key []byte
 	if strings.Contains(keyStr, "-----BEGIN") {
-		pub, err := keyfile.ParsePublicPEM([]byte(keyStr))
+		kind := keyfile.KindKEM
+		if in.Kind == protocol.KindNoise {
+			kind = keyfile.KindNIKE
+		}
+		pub, err := keyfile.ParsePublicPEM([]byte(keyStr), kind)
 		if err != nil {
 			return nil, err
 		}
