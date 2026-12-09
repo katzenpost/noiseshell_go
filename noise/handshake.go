@@ -114,11 +114,13 @@ func newHandshake(inst protocol.Instance, static StaticKey, peerStatic, binding 
 	if err != nil {
 		return nil, err
 	}
+	ciph, hsh, err := primitives(inst)
+	if err != nil {
+		return nil, err
+	}
 	pat := pattern.FromString(inst.Pattern())
-	ciph := nycipher.FromString(inst.Cipher)
-	hsh := nyhash.FromString(inst.Hash)
-	if pat == nil || ciph == nil || hsh == nil {
-		return nil, fmt.Errorf("%w: nyquist does not know pattern %q, cipher %q or hash %q", protocol.ErrInvalid, inst.Pattern(), inst.Cipher, inst.Hash)
+	if pat == nil {
+		return nil, fmt.Errorf("%w: nyquist does not know pattern %q", protocol.ErrInvalid, inst.Pattern())
 	}
 	rec := &keyRecorder{Cipher: ciph}
 	proto := &nyquist.Protocol{Pattern: pat, Cipher: rec, Hash: hsh}
@@ -181,6 +183,16 @@ func MaxKEMHandshakeMessage(pkSize, ctSize int) int {
 // with an empty payload: the second (e, encrypted s, payload tag).
 func MaxNIKEHandshakeMessage(pkSize int) int {
 	return 2*pkSize + 2*aeadOverheadMax
+}
+
+// primitives maps the instance's cipher and hash to nyquist's.
+func primitives(inst protocol.Instance) (nycipher.Cipher, nyhash.Hash, error) {
+	ciph := nycipher.FromString(inst.Cipher)
+	hsh := nyhash.FromString(inst.Hash)
+	if ciph == nil || hsh == nil {
+		return nil, nil, fmt.Errorf("%w: nyquist does not know cipher %q or hash %q", protocol.ErrInvalid, inst.Cipher, inst.Hash)
+	}
+	return ciph, hsh, nil
 }
 
 // Done reports whether the handshake has completed successfully.
