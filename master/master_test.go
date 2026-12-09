@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/katzenpost/noiseshell_go/channel"
+	"github.com/katzenpost/noiseshell_go/internal/testutil"
 	"github.com/katzenpost/noiseshell_go/session"
 )
 
@@ -46,7 +47,7 @@ func echoHandler(ctx context.Context, req Request, stdio session.Stdio, resize <
 }
 
 func TestPassFDsAndExit(t *testing.T) {
-	dir := shortTempDir(t)
+	dir := testutil.ShortTempDir(t)
 	path := filepath.Join(dir, SocketPrefix+"x")
 	srv, err := Listen(path)
 	if err != nil {
@@ -109,7 +110,7 @@ func TestPassFDsAndExit(t *testing.T) {
 }
 
 func TestStaleSocketAndInUse(t *testing.T) {
-	dir := shortTempDir(t)
+	dir := testutil.ShortTempDir(t)
 	path := filepath.Join(dir, SocketPrefix+"stale")
 	if _, err := Connect(path); !errors.Is(err, ErrNoMaster) {
 		t.Fatalf("missing: %v", err)
@@ -140,15 +141,4 @@ func TestStaleSocketAndInUse(t *testing.T) {
 	if _, err := Listen(path); !errors.Is(err, ErrInUse) {
 		t.Fatalf("second master: %v", err)
 	}
-}
-
-// shortTempDir keeps unix socket paths under the platform limit.
-func shortTempDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "nm")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	return dir
 }

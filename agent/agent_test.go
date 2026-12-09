@@ -13,6 +13,7 @@ import (
 	nikeschemes "github.com/katzenpost/hpqc/nike/schemes"
 	"golang.org/x/crypto/blake2b"
 
+	"github.com/katzenpost/noiseshell_go/internal/testutil"
 	"github.com/katzenpost/noiseshell_go/keyfile"
 )
 
@@ -30,7 +31,7 @@ func genKey(t *testing.T, kind, scheme string) *keyfile.Key {
 // serve starts an agent on a temp socket and returns a connected client.
 func serve(t *testing.T, confirm Confirmer) (*Client, *Store) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testutil.ShortTempDir(t)
 	store := NewStore(confirm)
 	srv, err := Listen(dir+"/agent.sock", store, nil)
 	if err != nil {
@@ -81,9 +82,7 @@ func TestAddListRemoveAndDH(t *testing.T) {
 func TestDecapsulateThroughAgent(t *testing.T) { decapThroughAgent(t, "MLKEM768-X25519") }
 
 // TestDecapMcEliece: a Classic McEliece public key (in the list reply and
-// as the binding's peer static key) is 1.3 MiB. The test names stay short:
-// the temp dir holds the agent socket, and macOS limits a unix socket path
-// to 104 bytes.
+// as the binding's peer static key) is 1.3 MiB.
 func TestDecapMcEliece(t *testing.T) { decapThroughAgent(t, "mceliece8192128-X25519") }
 
 func decapThroughAgent(t *testing.T, scheme string) {

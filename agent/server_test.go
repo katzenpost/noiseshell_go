@@ -10,17 +10,13 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/katzenpost/noiseshell_go/internal/testutil"
 )
 
 // shortSock is an agent socket path short enough for sun_path on macOS.
 func shortSock(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "na")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	return filepath.Join(dir, SocketName)
+	return filepath.Join(testutil.ShortTempDir(t), SocketName)
 }
 
 // listRaw sends a list request on a bare connection and reports whether

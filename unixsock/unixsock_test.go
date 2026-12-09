@@ -7,19 +7,11 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/katzenpost/noiseshell_go/internal/testutil"
 )
 
 const testMode = 0o600
-
-func shortTempDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "us")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	return dir
-}
 
 // staleSocket leaves a socket file nothing listens on, as an owner that
 // died does.
@@ -37,7 +29,7 @@ func staleSocket(t *testing.T, path string) {
 // exactly one wins, every other gets ErrInUse, and the winner's socket is
 // the one at the path.
 func TestConcurrentListen(t *testing.T) {
-	path := filepath.Join(shortTempDir(t), "s")
+	path := filepath.Join(testutil.ShortTempDir(t), "s")
 	for round := range 50 {
 		const n = 8
 		staleSocket(t, path)
@@ -80,7 +72,7 @@ func TestConcurrentListen(t *testing.T) {
 // TestLiveForeignSocketKept: a socket something else listens on is never
 // unlinked, even with the lock free.
 func TestLiveForeignSocketKept(t *testing.T) {
-	path := filepath.Join(shortTempDir(t), "f")
+	path := filepath.Join(testutil.ShortTempDir(t), "f")
 	l, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +88,7 @@ func TestLiveForeignSocketKept(t *testing.T) {
 
 // TestNonSocketKept: a regular file at the path is an error, not removed.
 func TestNonSocketKept(t *testing.T) {
-	path := filepath.Join(shortTempDir(t), "r")
+	path := filepath.Join(testutil.ShortTempDir(t), "r")
 	if err := os.WriteFile(path, nil, testMode); err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +103,7 @@ func TestNonSocketKept(t *testing.T) {
 // TestNoLockFileLeft: Close removes the lock file with the socket, the
 // socket has the requested mode, and a new owner can start right after.
 func TestNoLockFileLeft(t *testing.T) {
-	dir := shortTempDir(t)
+	dir := testutil.ShortTempDir(t)
 	path := filepath.Join(dir, "c")
 	for range 3 {
 		l, err := Listen(path, testMode)
@@ -131,7 +123,7 @@ func TestNoLockFileLeft(t *testing.T) {
 
 // TestCheckPeer: our own uid passes, any other is ErrForeignPeer.
 func TestCheckPeer(t *testing.T) {
-	path := filepath.Join(shortTempDir(t), "p")
+	path := filepath.Join(testutil.ShortTempDir(t), "p")
 	l, err := Listen(path, testMode)
 	if err != nil {
 		t.Fatal(err)

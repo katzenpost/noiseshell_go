@@ -7,12 +7,14 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/katzenpost/noiseshell_go/internal/testutil"
 )
 
 // TestConcurrentListen: masters starting at once for the same tuple over a
 // stale socket: one wins, every other gets ErrInUse, and the winner serves thin clients.
 func TestConcurrentListen(t *testing.T) {
-	path := filepath.Join(shortTempDir(t), SocketPrefix+"race")
+	path := filepath.Join(testutil.ShortTempDir(t), SocketPrefix+"race")
 	for round := range 50 {
 		const n = 8
 		// A stale socket file from a master that died: every starter
@@ -60,7 +62,7 @@ func TestConcurrentListen(t *testing.T) {
 // TestLiveForeignSocketKept: a socket something else listens on is never
 // unlinked by Listen, even with the lock free.
 func TestLiveForeignSocketKept(t *testing.T) {
-	path := filepath.Join(shortTempDir(t), SocketPrefix+"foreign")
+	path := filepath.Join(testutil.ShortTempDir(t), SocketPrefix+"foreign")
 	l, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +79,7 @@ func TestLiveForeignSocketKept(t *testing.T) {
 // TestConnectChecksPeerUID: a master socket held by another uid is never
 // used. The uid comparison is exercised by pretending ours differs.
 func TestConnectChecksPeerUID(t *testing.T) {
-	path := filepath.Join(shortTempDir(t), SocketPrefix+"uid")
+	path := filepath.Join(testutil.ShortTempDir(t), SocketPrefix+"uid")
 	srv, err := Listen(path)
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +95,7 @@ func TestConnectChecksPeerUID(t *testing.T) {
 // TestNoLockFileLeft: Close removes the lock file with the socket, and a
 // new master can start right after.
 func TestNoLockFileLeft(t *testing.T) {
-	dir := shortTempDir(t)
+	dir := testutil.ShortTempDir(t)
 	path := filepath.Join(dir, SocketPrefix+"clean")
 	for range 3 {
 		s, err := Listen(path)
