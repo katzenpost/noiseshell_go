@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katzenpost/noiseshell_go/internal/testutil"
 	"github.com/katzenpost/noiseshell_go/thinclient"
 	"github.com/katzenpost/noiseshell_go/thinclient/thintest"
 	"github.com/katzenpost/noiseshell_go/transport"
@@ -19,7 +20,7 @@ func fakeDaemon(t *testing.T, d *thintest.Daemon) (*thintest.Daemon, *Transport)
 	if d == nil {
 		d = &thintest.Daemon{}
 	}
-	if err := d.Listen(t.TempDir()); err != nil {
+	if err := d.Listen(testutil.ShortTempDir(t)); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(d.Close)
@@ -150,11 +151,11 @@ func TestThinBackendBoxes(t *testing.T) {
 }
 
 func TestNewRejectsBadDaemon(t *testing.T) {
-	if _, err := New(transport.Options{Daemon: t.TempDir() + "/none.sock", StateDir: t.TempDir()}); err == nil {
+	if _, err := New(transport.Options{Daemon: testutil.ShortTempDir(t) + "/none.sock", StateDir: t.TempDir()}); err == nil {
 		t.Fatal("no daemon accepted")
 	}
 	d := &thintest.Daemon{Geometry: thinclient.PigeonholeGeometry{MaxPlaintextPayloadLength: 1}}
-	if err := d.Listen(t.TempDir()); err != nil {
+	if err := d.Listen(testutil.ShortTempDir(t)); err != nil {
 		t.Fatal(err)
 	}
 	defer d.Close()

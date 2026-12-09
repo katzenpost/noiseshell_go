@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katzenpost/noiseshell_go/internal/testutil"
 	"github.com/katzenpost/noiseshell_go/thinclient"
 	"github.com/katzenpost/noiseshell_go/thinclient/thintest"
 )
@@ -26,7 +27,7 @@ func daemon(t *testing.T, d *thintest.Daemon) (*thintest.Daemon, *thinclient.Cli
 	if d == nil {
 		d = &thintest.Daemon{}
 	}
-	if err := d.Listen(t.TempDir()); err != nil {
+	if err := d.Listen(testutil.ShortTempDir(t)); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(d.Close)
@@ -136,7 +137,7 @@ func TestHandshakeOfflineAndEvents(t *testing.T) {
 
 func TestHandshakeRejectsOldDaemon(t *testing.T) {
 	d := &thintest.Daemon{NoGeometry: true}
-	if err := d.Listen(t.TempDir()); err != nil {
+	if err := d.Listen(testutil.ShortTempDir(t)); err != nil {
 		t.Fatal(err)
 	}
 	defer d.Close()
@@ -147,7 +148,7 @@ func TestHandshakeRejectsOldDaemon(t *testing.T) {
 
 func TestHandshakeTimeoutAndGarbage(t *testing.T) {
 	// A server that says nothing: the context's deadline ends Dial.
-	l, err := net.Listen("unix", t.TempDir()+"/mute.sock")
+	l, err := net.Listen("unix", testutil.ShortTempDir(t)+"/mute.sock")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +180,7 @@ func TestHandshakeTimeoutAndGarbage(t *testing.T) {
 	}
 	a.Close()
 	// No daemon at all.
-	if _, err := thinclient.Dial(ctx(t), t.TempDir()+"/none.sock"); err == nil {
+	if _, err := thinclient.Dial(ctx(t), testutil.ShortTempDir(t)+"/none.sock"); err == nil {
 		t.Fatal("dialed nothing")
 	}
 }
