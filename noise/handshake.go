@@ -115,6 +115,9 @@ func newHandshake(inst protocol.Instance, static StaticKey, peerStatic, binding 
 	proto := &nyquist.Protocol{Pattern: pat, Cipher: rec, Hash: hsh}
 	cfg := &nyquist.HandshakeConfig{Protocol: proto, Prologue: prologue, Rng: rng, IsInitiator: initiator, MaxMessageSize: MaxMessageSize}
 
+	if static == nil {
+		return nil, fmt.Errorf("%w: no static key", ErrKeyMismatch)
+	}
 	switch inst.Kind {
 	case protocol.KindNoise:
 		b, ok := static.(agent.NIKEBackend)
@@ -194,7 +197,14 @@ func (h *Handshake) WriteMessage(payload []byte) ([]byte, error) {
 	case errors.Is(err, nyquist.ErrOutOfOrder):
 		return nil, ErrHandshakeState
 	}
-	return nil, h.classify(err)
+	// Writing depends on nothing the peer sent that reading has not
+	// already accepted: a failure here is local (an oversize payload, the
+	// backend, the RNG), never a protocol mismatch.
+	var be *backendError
+	if errors.As(err, &be) {
+		return nil, be
+	}
+	return nil, fmt.Errorf("noise: writing handshake message: %w", err)
 }
 
 // ReadMessage consumes the peer's next handshake message and returns its
