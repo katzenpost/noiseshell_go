@@ -10,11 +10,14 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"golang.org/x/sys/unix"
 
+	"github.com/katzenpost/noiseshell_go/privsep/ipc"
 	"github.com/katzenpost/noiseshell_go/sandbox"
 )
 
 // handoffMax bounds the handoff message the session reads before the relay.
-const handoffMax = 64 * 1024
+// The handoff carries the client's static public key (Material.PeerStatic),
+// up to 1357856 bytes for Classic McEliece.
+const handoffMax = ipc.MaxMessage
 
 var handoffEnc = mustHandoffEnc()
 
