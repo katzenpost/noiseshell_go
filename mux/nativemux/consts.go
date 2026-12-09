@@ -6,7 +6,8 @@ import (
 )
 
 const (
-	// MaxRecordSize is the largest record body (ciphertext) on the wire.
+	// MaxRecordSize is the largest record body (ciphertext) a receiver
+	// accepts; records here carry the frames of one send call, far less.
 	MaxRecordSize = noise.MaxMessageSize
 	// aeadOverhead is the tag of both Noise ciphers.
 	aeadOverhead = 16

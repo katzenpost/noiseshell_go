@@ -5,7 +5,7 @@
 // connection-wide frames (PLAN sections 3.3, D1).
 //
 // Wire format, identical in shape to inbandmux: every stream carries
-// records "u16be length || ciphertext", the ciphertext being that stream's
+// records "u32be length || ciphertext", the ciphertext being that stream's
 // cipher state encrypting one CBOR array of frame envelopes. A record whose
 // batch ends with rekey is the last under the sender's current key for
 // that stream; streams rekey independently (byte and time budgets,
