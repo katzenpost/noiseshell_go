@@ -64,8 +64,10 @@ func (ch *channel) stepLocked(e chanfsm.Event, payload frame.Frame, done chan er
 	for _, eff := range effs {
 		switch eff.Kind {
 		case chanfsm.SendFrame:
+			// A local event's payload is the frame to send; a peer
+			// event's is the one that arrived.
 			f := payload
-			if f == nil || f.Kind() != eff.Frame {
+			if f == nil || f.Kind() != eff.Frame || !e.Kind.Local() {
 				f = ch.controlFrame(eff.Frame)
 				ch.enqueue(outItem{kind: eff.Kind, f: f})
 				break
