@@ -2,8 +2,10 @@ package tcp
 
 import (
 	"context"
+	"errors"
 	"io"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -108,5 +110,47 @@ func TestAcceptHonoursContext(t *testing.T) {
 	defer cancel()
 	if _, err := l.Accept(ctx); err != context.DeadlineExceeded {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// TestAcceptCancelKeepsListener: cancelling one Accept stops that call
+// only; the listener keeps accepting, and once it is closed no goroutine
+// is left behind.
+func TestAcceptCancelKeepsListener(t *testing.T) {
+	before := runtime.NumGoroutine()
+	tr, _ := New(transport.Options{})
+	l, err := tr.Listen(context.Background(), "tcp:127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		if _, err := l.Accept(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("cancelled accept: %v", err)
+		}
+		cancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go func() {
+		if c, err := tr.Dial(ctx, l.Addr()); err == nil {
+			c.Close()
+		}
+	}()
+	c, err := l.Accept(ctx)
+	if err != nil {
+		t.Fatalf("accept after a cancelled accept: %v", err)
+	}
+	c.Close()
+	l.Close()
+	if _, err := l.Accept(ctx); err == nil {
+		t.Fatal("accept on a closed listener")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for runtime.NumGoroutine() > before && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := runtime.NumGoroutine(); n > before {
+		t.Fatalf("%d goroutines left behind", n-before)
 	}
 }

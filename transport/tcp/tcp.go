@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/katzenpost/noiseshell_go/transport"
@@ -68,40 +69,63 @@ func (t *Transport) Listen(ctx context.Context, addr string) (transport.Listener
 	if err != nil {
 		return nil, err
 	}
-	return &listener{l: l, network: network}, nil
+	return &listener{l: l, network: network, results: make(chan acceptResult), closed: make(chan struct{})}, nil
 }
 
-// listener wraps a net.Listener.
+// listener wraps a net.Listener. net.Listener.Accept takes no context, so
+// one goroutine (started by the first Accept, ended by Close) accepts in
+// a loop and hands each connection to whichever Accept call is waiting;
+// cancelling an Accept abandons that call only, and a connection that
+// arrives meanwhile waits for the next one.
 type listener struct {
 	l       net.Listener
 	network string
+
+	start     sync.Once
+	results   chan acceptResult
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+type acceptResult struct {
+	c   net.Conn
+	err error
+}
+
+func (l *listener) loop() {
+	for {
+		c, err := l.l.Accept()
+		select {
+		case l.results <- acceptResult{c, err}:
+		case <-l.closed:
+			if c != nil {
+				c.Close()
+			}
+			return
+		}
+		if errors.Is(err, net.ErrClosed) {
+			return
+		}
+	}
 }
 
 func (l *listener) Accept(ctx context.Context) (transport.Conn, error) {
-	// net.Listener has no context; a goroutine closes it on cancellation
-	// only if the caller cancels, so watch ctx while blocked.
-	type result struct {
-		c   net.Conn
-		err error
-	}
-	done := make(chan result, 1)
-	go func() {
-		c, err := l.l.Accept()
-		done <- result{c, err}
-	}()
 	select {
-	case r := <-done:
+	case <-l.closed:
+		return nil, net.ErrClosed
+	default:
+	}
+	l.start.Do(func() { go l.loop() })
+	select {
+	case r := <-l.results:
 		if r.err != nil {
 			return nil, r.err
 		}
 		return NewStream(r.c, transport.Caps{RTTHint: RTTHint}), nil
 	case <-ctx.Done():
-		l.l.Close()
-		r := <-done
-		if r.c != nil {
-			r.c.Close()
-		}
 		return nil, ctx.Err()
+	case <-l.closed:
+		return nil, net.ErrClosed
 	}
 }
 
@@ -112,7 +136,14 @@ func (l *listener) Addr() string {
 	return SchemeTCP + l.l.Addr().String()
 }
 
-func (l *listener) Close() error { return l.l.Close() }
+func (l *listener) Close() error {
+	var err error
+	l.closeOnce.Do(func() {
+		close(l.closed)
+		err = l.l.Close()
+	})
+	return err
+}
 
 // Stream is a transport.Conn over a net.Conn. It is a bare stream: no
 // Binding, no native streams.
