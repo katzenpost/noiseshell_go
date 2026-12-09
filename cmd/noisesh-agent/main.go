@@ -94,6 +94,12 @@ func runForeground(cmd *cobra.Command, shell shellKind, readyFD int) error {
 			return errors.New("bad --" + flagReadyFD)
 		}
 	}
+	// Catch the stop signals before anyone can learn the pid (the ready
+	// report, the printed commands): one arriving before Serve still ends
+	// the agent through Serve's cleanup instead of killing it with its
+	// socket and lock file left behind.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
 	srv, err := listen()
 	if ready != nil {
 		reportReady(ready, err)
@@ -104,8 +110,6 @@ func runForeground(cmd *cobra.Command, shell shellKind, readyFD int) error {
 	if ready == nil {
 		writeEnv(cmd.OutOrStdout(), shell, srv.Path(), os.Getpid())
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-	defer stop()
 	return srv.Serve(ctx)
 }
 
