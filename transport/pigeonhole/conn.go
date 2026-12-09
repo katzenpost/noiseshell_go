@@ -68,8 +68,10 @@ func (c *Conn) ctx() (context.Context, context.CancelFunc) {
 	return context.WithDeadline(c.closeCtx, d)
 }
 
-// payload is the usable bytes per box.
-func (c *Conn) payload() int { return c.t.ph.MaxPlaintext() - lengthPrefixSize }
+// payload is the usable bytes per box. The box's own u16be length bounds
+// it; the stream's Noise records (u32be-prefixed, up to
+// noise.MaxMessageSize) simply span as many boxes as they need.
+func (c *Conn) payload() int { return min(c.t.ph.MaxPlaintext()-lengthPrefixSize, maxBoxData) }
 
 // Write packs p into boxes and writes them in order; it returns once every
 // box is stored (each one a mixnet round trip).
