@@ -1,8 +1,12 @@
 package noise
 
 import (
+	"bytes"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"math/big"
+	"slices"
 	"testing"
 
 	nikeschemes "github.com/katzenpost/hpqc/nike/schemes"
@@ -18,31 +22,58 @@ import (
 
 var x448Inst = protocol.Instance{Name: "xx448", Kind: protocol.KindNoise, NIKE: "x448", Cipher: protocol.CipherChaChaPoly, Hash: protocol.HashBLAKE2b}
 
-// lowOrderPoints returns low-order X25519 (size 32) or X448 (size 56)
-// u-coordinates, every one of which yields the all-zero DH output.
+// leBytes is n as a size-byte little-endian field encoding.
+func leBytes(n *big.Int, size int) []byte {
+	b := n.FillBytes(make([]byte, size))
+	slices.Reverse(b)
+	return b
+}
+
+// fieldPrime is the X25519 (size 32) or X448 (size 56) field prime.
+func fieldPrime(size int) *big.Int {
+	one := big.NewInt(1)
+	if size == 32 {
+		return new(big.Int).Sub(new(big.Int).Lsh(one, 255), big.NewInt(19))
+	}
+	p := new(big.Int).Sub(new(big.Int).Lsh(one, 448), new(big.Int).Lsh(one, 224))
+	return p.Sub(p, one)
+}
+
+// lowOrderPoints returns X25519 (size 32) or X448 (size 56) public key
+// encodings every one of which yields the all-zero DH output: the
+// low-order u-coordinates 0, 1, p-1 (and for X25519 the two order-8
+// points), and the non-canonical encodings that decode to one of them.
+// RFC 7748 decodeUCoordinate accepts every byte string: X25519 masks bit
+// 255 and both functions reduce the u-coordinate mod p, so u+p (where it
+// still fits) and, for X25519, u with bit 255 set are the same point.
 func lowOrderPoints(t *testing.T, size int) map[string][]byte {
 	t.Helper()
-	ff := func(lo, mid byte, midAt int) []byte {
-		b := make([]byte, size)
-		for i := range b {
-			b[i] = 0xff
-		}
-		b[0], b[midAt] = lo, mid
-		return b
+	p := fieldPrime(size)
+	pts := map[string][]byte{
+		"zero": make([]byte, size),
+		"one":  leBytes(big.NewInt(1), size),
+		"p-1":  leBytes(new(big.Int).Sub(p, big.NewInt(1)), size),
+		"p":    leBytes(p, size),                                  // non-canonical 0
+		"p+1":  leBytes(new(big.Int).Add(p, big.NewInt(1)), size), // non-canonical 1
 	}
-	one := make([]byte, size)
-	one[0] = 1
-	pts := map[string][]byte{"zero": make([]byte, size), "one": one}
-	switch size {
-	case 32:
-		o8, err := hex.DecodeString("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800")
-		if err != nil {
-			t.Fatal(err)
+	if size == 32 {
+		for name, h := range map[string]string{
+			"order8a": "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+			"order8b": "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+		} {
+			b, err := hex.DecodeString(h)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pts[name] = b
 		}
-		pts["order8"] = o8
-		pts["p-1"] = ff(0xec, 0x7f, 31)
-	case 56:
-		pts["p-1"] = ff(0xfe, 0xfe, 28)
+		// Bit 255 set: decodeUCoordinate masks it, so these are the
+		// low-order points above again.
+		for _, name := range []string{"zero", "one", "p-1", "order8a", "order8b"} {
+			b := slices.Clone(pts[name])
+			b[31] |= 0x80
+			pts[name+"|msb"] = b
+		}
 	}
 	return pts
 }
@@ -64,74 +95,77 @@ func wantDegenerate(t *testing.T, what string, err error) {
 	}
 }
 
-// TestLowOrderPeerEphemeral: an XX peer whose ephemeral is a low-order point
-// makes the handshake fail at ee, on either side.
-func TestLowOrderPeerEphemeral(t *testing.T) {
+// TestGuardedDHLowOrder: the guarded DH the handshake uses parses every
+// low-order encoding (parsing does not validate points; the guard is on the
+// DH output) and every keypair it hands out, generated or parsed, rejects
+// the DH with it.
+func TestGuardedDHLowOrder(t *testing.T) {
 	for _, inst := range []protocol.Instance{xxInst, x448Inst} {
-		size := nikeschemes.ByName(inst.NIKE).PublicKeySize()
-		for name, pt := range lowOrderPoints(t, size) {
+		scheme := nikeschemes.ByName(inst.NIKE)
+		impl := guardedDH{dh.FromNIKE(scheme)}
+		for name, pt := range lowOrderPoints(t, scheme.PublicKeySize()) {
 			t.Run(inst.NIKE+"/"+name, func(t *testing.T) {
-				// -> e (low order); the responder's ee fails.
-				res, err := Responder(inst, staticFor(t, inst), nil)
+				pub, err := impl.ParsePublicKey(pt)
+				if err != nil {
+					t.Fatalf("ParsePublicKey: %v", err)
+				}
+				gen, err := impl.GenerateKeypair(rand.Reader)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := res.ReadMessage(pt); err != nil {
-					t.Fatalf("-> e carries no DH: %v", err)
-				}
-				_, err = res.WriteMessage(nil)
-				wantDegenerate(t, "responder", err)
+				_, err = gen.DH(pub)
+				wantDegenerate(t, "GenerateKeypair", err)
 
-				// <- e (low order), ee, ...; the initiator's ee fails.
-				ini, err := Initiator(inst, staticFor(t, inst), nil, nil)
+				raw, err := gen.MarshalBinary()
 				if err != nil {
 					t.Fatal(err)
 				}
-				res, err = Responder(inst, staticFor(t, inst), nil)
+				parsed, err := impl.ParsePrivateKey(raw)
 				if err != nil {
 					t.Fatal(err)
 				}
-				msg1, err := ini.WriteMessage(nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := res.ReadMessage(msg1); err != nil {
-					t.Fatal(err)
-				}
-				msg2, err := res.WriteMessage(nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				copy(msg2, pt)
-				_, err = ini.ReadMessage(msg2)
-				wantDegenerate(t, "initiator", err)
+				_, err = parsed.DH(pub)
+				wantDegenerate(t, "ParsePrivateKey", err)
 			})
 		}
 	}
 }
 
-// lowOrderStatic is a nyquist static keypair whose public key is a
-// low-order point: what a malicious peer that skips the check would use.
-type lowOrderStatic struct {
+// forgedKeypair is a real keypair that announces pub as its public key:
+// what a malicious peer that skips the check sends.
+type forgedKeypair struct {
+	dh.Keypair
 	pub dh.PublicKey
 }
 
-func (k *lowOrderStatic) MarshalBinary() ([]byte, error) { return nil, errNotExportable }
-func (k *lowOrderStatic) UnmarshalBinary([]byte) error   { return errNotExportable }
-func (k *lowOrderStatic) DropPrivate()                   {}
-func (k *lowOrderStatic) Public() dh.PublicKey           { return k.pub }
-func (k *lowOrderStatic) DH(dh.PublicKey) ([]byte, error) {
-	return make([]byte, len(k.pub.Bytes())), nil
-}
+func (k forgedKeypair) Public() dh.PublicKey { return k.pub }
 
-// rawPeer is an unguarded nyquist handshake for inst whose static key is
-// the low-order point pt.
-func rawPeer(t *testing.T, inst protocol.Instance, pt []byte, initiator bool) *nyquist.HandshakeState {
+// forgedPeer is an unguarded nyquist XX handshake for inst whose ephemeral
+// (static if static is set) announces the encoding pt and computes its DHs
+// with priv, a fresh key if nil. For a low-order pt the peer's DH results
+// do not matter: our side fails on its own DH before using them.
+func forgedPeer(t *testing.T, inst protocol.Instance, pt []byte, priv dh.Keypair, static, initiator bool) *nyquist.HandshakeState {
 	t.Helper()
 	impl := dh.FromNIKE(nikeschemes.ByName(inst.NIKE))
 	pub, err := impl.ParsePublicKey(pt)
 	if err != nil {
 		t.Fatal(err)
+	}
+	gen := func() dh.Keypair {
+		kp, err := impl.GenerateKeypair(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return kp
+	}
+	if priv == nil {
+		priv = gen()
+	}
+	dhc := &nyquist.DHConfig{LocalStatic: gen(), LocalEphemeral: gen()}
+	if static {
+		dhc.LocalStatic = forgedKeypair{priv, pub}
+	} else {
+		dhc.LocalEphemeral = forgedKeypair{priv, pub}
 	}
 	prologue, err := Prologue(inst, nil)
 	if err != nil {
@@ -145,7 +179,7 @@ func rawPeer(t *testing.T, inst protocol.Instance, pt []byte, initiator bool) *n
 			Hash:    nyhash.FromString(inst.Hash),
 		},
 		Prologue:    prologue,
-		DH:          &nyquist.DHConfig{LocalStatic: &lowOrderStatic{pub: pub}},
+		DH:          dhc,
 		IsInitiator: initiator,
 	})
 	if err != nil {
@@ -154,62 +188,124 @@ func rawPeer(t *testing.T, inst protocol.Instance, pt []byte, initiator bool) *n
 	return hs
 }
 
-// TestLowOrderPeerStatic: an XX peer whose static key is a low-order point
-// makes the handshake fail at es (initiator) or se (responder). Both are
-// computed with the local ephemeral, so the guard must cover it, not only
-// the delegated static key.
-func TestLowOrderPeerStatic(t *testing.T) {
+// runAgainstForged runs a full XX handshake between our Initiator or
+// Responder and peer, returning at the first error on our side (nil once
+// it completes). A failure on the peer's side is fatal.
+func runAgainstForged(t *testing.T, inst protocol.Instance, peer *nyquist.HandshakeState, weInitiate bool) (*Handshake, error) {
+	t.Helper()
+	var (
+		us  *Handshake
+		err error
+	)
+	if weInitiate {
+		us, err = Initiator(inst, staticFor(t, inst), nil, nil)
+	} else {
+		us, err = Responder(inst, staticFor(t, inst), nil)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	ourTurn := weInitiate
+	for i := range 3 {
+		if ourTurn {
+			msg, err := us.WriteMessage(nil)
+			if err != nil {
+				return us, err
+			}
+			if _, err := peer.ReadMessage(nil, msg); err != nil && !errors.Is(err, nyquist.ErrDone) {
+				t.Fatalf("peer reading message %d: %v", i+1, err)
+			}
+		} else {
+			msg, err := peer.WriteMessage(nil, nil)
+			if err != nil && !errors.Is(err, nyquist.ErrDone) {
+				t.Fatalf("peer writing message %d: %v", i+1, err)
+			}
+			if _, err := us.ReadMessage(msg); err != nil {
+				return us, err
+			}
+		}
+		ourTurn = !ourTurn
+	}
+	if !us.Done() {
+		t.Fatal("handshake did not complete")
+	}
+	return us, nil
+}
+
+// TestLowOrderPeerKey: in a full XX handshake through the real guarded DH,
+// a peer whose ephemeral (caught at ee) or static (caught at es on the
+// initiator and se on the responder, both computed with our ephemeral, so
+// the guard on the delegated static alone would miss them) is a low-order
+// encoding fails the handshake with ErrDegeneratePeerKey, on either side.
+func TestLowOrderPeerKey(t *testing.T) {
 	for _, inst := range []protocol.Instance{xxInst, x448Inst} {
 		size := nikeschemes.ByName(inst.NIKE).PublicKeySize()
 		for name, pt := range lowOrderPoints(t, size) {
-			t.Run(inst.NIKE+"/"+name, func(t *testing.T) {
-				// Malicious responder.
-				ini, err := Initiator(inst, staticFor(t, inst), nil, nil)
-				if err != nil {
-					t.Fatal(err)
+			for _, static := range []bool{false, true} {
+				for _, weInitiate := range []bool{true, false} {
+					which := map[bool]string{false: "ephemeral", true: "static"}[static]
+					role := map[bool]string{true: "initiator", false: "responder"}[weInitiate]
+					t.Run(inst.NIKE+"/"+name+"/"+which+"/"+role, func(t *testing.T) {
+						peer := forgedPeer(t, inst, pt, nil, static, !weInitiate)
+						_, err := runAgainstForged(t, inst, peer, weInitiate)
+						wantDegenerate(t, role, err)
+					})
 				}
-				peer := rawPeer(t, inst, pt, false)
-				msg1, err := ini.WriteMessage(nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := peer.ReadMessage(nil, msg1); err != nil {
-					t.Fatal(err)
-				}
-				msg2, err := peer.WriteMessage(nil, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, err = ini.ReadMessage(msg2)
-				wantDegenerate(t, "initiator", err)
+			}
+		}
+	}
+}
 
-				// Malicious initiator.
-				peer = rawPeer(t, inst, pt, true)
-				res, err := Responder(inst, staticFor(t, inst), nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				msg1, err = peer.WriteMessage(nil, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := res.ReadMessage(msg1); err != nil {
-					t.Fatal(err)
-				}
-				msg2, err = res.WriteMessage(nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := peer.ReadMessage(nil, msg2); err != nil {
-					t.Fatal(err)
-				}
-				msg3, err := peer.WriteMessage(nil, nil)
-				if !errors.Is(err, nyquist.ErrDone) {
-					t.Fatal(err)
-				}
-				_, err = res.ReadMessage(msg3)
-				wantDegenerate(t, "responder", err)
-			})
+// TestNonCanonicalValidKey documents what the guard deliberately accepts:
+// an X25519 encoding of a valid point with bit 255 set, or u+p where that
+// fits in 255 bits, decodes (RFC 7748 decodeUCoordinate) to the canonical
+// point and gives the same non-zero secret, so the handshake completes.
+// Only the holder of the private key can use such an encoding for its own
+// key, so it is no attack; PeerStatic is then the encoding the peer sent.
+func TestNonCanonicalValidKey(t *testing.T) {
+	impl := guardedDH{dh.FromNIKE(nikeschemes.ByName(xxInst.NIKE))}
+	kp, err := impl.GenerateKeypair(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := func(b []byte) []byte {
+		pub, err := impl.ParsePublicKey(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ss, err := kp.DH(pub)
+		if err != nil {
+			t.Fatalf("%x: %v", b, err)
+		}
+		return ss
+	}
+	nine := leBytes(big.NewInt(9), 32)
+	nineMSB := slices.Clone(nine)
+	nineMSB[31] |= 0x80
+	ninePlusP := leBytes(new(big.Int).Add(fieldPrime(32), big.NewInt(9)), 32)
+	base := secret(nine)
+	for _, b := range [][]byte{nineMSB, ninePlusP} {
+		if !bytes.Equal(secret(b), base) {
+			t.Fatalf("%x: secret differs from the canonical encoding's", b)
+		}
+	}
+
+	for _, static := range []bool{false, true} {
+		for _, weInitiate := range []bool{true, false} {
+			peerKey, err := impl.GenerateKeypair(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			enc := peerKey.Public().Bytes()
+			enc[31] |= 0x80
+			peer := forgedPeer(t, xxInst, enc, peerKey, static, !weInitiate)
+			us, err := runAgainstForged(t, xxInst, peer, weInitiate)
+			if err != nil {
+				t.Fatalf("static=%v initiator=%v: %v", static, weInitiate, err)
+			}
+			if static && !bytes.Equal(us.Session().PeerStatic, enc) {
+				t.Fatalf("PeerStatic %x, want the encoding sent %x", us.Session().PeerStatic, enc)
+			}
 		}
 	}
 }

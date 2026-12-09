@@ -69,6 +69,12 @@ func rejectDegenerate(ss []byte) ([]byte, error) {
 // also reject a degenerate output: in XX the ee token, the initiator's es
 // and the responder's se are computed with the local ephemeral, so a guard
 // on remoteDH alone would miss a low-order peer static key.
+//
+// Public keys are not validated at parse time: RFC 7748 decodeUCoordinate
+// accepts any encoding (X25519 masks bit 255, both reduce mod p), so a
+// non-canonical encoding of a low-order point is caught here by its
+// all-zero output, and one of a valid point is accepted as that point
+// (TestNonCanonicalValidKey).
 type guardedDH struct{ dh.DH }
 
 func (g guardedDH) GenerateKeypair(rng io.Reader) (dh.Keypair, error) {
