@@ -568,3 +568,35 @@ func TestCancelledHandshakeIsNotMismatch(t *testing.T) {
 		})
 	}
 }
+
+// TestRefusedRace opens a channel and sends a request right after the
+// handshake, racing the server's refused record: whatever the client is
+// doing when the record arrives, it must report ErrRefused, never the
+// transport close the mux caused.
+func TestRefusedRace(t *testing.T) {
+	for _, tc := range []struct{ name, listen string }{{transport.NameQUIC, "127.0.0.1:0"}, {transport.NameTCP, "tcp:127.0.0.1:0"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, _ := newKey(t)
+			_, otherPub := newKey(t)
+			s := startServer(t, tc.name, tc.listen, allowAll{"alice", otherPub})
+			for range 25 {
+				c, err := Dial(context.Background(), dialOpts(s, tc.name, id, nil, PolicyNone))
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				ch, err := c.Mux.Open(ctx, "session", nil)
+				if err == nil {
+					for err == nil {
+						_, _, err = ch.Request(ctx, "env", nil)
+					}
+				}
+				cancel()
+				c.Close()
+				if !errors.Is(err, mux.ErrRefused) {
+					t.Fatalf("refused connection reported %v", err)
+				}
+			}
+		})
+	}
+}
