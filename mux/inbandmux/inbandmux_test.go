@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katzenpost/noiseshell_go/agent"
+	"github.com/katzenpost/noiseshell_go/frame"
 	"github.com/katzenpost/noiseshell_go/keyfile"
 	"github.com/katzenpost/noiseshell_go/mux"
 	"github.com/katzenpost/noiseshell_go/mux/muxtest"
@@ -196,7 +197,7 @@ func TestTimeBasedRekey(t *testing.T) {
 func TestRemainderAfterFullRecord(t *testing.T) {
 	ma, mb, _, _ := pair(t, transport.Caps{})
 	ma.collectionDelay = 500 * time.Millisecond
-	a, b := openPair(t, ma, mb, "session")
+	a, b := muxtest.OpenPair(t, ma, mb, "session")
 	ch := a.(*channel)
 	const part = 30000
 	payload := bytes.Repeat([]byte{9}, 3*part)
