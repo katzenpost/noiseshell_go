@@ -668,7 +668,10 @@ check the peer's uid (LOCAL_PEERCRED / SO_PEERCRED) on every connection
 and refuse any other uid; at most 32 connections are served at once.
 `noisesh-agent` with no arguments daemonises as ssh-agent does and prints
 `NOISESH_AUTH_SOCK` and `NOISESH_AGENT_PID` for `eval`; `-D` stays in the
-foreground and `-k` stops the agent. There is no agent
+foreground and `-k` stops the agent, after checking that
+`NOISESH_AGENT_PID` is the pid the kernel reports for the socket's peer
+(SO_PEERCRED on Linux, LOCAL_PEERCRED on FreeBSD, LOCAL_PEERPID on
+macOS). There is no agent
 forwarding.
 
 Messages are `u32be length || CBOR`, at most `MaxMessage` (32 MiB, room

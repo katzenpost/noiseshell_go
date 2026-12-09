@@ -166,7 +166,8 @@ func reportReady(f *os.File, err error) {
 	f.Close()
 }
 
-// runKill stops the agent named by NOISESH_AGENT_PID (SIGTERM) and prints
+// runKill stops the agent named by NOISESH_AGENT_PID (SIGTERM), once
+// verifyAgentPID confirms it is the agent on the socket, and prints
 // the commands that unset the variables, as ssh-agent -k does.
 func runKill(w io.Writer, shell shellKind) error {
 	v := os.Getenv(agent.EnvAgentPID)
@@ -177,6 +178,9 @@ func runKill(w io.Writer, shell shellKind) error {
 	if err != nil || pid <= 1 {
 		return fmt.Errorf("%s=%q is not a process id", agent.EnvAgentPID, v)
 	}
+	if err := verifyAgentPID(pid); err != nil {
+		return err
+	}
 	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
 		return fmt.Errorf("kill %d: %w", pid, err)
 	}
@@ -185,5 +189,23 @@ func runKill(w io.Writer, shell shellKind) error {
 		unset = "unsetenv"
 	}
 	fmt.Fprintf(w, "%s %s;\n%s %s;\necho Agent pid %d killed;\n", unset, agent.EnvAuthSock, unset, agent.EnvAgentPID, pid)
+	return nil
+}
+
+// verifyAgentPID checks that pid is the process serving the agent socket
+// (its peer pid, as the kernel records it, with our uid). The variable
+// outlives the agent, and the pid may since belong to anything.
+func verifyAgentPID(pid int) error {
+	path, err := agent.SocketPath()
+	if err != nil {
+		return err
+	}
+	got, err := agent.AgentPID(path)
+	if err != nil {
+		return fmt.Errorf("not killing pid %d: cannot verify it is the agent on %s: %w", pid, path, err)
+	}
+	if got != pid {
+		return fmt.Errorf("not killing pid %d: the agent on %s is pid %d", pid, path, got)
+	}
 	return nil
 }

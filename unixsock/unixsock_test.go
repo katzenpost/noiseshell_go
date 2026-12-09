@@ -148,3 +148,42 @@ func TestCheckPeer(t *testing.T) {
 		t.Fatalf("other uid: %v", err)
 	}
 }
+
+// TestPeerCred: the kernel reports the peer's uid and pid; both ends are
+// this process here.
+func TestPeerCred(t *testing.T) {
+	path := filepath.Join(testutil.ShortTempDir(t), "c")
+	l, err := Listen(path, testMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	accepted := make(chan *net.UnixConn, 1)
+	go func() {
+		c, err := l.AcceptUnix()
+		if err != nil {
+			accepted <- nil
+			return
+		}
+		accepted <- c
+	}()
+	c, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	srv := <-accepted
+	if srv == nil {
+		t.Fatal("accept failed")
+	}
+	defer srv.Close()
+	for name, conn := range map[string]*net.UnixConn{"client": c.(*net.UnixConn), "server": srv} {
+		cred, err := PeerCred(conn)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if cred.UID != os.Getuid() || cred.PID != os.Getpid() {
+			t.Fatalf("%s: peer %+v, want uid %d pid %d", name, cred, os.Getuid(), os.Getpid())
+		}
+	}
+}

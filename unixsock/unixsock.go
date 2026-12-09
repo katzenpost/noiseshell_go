@@ -147,22 +147,36 @@ func removeStale(path string) error {
 	return os.Remove(path)
 }
 
-// PeerUID is the uid of the process at the other end of c, from the
-// kernel (SO_PEERCRED on Linux, LOCAL_PEERCRED on the BSDs and macOS).
-func PeerUID(c *net.UnixConn) (int, error) {
+// Cred is the identity of the process at the other end of a unix socket,
+// as the kernel recorded it at connect time.
+type Cred struct {
+	UID int
+	PID int
+}
+
+// PeerCred is the uid and pid of the process at the other end of c, from
+// the kernel: SO_PEERCRED on Linux, LOCAL_PEERCRED (and LOCAL_PEERPID on
+// macOS) on FreeBSD and macOS. Elsewhere it is an error.
+func PeerCred(c *net.UnixConn) (Cred, error) {
 	rc, err := c.SyscallConn()
 	if err != nil {
-		return -1, err
+		return Cred{}, err
 	}
-	uid := -1
+	var cred Cred
 	var perr error
-	if err := rc.Control(func(fd uintptr) { uid, perr = peerUID(int(fd)) }); err != nil {
-		return -1, err
+	if err := rc.Control(func(fd uintptr) { cred, perr = peerCred(int(fd)) }); err != nil {
+		return Cred{}, err
 	}
 	if perr != nil {
-		return -1, fmt.Errorf("unixsock: peer credentials: %w", perr)
+		return Cred{}, fmt.Errorf("unixsock: peer credentials: %w", perr)
 	}
-	return uid, nil
+	return cred, nil
+}
+
+// PeerUID is the uid of the process at the other end of c.
+func PeerUID(c *net.UnixConn) (int, error) {
+	cred, err := PeerCred(c)
+	return cred.UID, err
 }
 
 // CheckPeer verifies that the process at the other end of c runs as uid;

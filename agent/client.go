@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/katzenpost/noiseshell_go/config"
+	"github.com/katzenpost/noiseshell_go/unixsock"
 )
 
 // ErrNoAgent: the agent socket is absent or nothing listens on it.
@@ -159,4 +160,26 @@ type clientKEM struct{ clientBackend }
 
 func (b clientKEM) Decapsulate(ct []byte) ([]byte, error) {
 	return b.c.decapsulate(b.fp, ct, b.dest, b.binding)
+}
+
+// AgentPID is the pid of the agent serving path, from the kernel's
+// record of the socket's peer (unixsock.PeerCred), after the same uid
+// check as Dial. noisesh-agent -k uses it so that NOISESH_AGENT_PID,
+// which may name an unrelated process once the agent is gone, is
+// signalled only while it is the agent on the socket.
+func AgentPID(path string) (int, error) {
+	c, err := net.DialTimeout("unix", path, dialTimeout)
+	if err != nil {
+		return 0, ErrNoAgent
+	}
+	defer c.Close()
+	uc := c.(*net.UnixConn)
+	if err := checkPeerUID(uc, ownUID()); err != nil {
+		return 0, err
+	}
+	cred, err := unixsock.PeerCred(uc)
+	if err != nil {
+		return 0, err
+	}
+	return cred.PID, nil
 }

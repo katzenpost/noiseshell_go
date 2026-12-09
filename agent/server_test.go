@@ -103,30 +103,70 @@ func TestLiveAgentKept(t *testing.T) {
 	}
 }
 
-// TestPeerUIDRefused: a connection whose peer is not the agent's uid gets
-// no answer. The comparison is exercised by pretending ours differs.
-func TestPeerUIDRefused(t *testing.T) {
+// serveAt starts an agent on a fresh short socket.
+func serveAt(t *testing.T) string {
+	t.Helper()
 	path := shortSock(t)
-	ownUID = func() int { return os.Getuid() + 1 }
-	defer func() { ownUID = os.Getuid }()
 	srv, err := Listen(path, NewStore(nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	t.Cleanup(cancel)
 	go srv.Serve(ctx)
-	c, err := net.Dial("unix", path)
+	return path
+}
+
+// TestServerRefusesForeignPeer: the agent answers no connection whose
+// peer is not its own uid, even one the client side would accept. The
+// comparison is exercised by making the agent expect another uid
+// (SO_PEERCRED on Linux, LOCAL_PEERCRED on FreeBSD and macOS).
+func TestServerRefusesForeignPeer(t *testing.T) {
+	ownUID = func() int { return os.Getuid() + 1 }
+	path := serveAt(t) // the agent captures the faked uid at Listen
+	ownUID = os.Getuid
+	c, err := Dial(path) // the client's check passes: the agent is us
+	if err != nil {
+		t.Fatalf("client refused its own agent: %v", err)
+	}
+	defer c.Close()
+	if _, err := c.List(); err == nil {
+		t.Fatal("agent answered a peer of another uid")
+	}
+	raw, err := net.Dial("unix", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
-	if err := listRaw(c, 5*time.Second); err == nil {
-		t.Fatal("agent answered a peer of another uid")
+	defer raw.Close()
+	if err := listRaw(raw, 5*time.Second); err == nil {
+		t.Fatal("agent answered a raw peer of another uid")
 	}
-	// The client side refuses an agent socket held by another uid too.
+}
+
+// TestClientRefusesForeignAgent: the client never talks to an agent
+// socket whose process is not its own uid, though that agent would serve
+// it.
+func TestClientRefusesForeignAgent(t *testing.T) {
+	path := serveAt(t)
+	ownUID = func() int { return os.Getuid() + 1 }
+	defer func() { ownUID = os.Getuid }()
 	if _, err := Dial(path); !errors.Is(err, ErrForeignAgent) {
 		t.Fatalf("client dialed a foreign agent: %v", err)
+	}
+	if _, err := AgentPID(path); !errors.Is(err, ErrForeignAgent) {
+		t.Fatalf("AgentPID of a foreign agent: %v", err)
+	}
+}
+
+// TestAgentPID: the pid the kernel reports for the agent socket's peer.
+func TestAgentPID(t *testing.T) {
+	path := serveAt(t)
+	pid, err := AgentPID(path)
+	if err != nil || pid != os.Getpid() {
+		t.Fatalf("AgentPID %d, %v; want %d", pid, err, os.Getpid())
+	}
+	if _, err := AgentPID(path + ".none"); !errors.Is(err, ErrNoAgent) {
+		t.Fatalf("AgentPID with no agent: %v", err)
 	}
 }
 

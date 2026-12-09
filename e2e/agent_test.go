@@ -162,3 +162,118 @@ func TestAgentDeathIsCleanError(t *testing.T) {
 }
 
 var _ = keyfile.Fingerprint
+
+// daemonAgent starts noisesh-agent through its daemonising path with its
+// runtime directory in run and returns its pid and socket.
+func daemonAgent(t *testing.T, run string) (pid int, sock string, env []string) {
+	t.Helper()
+	if bins.buildErr != nil {
+		t.Fatal(bins.buildErr)
+	}
+	env = append(xdgEnv(run, run), "XDG_RUNTIME_DIR="+run)
+	cmd := exec.Command(bins.agent, "-s")
+	cmd.Env = env
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("start agent: %v", err)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if v, ok := strings.CutPrefix(line, agent.EnvAgentPID+"="); ok {
+			pid, _ = strconv.Atoi(strings.SplitN(v, ";", 2)[0])
+		}
+		if v, ok := strings.CutPrefix(line, agent.EnvAuthSock+"="); ok {
+			sock = strings.SplitN(v, ";", 2)[0]
+		}
+	}
+	if pid <= 1 || sock == "" {
+		t.Fatalf("agent output:\n%s", out)
+	}
+	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
+	return pid, sock, append(env, agent.EnvAuthSock+"="+sock, agent.EnvAgentPID+"="+strconv.Itoa(pid))
+}
+
+// waitGone waits until pid has exited and dir holds nothing: no socket
+// and no lock file.
+func waitGone(t *testing.T, pid int, dir string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		ents, _ := os.ReadDir(dir)
+		if syscall.Kill(pid, 0) != nil && len(ents) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			names := []string{}
+			for _, e := range ents {
+				names = append(names, e.Name())
+			}
+			t.Fatalf("agent %d alive=%v, left behind %v", pid, syscall.Kill(pid, 0) == nil, names)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestAgentStopsCleanly: -k, SIGTERM, SIGHUP and SIGINT each end the
+// daemon with no socket and no lock file left in its directory.
+func TestAgentStopsCleanly(t *testing.T) {
+	stop := map[string]func(t *testing.T, pid int, env []string){
+		"-k": func(t *testing.T, _ int, env []string) {
+			cmd := exec.Command(bins.agent, "-k")
+			cmd.Env = env
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("-k: %v\n%s", err, out)
+			}
+		},
+	}
+	for name, sig := range map[string]syscall.Signal{"TERM": syscall.SIGTERM, "HUP": syscall.SIGHUP, "INT": syscall.SIGINT} {
+		stop[name] = func(t *testing.T, pid int, _ []string) { syscall.Kill(pid, sig) }
+	}
+	for name, fn := range stop {
+		t.Run(name, func(t *testing.T) {
+			run := testutil.ShortTempDir(t)
+			pid, sock, env := daemonAgent(t, run)
+			if _, err := os.Stat(sock + ".lock"); err != nil {
+				t.Fatalf("no lock file while running: %v", err)
+			}
+			fn(t, pid, env)
+			waitGone(t, pid, filepath.Dir(sock))
+		})
+	}
+}
+
+// TestAgentKillChecksPID: -k signals NOISESH_AGENT_PID only while it is
+// the process serving NOISESH_AUTH_SOCK, so a stale pid now belonging to
+// an unrelated process is left alone, with the agent alive or gone.
+func TestAgentKillChecksPID(t *testing.T) {
+	run := testutil.ShortTempDir(t)
+	pid, sock, env := daemonAgent(t, run)
+	other := exec.Command("sleep", "60")
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { other.Process.Kill(); other.Wait() }()
+	stale := append(env, agent.EnvAgentPID+"="+strconv.Itoa(other.Process.Pid))
+	kill := func() string {
+		cmd := exec.Command(bins.agent, "-k")
+		cmd.Env = stale
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("-k with a stale pid succeeded:\n%s", out)
+		}
+		return string(out)
+	}
+	out := kill()
+	if !strings.Contains(out, "pid "+strconv.Itoa(pid)) {
+		t.Fatalf("-k error does not name the real agent pid %d:\n%s", pid, out)
+	}
+	if syscall.Kill(other.Process.Pid, 0) != nil || syscall.Kill(pid, 0) != nil {
+		t.Fatal("-k with a stale pid signalled something")
+	}
+	// The agent gone too: nothing to verify against, so nothing is killed.
+	syscall.Kill(pid, syscall.SIGTERM)
+	waitGone(t, pid, filepath.Dir(sock))
+	kill()
+	if syscall.Kill(other.Process.Pid, 0) != nil {
+		t.Fatal("-k killed an unrelated process after the agent died")
+	}
+}

@@ -2,11 +2,11 @@ package unixsock
 
 import "golang.org/x/sys/unix"
 
-// peerUID is the uid of the process at the other end of a unix socket.
-func peerUID(fd int) (int, error) {
+// peerCred reads SO_PEERCRED: the peer's uid and pid.
+func peerCred(fd int) (Cred, error) {
 	cred, err := unix.GetsockoptUcred(fd, unix.SOL_SOCKET, unix.SO_PEERCRED)
 	if err != nil {
-		return -1, err
+		return Cred{}, err
 	}
-	return int(cred.Uid), nil
+	return Cred{UID: int(cred.Uid), PID: int(cred.Pid)}, nil
 }
