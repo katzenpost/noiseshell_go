@@ -10,5 +10,13 @@
 //
 // Key backends sit behind NIKEBackend and KEMBackend; the MVP ships softkey,
 // and piv, openpgp-card and pkcs11 are named post-MVP implementations
-// reached through a --helper subprocess. Stub until phase 3.
+// reached through a --helper subprocess. Combine (hpqc's split-PRF over
+// several KEM legs) and NIKEAsKEM (hpqc's hashed-ElGamal adapter) exist so a
+// hybrid key's legs can later live in different holders, though the MVP
+// keeps every leg in software.
+//
+// Store holds the identities; Server serves them over the unix socket and
+// never writes private material onto it; Client dials the socket, offers
+// the CLI operations, and provides a noise static key (Client.StaticKey)
+// whose DH or Decapsulate is a bound request to the agent.
 package agent

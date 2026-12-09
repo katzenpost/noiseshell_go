@@ -31,9 +31,9 @@ var runtimeDir string
 
 // Binaries built once by TestMain.
 var bins struct {
-	dir                       string
-	noisesh, noiseshd, keygen string
-	buildErr                  error
+	dir                              string
+	noisesh, noiseshd, keygen, agent string
+	buildErr                         error
 }
 
 // fastKDF keeps key generation quick.
@@ -63,7 +63,8 @@ func TestMain(m *testing.M) {
 	bins.noisesh = filepath.Join(dir, "noisesh")
 	bins.noiseshd = filepath.Join(dir, "noiseshd")
 	bins.keygen = filepath.Join(dir, "noisesh-keygen")
-	for name, out := range map[string]string{"noisesh": bins.noisesh, "noiseshd": bins.noiseshd, "noisesh-keygen": bins.keygen} {
+	bins.agent = filepath.Join(dir, "noisesh-agent")
+	for name, out := range map[string]string{"noisesh": bins.noisesh, "noiseshd": bins.noiseshd, "noisesh-keygen": bins.keygen, "noisesh-agent": bins.agent} {
 		cmd := exec.Command("go", "build", "-o", out, "../cmd/"+name)
 		if b, err := cmd.CombinedOutput(); err != nil {
 			bins.buildErr = fmt.Errorf("build %s: %v\n%s", name, err, b)
