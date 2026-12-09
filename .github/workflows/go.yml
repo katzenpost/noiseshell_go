@@ -60,6 +60,9 @@ jobs:
             pkg install -y go gmake git
           run: |
             set -e
+            # The VM syncs the checkout under another uid; git refuses VCS
+            # stamping on "dubious ownership" without this.
+            git config --global --add safe.directory "*"
             export GOTOOLCHAIN=auto CGO_ENABLED=1 HIGHCTIDH_PORTABLE=1
             go version
             gmake fmt-check vet build
