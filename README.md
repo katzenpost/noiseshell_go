@@ -142,7 +142,7 @@ specification, with CDDL and test vectors as they appear, is
 
 ## Status
 
-Pre-alpha, phase 5a of the plan in `docs/PLAN.md`: exec and pty sessions
+Pre-alpha, phase 5b of the plan in `docs/PLAN.md`: exec and pty sessions
 work end to end over `quic`, `tcp` and `socks` with rsync and git,
 concurrent invocations share a connection, the server is
 privilege-separated by default with per-platform sandboxes,
@@ -153,9 +153,14 @@ our own protocol confined to a per-user root directory, `-L`, `-R` and
 output is paced by its flow-control window (the program blocks, the
 server does not buffer, Ctrl-C reaches it at once) with control frames
 and session traffic sent ahead of bulk data on `tcp` and `socks` (spec
-sections 4.1 and 5.1). Depends on hpqc v0.0.96, nyquist v0.0.13,
-quic-go v0.66.0, creack/pty v1.1.24, go-landlock v0.11.2. No security
-review. Interoperates with:
+sections 4.1 and 5.1), and on a terminal `noisesh` predicts local echo
+the way mosh does (`--predict=adaptive|always|never|experimental`,
+adaptive by default; the server marks with `echo_ack` where its output
+covers the input) without touching the byte stream, so scrollback works.
+Depends on hpqc v0.0.96, nyquist v0.0.13, quic-go v0.66.0, creack/pty
+v1.1.24, go-landlock v0.11.2, charmbracelet/x/ansi v0.11.6 and
+go-runewidth v0.0.23 (the client's screen model). No security review.
+Interoperates with:
 nothing yet (no other implementation exists). Test vectors: key files
 (`keyfile/testdata`), XX handshake transcripts and per-stream keys
 (`noise/testdata`), frame and hello encodings (`docs/spec/README.md`),

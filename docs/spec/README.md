@@ -287,7 +287,7 @@ one `reply` carrying the same `id`; ids are per channel per sender.
 sending `close` a side sends nothing further on that channel and ignores
 what still arrives for it until the peer's `close`; the peer drops the
 channel on receiving `close`.
-`echo_ack` is phase 5. `refused` is the server's only message to a client
+`echo_ack` is described in section 5.1. `refused` is the server's only message to a client
 it does not authorize (section 2); it travels like any frame (in a record
 on the bare stream, on the control stream of nativemux) and the client
 closes the connection on receiving it. A frame for an unknown channel, a
@@ -329,7 +329,7 @@ sender may produce is a valid sequence of frames.
 Session request bodies (the `params` of `request` with these kinds):
 
 ```cddl
-pty         = {0: term: tstr, 1: cols: uint, 2: rows: uint, ? 3: xpixels: uint, ? 4: ypixels: uint, ? 5: modes}
+pty         = {0: term: tstr, 1: cols: uint, 2: rows: uint, ? 3: xpixels: uint, ? 4: ypixels: uint, ? 5: modes, ? 6: echo_ack: bool}
 modes       = {* opcode => uint}              ; RFC 4254 section 8 opcodes 1-18, 30-42, 50-62, 70-75, 90-93, 128, 129
 opcode      = uint .size 1
 env         = {0: name: tstr, 1: value: tstr}
@@ -379,7 +379,7 @@ suite, `mux/muxtest`.
 
 Channel types `session`, `file`, `direct_tcp`, `forwarded_tcp`; `session`
 requests are listed in section 4, the forwarding types in 5.2, `file` in
-section 6. `echo_ack` is phase 5.
+section 6. `echo_ack` is a session frame, section 5.1.
 
 ### 5.1 session
 
@@ -418,6 +418,30 @@ both sides, and modes the map does not mention keep the pty's defaults.
 The terminal's output travels as `data`; `stderr` frames are not used on
 a pty session. `eof` from the client is accepted and has no effect on the
 terminal. Reference: `term`, `session`.
+
+**Echo acknowledgement (phase 5b, research/04 part 1).** A client that
+predicts local echo sets `echo_ack: true` in its `pty` request; without
+it the server sends no `echo_ack` and the stream is unchanged. The
+input sequence number is a byte offset: the number of `data` bytes the
+client has sent on the channel. When input bytes up to offset N have
+been written to the pseudo-terminal for 50 ms (mosh's `ECHO_TIMEOUT`),
+the server sends `echo_ack` with `1: N` on the channel, after every
+`data` frame carrying output it read from the terminal before then and
+before any it reads after; it acknowledges only offsets that grew, and
+coalesces several into the newest. The frame waits for the send clock
+like `data` (4.1). It means: the output before this point shows the
+effect of the input before N, if it has one. The receiver places the
+marker at its position in the data stream; it carries no lifecycle and
+is ignored on a channel no longer readable.
+
+The client's use of it is not part of the protocol; `noisesh` follows
+mosh's prediction engine (`--predict=adaptive|always|never|experimental`,
+reference `predict`): it models the screen from the output, predicts
+printable characters, backspace and left/right arrows in epochs that are
+shown only once one prediction in them is confirmed by an `echo_ack`,
+and draws them over the terminal between output writes, restoring the
+cells before the next output so the byte stream (and scrollback) is
+untouched. Its round-trip estimate comes from `ping` every 3 s.
 
 **Output pacing (PLAN 3.4, phase 5a).** The server never buffers a
 session's output beyond the channel's flow control: when the credit
