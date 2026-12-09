@@ -16,9 +16,12 @@ const (
 	// BackendSoftKey is the only MVP key backend.
 	BackendSoftKey = "softkey"
 
-	// MaxMessage bounds one agent request or response (a KEM private key
-	// or ciphertext is a few KiB).
-	MaxMessage = 128 * 1024
+	// MaxMessage bounds one agent request or response. A request carries
+	// at most one public key (Binding.PeerStatic, 1357856 bytes for
+	// mceliece8192128-X25519); a list reply carries every stored public
+	// key, so the bound leaves room for about twenty Classic McEliece
+	// identities. The socket is owner-only.
+	MaxMessage = 32 << 20
 	// SocketMode is the agent socket's permission bits: owner only.
 	SocketMode = 0o600
 

@@ -663,9 +663,9 @@ agent interoperate. The socket is `$XDG_RUNTIME_DIR/noisesh/agent.sock`
 (mode 0600), overridable with `NOISESH_AUTH_SOCK`. There is no agent
 forwarding.
 
-Messages are `u32be length || CBOR`, at most `MaxMessage` (131072) bytes; a
-request is a map `{0: op, …}` and a response `{0: ok, 1: err, 2: secret, 3:
-identities}`. Operations:
+Messages are `u32be length || CBOR`, at most `MaxMessage` (32 MiB, room
+for Classic McEliece public keys) bytes; a request is a map
+`{0: op, …}` and a response `{0: ok, 1: err, 2: secret, 3: identities}`. Operations:
 
 ```cddl
 op           = uint .size 1
