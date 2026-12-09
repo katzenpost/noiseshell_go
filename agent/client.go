@@ -43,7 +43,7 @@ func Dial(path string) (*Client, error) {
 		return nil, ErrNoAgent
 	}
 	uc := c.(*net.UnixConn)
-	if err := checkPeer(uc); err != nil {
+	if err := checkPeerUID(uc, ownUID()); err != nil {
 		uc.Close()
 		return nil, err
 	}

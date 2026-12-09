@@ -111,6 +111,8 @@ func TestLiveAgentKept(t *testing.T) {
 // no answer. The comparison is exercised by pretending ours differs.
 func TestPeerUIDRefused(t *testing.T) {
 	path := shortSock(t)
+	ownUID = func() int { return os.Getuid() + 1 }
+	defer func() { ownUID = os.Getuid }()
 	srv, err := Listen(path, NewStore(nil), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -118,8 +120,6 @@ func TestPeerUIDRefused(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go srv.Serve(ctx)
-	ownUID = func() int { return os.Getuid() + 1 }
-	defer func() { ownUID = os.Getuid }()
 	c, err := net.Dial("unix", path)
 	if err != nil {
 		t.Fatal(err)

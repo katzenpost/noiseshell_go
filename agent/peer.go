@@ -21,11 +21,12 @@ var (
 // ownUID is our uid; tests replace it.
 var ownUID = os.Getuid
 
-// checkPeer verifies that the process at the other end of c runs as us.
-// The server calls it on every accepted connection and the client on
-// every dial: the socket's 0600 mode is not the only guard.
-func checkPeer(c *net.UnixConn) error {
-	err := unixsock.CheckPeer(c, ownUID())
+// checkPeerUID verifies that the process at the other end of c runs as
+// uid. The server calls it on every accepted connection with its own uid
+// and the client on every dial: the socket's 0600 mode is not the only
+// guard.
+func checkPeerUID(c *net.UnixConn, uid int) error {
+	err := unixsock.CheckPeer(c, uid)
 	if errors.Is(err, unixsock.ErrForeignPeer) {
 		return fmt.Errorf("%w: %v", ErrForeignAgent, err)
 	}

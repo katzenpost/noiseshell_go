@@ -8,6 +8,8 @@ import (
 	"net"
 	"time"
 
+	"github.com/katzenpost/hpqc/util"
+
 	"github.com/katzenpost/noiseshell_go/unixsock"
 )
 
@@ -19,6 +21,7 @@ type Server struct {
 	path  string
 	log   *slog.Logger
 	slots chan struct{} // one token per served connection, MaxConns in all
+	uid   int           // the only peer uid served: the agent's own
 }
 
 // Listen binds the agent socket at path (SocketMode) through
@@ -37,7 +40,7 @@ func Listen(path string, store *Store, log *slog.Logger) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Server{store: store, l: l, path: path, log: log, slots: make(chan struct{}, MaxConns)}, nil
+	return &Server{store: store, l: l, path: path, log: log, slots: make(chan struct{}, MaxConns), uid: ownUID()}, nil
 }
 
 // Path is the socket path.
@@ -90,7 +93,7 @@ func (s *Server) serveConn(c *net.UnixConn) {
 		s.log.Warn("refused a client", "reason", "too many connections", "max", MaxConns)
 		return
 	}
-	if err := checkPeer(c); err != nil {
+	if err := checkPeerUID(c, s.uid); err != nil {
 		s.log.Warn("refused a client", "reason", err)
 		return
 	}
@@ -110,6 +113,8 @@ func (s *Server) handle(req *request) response {
 	case opList:
 		return response{OK: true, Identities: s.store.List()}
 	case opAdd:
+		// The store keeps its own copy; the decoded request's is zeroed.
+		defer util.ExplicitBzero(req.Private)
 		fp, err := s.store.Add(req.Kind, req.Scheme, req.Comment, req.Private, req.Constraints)
 		if err != nil {
 			return fail(err)

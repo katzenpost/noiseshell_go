@@ -36,6 +36,12 @@ var (
 type Confirmer func(dest, fingerprint, op string) (bool, error)
 
 // identity is one stored key.
+//
+// ops is the per-identity operation lock: an operation holds it shared
+// from the moment it is admitted (under Store.mu, while the identity is
+// still in the map) until its backend call returns; wipe takes it
+// exclusively, so removing a key waits for the operations in flight on it
+// and none starts after it leaves the map.
 type identity struct {
 	info    IdentityInfo
 	backend Backend
@@ -43,6 +49,8 @@ type identity struct {
 	cons    Constraints
 	added   time.Time
 	expiry  time.Time // zero means no lifetime
+
+	ops sync.RWMutex
 }
 
 // Store holds decrypted identity keys in memory with ssh-agent's
@@ -63,19 +71,24 @@ func NewStore(confirm Confirmer) *Store {
 
 // Add decrypts nothing (the key arrives already decrypted) and stores it
 // under its fingerprint with the given constraints, best-effort locking its
-// private bytes into RAM.
+// private bytes into RAM. A key already stored under the fingerprint is
+// replaced and wiped.
 func (s *Store) Add(kind, scheme, comment string, private []byte, cons Constraints) (string, error) {
-	k, err := keyfile.FromPrivate(kind, scheme, private)
+	// The store works from its own copy, which a backend may alias, so the
+	// caller's buffer can be zeroed once Add returns.
+	raw := append([]byte(nil), private...)
+	mlock(raw)
+	k, err := keyfile.FromPrivate(kind, scheme, raw)
 	if err != nil {
+		zeroRaw(raw)
 		return "", fmt.Errorf("%w: %v", ErrBadScheme, err)
 	}
 	k.Comment = comment
 	backend, err := SoftKey(k)
 	if err != nil {
+		zeroRaw(raw)
 		return "", err
 	}
-	raw := append([]byte(nil), private...)
-	mlock(raw)
 	fp := keyfile.Fingerprint(backend.Scheme(), backend.Public())
 	id := &identity{
 		info:    IdentityInfo{Fingerprint: fp, Scheme: backend.Scheme(), Kind: kind, Comment: comment, Public: backend.Public()},
@@ -88,11 +101,12 @@ func (s *Store) Add(kind, scheme, comment string, private []byte, cons Constrain
 		id.expiry = id.added.Add(time.Duration(cons.LifetimeSeconds) * time.Second)
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if old := s.ids[fp]; old != nil {
-		old.zero()
-	}
+	old := s.ids[fp]
 	s.ids[fp] = id
+	s.mu.Unlock()
+	if old != nil {
+		old.wipe()
+	}
 	return fp, nil
 }
 
@@ -100,39 +114,44 @@ func (s *Store) Add(kind, scheme, comment string, private []byte, cons Constrain
 // locked.
 func (s *Store) List() []IdentityInfo {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reapLocked()
-	if s.locked {
-		return nil
+	expired := s.reapLocked()
+	var out []IdentityInfo
+	if !s.locked {
+		out = make([]IdentityInfo, 0, len(s.ids))
+		for _, id := range s.ids {
+			out = append(out, id.info)
+		}
 	}
-	out := make([]IdentityInfo, 0, len(s.ids))
-	for _, id := range s.ids {
-		out = append(out, id.info)
-	}
+	s.mu.Unlock()
+	wipeAll(expired)
 	return out
 }
 
-// Remove deletes one identity, zeroing its key.
+// Remove deletes one identity and wipes its key once the operations in
+// flight on it have finished.
 func (s *Store) Remove(fp string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	id, ok := s.ids[fp]
+	delete(s.ids, fp)
+	s.mu.Unlock()
 	if !ok {
 		return ErrNoKey
 	}
-	id.zero()
-	delete(s.ids, fp)
+	id.wipe()
 	return nil
 }
 
-// RemoveAll deletes every identity, zeroing each key.
+// RemoveAll deletes every identity, wiping each key once the operations
+// in flight on it have finished.
 func (s *Store) RemoveAll() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	all := make([]*identity, 0, len(s.ids))
 	for fp, id := range s.ids {
-		id.zero()
+		all = append(all, id)
 		delete(s.ids, fp)
 	}
+	s.mu.Unlock()
+	wipeAll(all)
 }
 
 // Lock hides the identities and refuses operations until Unlock with the
@@ -171,6 +190,7 @@ func (s *Store) DH(fp string, peer []byte, dest string, b Binding) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
+	defer id.ops.RUnlock()
 	nb, ok := id.backend.(NIKEBackend)
 	if !ok {
 		return nil, fmt.Errorf("agent: key %s is not a NIKE key", fp)
@@ -185,6 +205,7 @@ func (s *Store) Decapsulate(fp string, ct []byte, dest string, b Binding) ([]byt
 	if err != nil {
 		return nil, err
 	}
+	defer id.ops.RUnlock()
 	kb, ok := id.backend.(KEMBackend)
 	if !ok {
 		return nil, fmt.Errorf("agent: key %s is not a KEM key", fp)
@@ -193,67 +214,105 @@ func (s *Store) Decapsulate(fp string, ct []byte, dest string, b Binding) ([]byt
 }
 
 // use resolves a key for an operation, enforcing lock, lifetime, the
-// destination constraint and confirm.
+// destination constraint and confirm. The confirm prompt runs without the
+// store's mutex; afterwards the checks are repeated, so a key removed,
+// replaced, expired or locked away while the prompt was open is refused.
+// On success the identity's operation lock is held shared, and the caller
+// releases it (id.ops.RUnlock) when its backend call returns.
 func (s *Store) use(fp, dest string, b Binding, op string) (*identity, error) {
+	id, err := s.admit(fp, nil, dest, b, false)
+	if err != nil {
+		return nil, err
+	}
+	if !id.cons.Confirm {
+		return id, nil // admit took the operation lock
+	}
+	if s.confirm == nil {
+		return nil, fmt.Errorf("%w: no terminal", ErrConfirm)
+	}
+	ok, err := s.confirm(dest, fp, op)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, ErrConfirm
+	}
+	return s.admit(fp, id, dest, b, true)
+}
+
+// admit checks that fp names a usable identity (the same one as want, if
+// want is set) and, unless the identity needs a confirm not yet given,
+// takes its operation lock shared before releasing the store's mutex.
+func (s *Store) admit(fp string, want *identity, dest string, b Binding, confirmed bool) (*identity, error) {
 	s.mu.Lock()
-	s.reapLocked()
+	expired := s.reapLocked()
+	id, err := s.checkLocked(fp, want, dest, b)
+	if err == nil && (confirmed || !id.cons.Confirm) {
+		id.ops.RLock()
+	}
+	s.mu.Unlock()
+	wipeAll(expired)
+	return id, err
+}
+
+// checkLocked is admit's checks. Caller holds mu.
+func (s *Store) checkLocked(fp string, want *identity, dest string, b Binding) (*identity, error) {
 	if s.locked {
-		s.mu.Unlock()
 		return nil, ErrLocked
 	}
 	id, ok := s.ids[fp]
-	if !ok {
-		s.mu.Unlock()
+	if !ok || (want != nil && id != want) {
 		return nil, ErrNoKey
 	}
 	if !allowed(id.cons.Hosts, dest, b.ProtocolHash) {
-		s.mu.Unlock()
 		return nil, fmt.Errorf("%w: %s", ErrConstraint, dest)
-	}
-	confirm := id.cons.Confirm
-	confirmer := s.confirm
-	s.mu.Unlock()
-	if confirm {
-		if confirmer == nil {
-			return nil, fmt.Errorf("%w: no terminal", ErrConfirm)
-		}
-		ok, err := confirmer(dest, fp, op)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			return nil, ErrConfirm
-		}
 	}
 	return id, nil
 }
 
-// reapLocked removes expired identities. Caller holds mu.
-func (s *Store) reapLocked() {
+// reapLocked removes expired identities from the map and returns them for
+// the caller to wipe after releasing mu. Caller holds mu.
+func (s *Store) reapLocked() []*identity {
+	var expired []*identity
 	now := time.Now()
 	for fp, id := range s.ids {
 		if !id.expiry.IsZero() && now.After(id.expiry) {
-			id.zero()
+			expired = append(expired, id)
 			delete(s.ids, fp)
 		}
 	}
+	return expired
 }
 
 // Reap removes expired identities; the server calls it on a timer.
 func (s *Store) Reap() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reapLocked()
+	expired := s.reapLocked()
+	s.mu.Unlock()
+	wipeAll(expired)
 }
 
-// Close zeroes every key.
+// Close wipes every key.
 func (s *Store) Close() { s.RemoveAll() }
 
-func (id *identity) zero() {
+// wipe zeroes the identity's private material, its copy and the backend's
+// own representation, after waiting for the operations in flight on it.
+// The identity is already out of the map, so no new operation starts.
+func (id *identity) wipe() {
+	id.ops.Lock()
+	defer id.ops.Unlock()
+	if w, ok := id.backend.(Wiper); ok {
+		w.Wipe()
+	}
 	if id.raw != nil {
-		util.ExplicitBzero(id.raw)
-		munlock(id.raw)
+		zeroRaw(id.raw)
 		id.raw = nil
+	}
+}
+
+func wipeAll(ids []*identity) {
+	for _, id := range ids {
+		id.wipe()
 	}
 }
 
@@ -290,4 +349,10 @@ func shortHex(b []byte) string {
 		s = s[:16]
 	}
 	return s
+}
+
+// zeroRaw zeroes and unlocks a private key copy.
+func zeroRaw(b []byte) {
+	util.ExplicitBzero(b)
+	munlock(b)
 }

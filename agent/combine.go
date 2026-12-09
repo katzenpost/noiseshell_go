@@ -97,3 +97,19 @@ func (c *combined) Decapsulate(ct []byte) ([]byte, error) {
 	}
 	return combiner.SplitPRF(secrets, cts)
 }
+
+// Wipe wipes the wrapped backend.
+func (n *nikeAsKEM) Wipe() { wipe(n.backend) }
+
+// Wipe wipes every leg.
+func (c *combined) Wipe() {
+	for _, leg := range c.legs {
+		wipe(leg)
+	}
+}
+
+func wipe(b Backend) {
+	if w, ok := b.(Wiper); ok {
+		w.Wipe()
+	}
+}
