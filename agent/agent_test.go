@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 	"time"
 
+	"github.com/katzenpost/hpqc/kem"
 	"github.com/katzenpost/hpqc/kem/adapter"
 	"github.com/katzenpost/hpqc/kem/combiner"
 	"github.com/katzenpost/hpqc/kem/schemes"
@@ -13,6 +15,8 @@ import (
 
 	"github.com/katzenpost/noiseshell_go/keyfile"
 )
+
+type kemScheme = kem.Scheme
 
 func genKey(t *testing.T, kind, scheme string) *keyfile.Key {
 	t.Helper()
@@ -229,4 +233,58 @@ func TestCombineAndNIKEAsKEM(t *testing.T) {
 	if err != nil || string(out) != string(want2) {
 		t.Fatalf("combine decapsulate: %v", err)
 	}
+}
+
+// No reply ever carries the private key material: the response type has no
+// private field, so every operation's serialized reply is scanned for the
+// key's private bytes and must not contain them.
+func TestNoPrivateMaterialOnWire(t *testing.T) {
+	store := NewStore(nil)
+	srv := &Server{store: store, log: slogDiscard()}
+	k := genKey(t, keyfile.KindKEM, "MLKEM768-X25519")
+	fp, err := store.Add(k.Kind, k.Scheme, "", k.Private, Constraints{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := store.List()
+	s := schemeByName(t, "MLKEM768-X25519")
+	pub, _ := s.UnmarshalBinaryPublicKey(ids[0].Public)
+	ct, _, _ := s.Encapsulate(pub)
+	reqs := []*request{
+		{Op: opList},
+		{Op: opDecap, Fingerprint: fp, Ciphertext: ct},
+	}
+	for _, req := range reqs {
+		resp := srv.handle(req)
+		b, err := encMode.Marshal(resp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if contains(b, k.Private) {
+			t.Fatalf("op %d reply carried private key material", req.Op)
+		}
+	}
+}
+
+func contains(haystack, needle []byte) bool {
+	if len(needle) == 0 {
+		return false
+	}
+	for i := 0; i+len(needle) <= len(haystack); i++ {
+		if string(haystack[i:i+len(needle)]) == string(needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func slogDiscard() *slog.Logger { return slog.New(slog.DiscardHandler) }
+
+func schemeByName(t *testing.T, name string) kemScheme {
+	t.Helper()
+	s := schemes.ByName(name)
+	if s == nil {
+		t.Fatalf("no scheme %q", name)
+	}
+	return s
 }
