@@ -13,9 +13,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/katzenpost/noiseshell_go/config"
 	"github.com/katzenpost/noiseshell_go/internal/cli"
-	"github.com/katzenpost/noiseshell_go/internal/config"
-	"github.com/katzenpost/noiseshell_go/internal/privsep"
+	"github.com/katzenpost/noiseshell_go/privsep"
 )
 
 const (

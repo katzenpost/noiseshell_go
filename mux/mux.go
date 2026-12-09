@@ -1,0 +1,119 @@
+package mux
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/katzenpost/noiseshell_go/frame"
+	"github.com/katzenpost/noiseshell_go/transport"
+)
+
+// Errors shared by both implementations.
+var (
+	// ErrClosed is returned by operations on a closed channel or mux.
+	ErrClosed = errors.New("mux: closed")
+	// ErrPeerStoppedReading is returned by Write after the peer sent eor.
+	ErrPeerStoppedReading = errors.New("mux: peer will read no more (eor)")
+	// ErrProtocol is a peer violation: unknown channel, window overrun,
+	// malformed record. The connection is closed.
+	ErrProtocol = errors.New("mux: protocol violation")
+)
+
+// OpenError is the peer's open_err.
+type OpenError struct {
+	Code uint32
+	Msg  string
+}
+
+// Error implements error.
+func (e *OpenError) Error() string {
+	return fmt.Sprintf("mux: channel open refused (code %d): %s", e.Code, e.Msg)
+}
+
+// Mux presents one authenticated connection as independent channels. The
+// channel layer does not know which implementation it is on. Phase 1
+// refinement of the plan's sketch: the interface deals in Channels rather
+// than raw transport streams, because on inbandmux open, credit, eof and
+// eor are frames the mux itself must produce and consume; nativemux maps
+// the same calls onto a transport stream per channel plus control frames
+// on stream ControlStreamID.
+type Mux interface {
+	// Open asks the peer for a channel of the given type and waits for
+	// open_ok or open_err (*OpenError).
+	Open(ctx context.Context, typ string, params frame.Params) (Channel, error)
+	// Accept returns the peer's next open, which the caller accepts or
+	// rejects.
+	Accept(ctx context.Context) (Incoming, error)
+	// Flush sends what the coalescer holds. Only protocol boundaries call
+	// it (end of handshake payload, exit status); applications never do.
+	Flush() error
+	// Close ends the connection; every channel fails with ErrClosed.
+	Close() error
+}
+
+// Incoming is a peer's open awaiting a decision.
+type Incoming interface {
+	Type() string
+	Params() frame.Params
+	Accept() (Channel, error)
+	Reject(code uint32, msg string) error
+}
+
+// Channel is one bidirectional byte stream with half-close in each
+// direction, extended (stderr) data and request/reply.
+type Channel interface {
+	io.ReadWriteCloser
+	// CloseWrite sends eof: this side writes no more. Read still works.
+	CloseWrite() error
+	// CloseRead sends eor: this side reads no more; the peer's writes fail
+	// with ErrPeerStoppedReading. Write still works.
+	CloseRead() error
+	// Stderr carries extended data: Write sends it, Read receives it.
+	Stderr() io.ReadWriter
+	// Request sends a channel request and waits for the reply.
+	Request(ctx context.Context, kind string, params frame.Params) (ok bool, reply frame.Params, err error)
+	// Requests delivers the peer's requests; each must be answered with
+	// Reply. The channel is closed when the Channel closes.
+	Requests() <-chan *Request
+	ID() uint32
+	Type() string
+}
+
+// Request is a peer's channel request.
+type Request struct {
+	Kind   string
+	Params frame.Params
+	reply  func(ok bool, params frame.Params) error
+}
+
+// NewRequest is used by implementations to build a Request.
+func NewRequest(kind string, params frame.Params, reply func(ok bool, params frame.Params) error) *Request {
+	return &Request{Kind: kind, Params: params, reply: reply}
+}
+
+// Reply answers the request.
+func (r *Request) Reply(ok bool, params frame.Params) error {
+	return r.reply(ok, params)
+}
+
+// SendInterval is the coalescer's send clock for a transport (PLAN 3.3a):
+// mosh's RTT/2 clamped to [FlushFloor, FlushCeilingBase], except that the
+// ceiling rises with the RTT on slow transports, so for RTTHint above
+// 2*FlushCeilingBase the interval is simply RTTHint/2.
+func SendInterval(caps transport.Caps) time.Duration {
+	d := caps.RTTHint * FlushRTTNumerator / FlushRTTDenominator
+	ceiling := FlushCeilingBase
+	if d > ceiling {
+		ceiling = d
+	}
+	if d < FlushFloor {
+		return FlushFloor
+	}
+	if d > ceiling {
+		return ceiling
+	}
+	return d
+}

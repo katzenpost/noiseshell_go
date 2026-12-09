@@ -17,6 +17,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     env:
       # hpqc's CTIDH legs are cgo; these are hpqc's own CI settings.
       CGO_ENABLED: "1"
@@ -46,6 +47,7 @@ jobs:
   freebsd:
     name: freebsd
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
