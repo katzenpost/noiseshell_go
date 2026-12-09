@@ -1,13 +1,13 @@
-// Command noiseshd is the server. One binary re-execs itself with a hidden
-// --role flag for each privilege-separated child (PLAN section 4, D3); the
-// role dispatch is the switch in this file so that splitting into separate
-// binaries later is a build change, not a design change. Phase 2 runs every
-// role in one process with --no-privsep; the four-process form is phase 3.
+// Command noiseshd is the server. It runs privilege-separated by default
+// (PLAN section 4, D3): one binary re-execs itself with a hidden --role
+// flag for each child (key, transport, one session per connection), the
+// role dispatch being the switch in this file so that splitting into
+// separate binaries later is a build change, not a design change.
+// --no-privsep runs every role in one process, for development.
 package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -28,30 +28,35 @@ const (
 	name  = "noiseshd"
 	short = "noisesh server with sshd-style privilege separation"
 	long  = `noiseshd listens on the transports and protocol instances named in its
-config file and spawns one sandboxed child per role: key, transport and one
-session per connection. It refuses to start without an explicit listen
-address. Phase 2: only --no-privsep (all roles in this process, sessions as
-the invoking user) is implemented.`
+config file and spawns one sandboxed child per role: a key holder, a
+transport that runs every handshake, and one session per connection run as
+the authenticated user. It refuses to start without an explicit listen
+address. Run as root it serves every account; run unprivileged it serves
+only its own. --no-privsep runs every role in this process (development).`
 	flagConfig  = "config"
 	flagVerbose = "verbose"
 )
 
-// errNeedNoPrivsep is returned until phase 3 implements the role processes.
-var errNeedNoPrivsep = errors.New("privilege separation is not implemented in this phase; run with --" + privsep.NoPrivsepFlag)
-
 func main() {
 	root := cli.NewRoot(name, short, long)
-	var configPath, role string
+	var configPath, role, user, home, shell string
+	var acceptEnv []string
 	var noPrivsep, verbose bool
 	root.Flags().StringVar(&configPath, flagConfig, filepath.Join(config.SystemConfigDir, config.ServerConfigFile), "server configuration file")
-	root.Flags().BoolVar(&noPrivsep, privsep.NoPrivsepFlag, false, "run every role in this process as the current user (phase 2)")
+	root.Flags().BoolVar(&noPrivsep, privsep.NoPrivsepFlag, false, "run every role in this process as the current user")
 	root.Flags().BoolVarP(&verbose, flagVerbose, "v", false, "debug logging")
 	root.Flags().StringVar(&role, privsep.RoleFlag, "", "child role (internal)")
-	if err := root.Flags().MarkHidden(privsep.RoleFlag); err != nil {
-		panic(err)
+	root.Flags().StringVar(&user, privsep.FlagUser, "", "session account (internal)")
+	root.Flags().StringVar(&home, privsep.FlagHome, "", "session home (internal)")
+	root.Flags().StringVar(&shell, privsep.FlagShell, "", "session shell (internal)")
+	root.Flags().StringArrayVar(&acceptEnv, privsep.FlagAcceptEnv, nil, "session env allowlist (internal)")
+	for _, f := range []string{privsep.RoleFlag, privsep.FlagUser, privsep.FlagHome, privsep.FlagShell, privsep.FlagAcceptEnv} {
+		if err := root.Flags().MarkHidden(f); err != nil {
+			panic(err)
+		}
 	}
 	root.RunE = func(cmd *cobra.Command, _ []string) error {
-		return dispatch(role, configPath, noPrivsep, verbose)
+		return dispatch(role, configPath, noPrivsep, verbose, privsep.SessionParams{User: user, Home: home, Shell: shell, AcceptEnv: acceptEnv})
 	}
 	if err := root.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
@@ -59,38 +64,78 @@ func main() {
 	}
 }
 
+// logFor builds the child's logger on its inherited log descriptor (fd 3),
+// the separate log channel each role has, falling back to stderr.
+func logFor(verbose bool) *slog.Logger {
+	level := slog.LevelInfo
+	if verbose {
+		level = slog.LevelDebug
+	}
+	w := os.NewFile(uintptr(privsep.LogFD()), "log")
+	if w == nil {
+		w = os.Stderr
+	}
+	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: level}))
+}
+
 // dispatch is the one switch that maps a role to its process body.
-func dispatch(role, configPath string, noPrivsep, verbose bool) error {
+func dispatch(role, configPath string, noPrivsep, verbose bool, sp privsep.SessionParams) error {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	switch role {
 	case "":
-		return parent(configPath, noPrivsep, verbose)
-	case privsep.RoleKey, privsep.RoleTransport, privsep.RoleSession:
-		return cli.ErrNotImplemented
+		return parent(ctx, configPath, noPrivsep, verbose)
+	case privsep.RoleKey:
+		return privsep.RunKey(logFor(verbose))
+	case privsep.RoleTransport:
+		return privsep.RunTransport(ctx, logFor(verbose))
+	case privsep.RoleSession:
+		return privsep.RunSession(ctx, sp, logFor(verbose))
 	}
 	return fmt.Errorf("unknown --%s %q; valid: %s", privsep.RoleFlag, role, strings.Join(privsep.Roles, ", "))
 }
 
-// parent is the root process: it parses the config, opens the sockets and
-// the key, and serves until SIGINT or SIGTERM.
-func parent(configPath string, noPrivsep, verbose bool) error {
+// parent is the broker process: privilege-separated by default, or, with
+// --no-privsep, every role in this process.
+func parent(ctx context.Context, configPath string, noPrivsep, verbose bool) error {
 	cfg, err := config.LoadServer(configPath)
 	if err != nil {
 		return err
-	}
-	if !noPrivsep {
-		return errNeedNoPrivsep
 	}
 	level := slog.LevelInfo
 	if verbose {
 		level = slog.LevelDebug
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	if noPrivsep {
+		return runInProcess(ctx, cfg, log)
+	}
+	return runPrivsep(ctx, cfg, log, verbose)
+}
+
+// runPrivsep spawns and supervises the role processes.
+func runPrivsep(ctx context.Context, cfg *config.Server, log *slog.Logger, verbose bool) error {
+	sup, err := privsep.NewSupervisor(cfg, log)
+	if err != nil {
+		return err
+	}
+	sup.Verbose = verbose
+	if err := sup.Bind(ctx); err != nil {
+		return err
+	}
+	for _, line := range sup.Addrs() {
+		fmt.Fprintln(os.Stderr, line)
+	}
+	fmt.Fprintf(os.Stderr, "host key: %s %s\n", sup.Fingerprint(), sup.Scheme())
+	return sup.Run(ctx)
+}
+
+// runInProcess is the development path: the broker serves every role itself.
+func runInProcess(ctx context.Context, cfg *config.Server, log *slog.Logger) error {
 	broker, err := privsep.NewBroker(cfg, all.Registry(), log)
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 	endpoints, err := broker.Listen(ctx)
 	if err != nil {
 		return err

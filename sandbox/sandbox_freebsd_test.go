@@ -32,7 +32,7 @@ func sandboxHelper() {
 		fail("socketpair: " + err.Error())
 	}
 	sock := os.NewFile(uintptr(fds[0]), "sock")
-	if err := Restrict("test", Descriptors{WriteOnly: []*os.File{os.Stderr}, ReadWrite: []*os.File{sock}}, nil); err != nil {
+	if err := Restrict("test", Descriptors{WriteOnly: []uintptr{os.Stderr.Fd()}, ReadWrite: []uintptr{sock.Fd()}}, nil); err != nil {
 		fail("Restrict: " + err.Error())
 	}
 	// Opening any path must now fail.

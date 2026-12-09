@@ -84,6 +84,17 @@ func Pair() (*Conn, *os.File, error) {
 	return c, child, nil
 }
 
+// RawPair creates a connected socketpair and returns both ends as files,
+// for handing one to each of two children (the transport and the key
+// share such a pair, which the broker keeps no end of).
+func RawPair() (*os.File, *os.File, error) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return nil, nil, fmt.Errorf("ipc: socketpair: %w", err)
+	}
+	return os.NewFile(uintptr(fds[0]), "ipc-a"), os.NewFile(uintptr(fds[1]), "ipc-b"), nil
+}
+
 // New wraps a unix stream socket descriptor (inherited or from Pair). f is
 // closed; the Conn owns a duplicate.
 func New(f *os.File) (*Conn, error) {
@@ -102,6 +113,20 @@ func New(f *os.File) (*Conn, error) {
 
 // Close ends the connection.
 func (c *Conn) Close() error { return c.c.Close() }
+
+// RawFD returns the connection's live descriptor number, for the sandbox
+// to limit its rights; the connection keeps owning it.
+func (c *Conn) RawFD() (uintptr, error) {
+	sc, err := c.c.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var fd uintptr
+	if err := sc.Control(func(f uintptr) { fd = f }); err != nil {
+		return 0, err
+	}
+	return fd, nil
+}
 
 // Send writes one message; body nil sends an empty body.
 func (c *Conn) Send(t Type, body any) error { return c.SendFD(t, body, nil) }

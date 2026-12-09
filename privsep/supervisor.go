@@ -1,0 +1,367 @@
+package privsep
+
+import (
+	"context"
+	"encoding/base64"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/url"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+
+	"github.com/katzenpost/noiseshell_go/config"
+	"github.com/katzenpost/noiseshell_go/conn"
+	"github.com/katzenpost/noiseshell_go/keyfile"
+	"github.com/katzenpost/noiseshell_go/privsep/ipc"
+	"github.com/katzenpost/noiseshell_go/protocol"
+	"github.com/katzenpost/noiseshell_go/transport"
+	"github.com/katzenpost/noiseshell_go/transport/all"
+	"github.com/katzenpost/noiseshell_go/transport/tcp"
+)
+
+// Supervisor is the broker process: it parses the config, opens the host
+// key file and the listener sockets, spawns the key, transport and
+// per-connection session roles, and answers the transport's authorization
+// questions. It is the only privileged process and holds no session key
+// and no network byte (PLAN section 4).
+type Supervisor struct {
+	cfg *config.Server
+	log *slog.Logger
+
+	scheme  string
+	public  []byte
+	kind    string
+	Verbose bool
+
+	listeners []boundListener
+	authorize conn.Authorizer
+	// userLookup resolves an account to spawn a session as; set in root mode.
+	userLookup *conn.UserAuthorizer
+
+	hostLinePrinted sync.Once
+}
+
+type boundListener struct {
+	spec     ListenerSpec
+	file     *os.File // the bound socket, handed to the transport
+	addr     string
+	protocol protocol.Instance
+}
+
+// NewSupervisor validates the config and reads the host key's public
+// header (never its private half; the key process decrypts that).
+func NewSupervisor(cfg *config.Server, log *slog.Logger) (*Supervisor, error) {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	f, err := keyfile.Load(cfg.HostKey)
+	if err != nil {
+		return nil, err
+	}
+	s := &Supervisor{cfg: cfg, log: log, scheme: f.Scheme, public: f.Pub, kind: f.Kind}
+	return s, nil
+}
+
+// Scheme, Public and Fingerprint describe the host key for the startup
+// banner, from the public header alone.
+func (s *Supervisor) Scheme() string      { return s.scheme }
+func (s *Supervisor) Public() []byte      { return s.public }
+func (s *Supervisor) Fingerprint() string { return keyfile.Fingerprint(s.scheme, s.public) }
+
+// Bind opens every listener socket and loads its protocol, checking the
+// scheme matches the host key.
+func (s *Supervisor) Bind(ctx context.Context) error {
+	for i, lc := range s.cfg.Listeners {
+		name := lc.Transport
+		if name == "" {
+			name = transport.DefaultName
+		}
+		p, err := config.LoadProtocolNamed(s.cfg.Protocols, lc.Protocol)
+		if err != nil {
+			s.closeListeners()
+			return err
+		}
+		if !strings.EqualFold(p.Protocol.Scheme(), s.scheme) {
+			s.closeListeners()
+			return fmt.Errorf("%w: key is %s, protocol %q needs %s", ErrSchemeMismatch, s.scheme, lc.Protocol, p.Protocol.Scheme())
+		}
+		ctor, err := all.Registry().Lookup(name)
+		if err != nil {
+			s.closeListeners()
+			return err
+		}
+		tr, err := ctor(transport.Options{})
+		if err != nil {
+			s.closeListeners()
+			return err
+		}
+		f, err := tr.Bind(ctx, lc.Listen)
+		if err != nil {
+			s.closeListeners()
+			return fmt.Errorf("privsep: bind %s %s: %w", name, lc.Listen, err)
+		}
+		addr, err := boundAddr(name, f)
+		if err != nil {
+			s.closeListeners()
+			return err
+		}
+		spec := ListenerSpec{FD: extraFileBase + fdTransportListener0 + i, Transport: name, Protocol: p.Protocol, Framed: framedTransport(name)}
+		s.listeners = append(s.listeners, boundListener{spec: spec, file: f, addr: addr, protocol: p.Protocol})
+	}
+	return nil
+}
+
+func (s *Supervisor) closeListeners() {
+	for _, l := range s.listeners {
+		l.file.Close()
+	}
+	s.listeners = nil
+}
+
+// Addrs returns each listener's resolved address and host line for the
+// startup banner.
+func (s *Supervisor) Addrs() []string {
+	var out []string
+	for _, l := range s.listeners {
+		out = append(out, fmt.Sprintf("%s %s protocol=%s", l.spec.Transport, l.addr, l.protocol.Name))
+		if line := s.hostLine(l); line != "" {
+			out = append(out, "host line: "+line)
+		}
+	}
+	return out
+}
+
+// Run spawns the roles and serves authorizations until ctx ends.
+func (s *Supervisor) Run(ctx context.Context) error {
+	s.chooseAuthorizer()
+
+	keyFile, err := os.Open(s.cfg.HostKey)
+	if err != nil {
+		return err
+	}
+	defer keyFile.Close()
+
+	// The transport and the key share a socketpair the broker keeps no end
+	// of; the broker and the transport share one the broker holds.
+	keyEndT, keyEndK, err := ipc.RawPair()
+	if err != nil {
+		return err
+	}
+	brokerConn, transEndB, err := ipc.Pair()
+	if err != nil {
+		return err
+	}
+
+	keyCmd, err := spawn(child{role: RoleKey, files: []*os.File{os.Stderr, keyFile, keyEndK}, verbose: s.Verbose})
+	if err != nil {
+		return err
+	}
+	keyEndK.Close()
+	s.log.Info("spawned", "role", RoleKey, "pid", keyCmd.Process.Pid)
+
+	tFiles := []*os.File{os.Stderr, transEndB, keyEndT}
+	for _, l := range s.listeners {
+		tFiles = append(tFiles, l.file)
+	}
+	cfg := s.config() // capture before closing the broker's listener copies
+	transCmd, err := spawn(child{role: RoleTransport, files: tFiles, verbose: s.Verbose})
+	if err != nil {
+		return err
+	}
+	transEndB.Close()
+	keyEndT.Close()
+	s.closeListeners()
+	s.log.Info("spawned", "role", RoleTransport, "pid", transCmd.Process.Pid)
+
+	if err := brokerConn.Send(tConfig, cfg); err != nil {
+		return err
+	}
+
+	// A role exiting is fatal: tear everything down.
+	exits := make(chan string, 2)
+	go func() { keyCmd.Wait(); exits <- RoleKey }()
+	go func() { transCmd.Wait(); exits <- RoleTransport }()
+
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- ipc.Serve(brokerConn, s.table(), s.log) }()
+
+	var err2 error
+	select {
+	case <-ctx.Done():
+	case role := <-exits:
+		err2 = fmt.Errorf("privsep: %s role exited", role)
+	case err2 = <-serveErr:
+	}
+	brokerConn.Close()
+	kill(keyCmd)
+	kill(transCmd)
+	return err2
+}
+
+func kill(cmd *exec.Cmd) {
+	if cmd != nil && cmd.Process != nil {
+		cmd.Process.Signal(syscall.SIGTERM)
+	}
+}
+
+func (s *Supervisor) config() Config {
+	cfg := Config{Scheme: s.scheme, Public: s.public, Kind: s.kind}
+	for _, l := range s.listeners {
+		cfg.Listeners = append(cfg.Listeners, l.spec)
+	}
+	return cfg
+}
+
+// chooseAuthorizer picks the account policy: root serves every account
+// (UserAuthorizer), an unprivileged broker serves only its own
+// (FileAuthorizer), which is the phase-2 behaviour the tests exercise.
+func (s *Supervisor) chooseAuthorizer() {
+	if os.Geteuid() == 0 {
+		s.userLookup = &conn.UserAuthorizer{}
+		s.authorize = s.userLookup
+		return
+	}
+	u, _ := user.Current()
+	cdir, _ := config.ConfigDir()
+	s.authorize = &conn.FileAuthorizer{User: u.Username, Path: filepath.Join(cdir, config.AuthorizedFile), UID: os.Getuid()}
+}
+
+func (s *Supervisor) table() ipc.Table {
+	return ipc.Table{tAuthorize: &ipc.Entry{Flags: ipc.Permit, Handler: s.handleAuthorize}}
+}
+
+// handleAuthorize authorizes a client and, on success, spawns its session
+// as the account and replies with the transport's end of their socketpair.
+// A refusal is a normal reply, not a fatal IPC error.
+func (s *Supervisor) handleAuthorize(c *ipc.Conn, body []byte, _ *os.File) error {
+	var req Authorize
+	if err := ipc.Decode(body, &req); err != nil {
+		return err
+	}
+	params, cred, err := s.account(req.User)
+	if err != nil {
+		s.log.Warn("refused", "user", req.User, "err", err)
+		return c.Send(tAuthorizeNo, nil)
+	}
+	if err := s.authorize.Authorize(req.User, req.Scheme, req.Key); err != nil {
+		s.log.Warn("refused", "user", req.User, "key", keyfile.Fingerprint(req.Scheme, req.Key), "err", err)
+		return c.Send(tAuthorizeNo, nil)
+	}
+	transEnd, sessEnd, err := ipc.RawPair()
+	if err != nil {
+		return err
+	}
+	cmd, err := spawn(child{role: RoleSession, files: []*os.File{os.Stderr, sessEnd}, args: params.args(), cred: cred, verbose: s.Verbose})
+	sessEnd.Close()
+	if err != nil {
+		transEnd.Close()
+		return err
+	}
+	s.log.Debug("spawned", "role", RoleSession, "pid", cmd.Process.Pid, "user", req.User)
+	go cmd.Wait() // reap
+	err = c.SendFD(tAuthorizeOK, nil, transEnd)
+	transEnd.Close()
+	return err
+}
+
+// account resolves the session parameters and, in root mode, the
+// credential to spawn the session with.
+func (s *Supervisor) account(name string) (SessionParams, *syscall.Credential, error) {
+	p := SessionParams{User: name, AcceptEnv: s.cfg.AcceptEnv}
+	if os.Geteuid() != 0 {
+		u, err := user.Current()
+		if err != nil {
+			return p, nil, err
+		}
+		if name != u.Username {
+			return p, nil, fmt.Errorf("unprivileged server serves only %q", u.Username)
+		}
+		p.Home = u.HomeDir
+		p.Shell = os.Getenv("SHELL")
+		return p, nil, nil
+	}
+	u, err := s.userLookup.User(name)
+	if err != nil {
+		return p, nil, err
+	}
+	cred, err := credentialFor(u)
+	if err != nil {
+		return p, nil, err
+	}
+	p.Home = u.HomeDir
+	// os/user exposes no login shell; a passwd lookup is deferred, so the
+	// session falls back to /bin/sh (session.DefaultShell).
+	return p, cred, nil
+}
+
+// args encodes the session parameters as the child's command line.
+func (p SessionParams) args() []string {
+	a := []string{"--" + FlagUser, p.User, "--" + FlagHome, p.Home}
+	if p.Shell != "" {
+		a = append(a, "--"+FlagShell, p.Shell)
+	}
+	for _, e := range p.AcceptEnv {
+		a = append(a, "--"+FlagAcceptEnv, e)
+	}
+	return a
+}
+
+// credentialFor builds the uid, gid and supplementary groups of an account.
+func credentialFor(u *user.User) (*syscall.Credential, error) {
+	uid, err := strconv.Atoi(u.Uid)
+	if err != nil {
+		return nil, err
+	}
+	gid, err := strconv.Atoi(u.Gid)
+	if err != nil {
+		return nil, err
+	}
+	gidStrs, err := u.GroupIds()
+	if err != nil {
+		return nil, err
+	}
+	groups := make([]uint32, 0, len(gidStrs))
+	for _, g := range gidStrs {
+		n, err := strconv.Atoi(g)
+		if err != nil {
+			return nil, err
+		}
+		groups = append(groups, uint32(n))
+	}
+	return &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: groups}, nil
+}
+
+// hostLine is the URL an operator publishes for a listener (PLAN section
+// 6), or "" for a unix socket.
+func (s *Supervisor) hostLine(l boundListener) string {
+	addr := l.addr
+	if strings.HasPrefix(addr, tcp.SchemeUnix) {
+		return ""
+	}
+	addr = strings.TrimPrefix(addr, tcp.SchemeTCP)
+	if host, port, err := net.SplitHostPort(addr); err == nil {
+		if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+			if h, err := os.Hostname(); err == nil {
+				host = h
+			}
+		}
+		addr = net.JoinHostPort(host, port)
+	}
+	str, _ := l.protocol.String()
+	q := url.Values{}
+	q.Set(HostLineProto, str)
+	q.Set(HostLineKey, base64.StdEncoding.EncodeToString(s.public))
+	return HostLineScheme + "://" + addr + "/#" + q.Encode()
+}
+
+func framedTransport(name string) bool { return name == transport.NameQUIC }

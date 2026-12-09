@@ -3,7 +3,6 @@ package sandbox
 import (
 	"fmt"
 	"log/slog"
-	"os"
 
 	"golang.org/x/sys/unix"
 )
@@ -33,6 +32,13 @@ func restrict(role string, d Descriptors, log *slog.Logger) error {
 	if err := limit(d.ReadWrite, socketRights); err != nil {
 		return fmt.Errorf("sandbox: %s: socket rights: %w", role, err)
 	}
+	if d.Datagram {
+		// A UDP/QUIC listener replies with sendto to each client's
+		// address; capability mode forbids that, so the fd rights above
+		// are the inner layer and the operator's containment is the rest.
+		log.Warn("sandbox partial: no capability mode for a datagram (UDP/QUIC) listener; descriptor rights limited", "role", role)
+		return nil
+	}
 	if err := unix.CapEnter(); err != nil {
 		return fmt.Errorf("sandbox: %s: cap_enter: %w", role, err)
 	}
@@ -40,16 +46,13 @@ func restrict(role string, d Descriptors, log *slog.Logger) error {
 	return nil
 }
 
-func limit(files []*os.File, set []uint64) error {
+func limit(fds []uintptr, set []uint64) error {
 	rights, err := unix.CapRightsInit(set)
 	if err != nil {
 		return err
 	}
-	for _, f := range files {
-		if f == nil {
-			continue
-		}
-		if err := unix.CapRightsLimit(f.Fd(), rights); err != nil {
+	for _, fd := range fds {
+		if err := unix.CapRightsLimit(fd, rights); err != nil {
 			return err
 		}
 	}
