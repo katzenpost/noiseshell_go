@@ -3,10 +3,12 @@ package privsep
 import (
 	"context"
 	"log/slog"
+	"os"
 	"sync"
 
 	"github.com/katzenpost/noiseshell_go/channel"
 	"github.com/katzenpost/noiseshell_go/conn"
+	"github.com/katzenpost/noiseshell_go/filemode"
 	"github.com/katzenpost/noiseshell_go/mux"
 	"github.com/katzenpost/noiseshell_go/session"
 )
@@ -19,7 +21,19 @@ type Session struct {
 	User, Home, Shell string
 	// AcceptEnv is the env request allowlist.
 	AcceptEnv func(name string) bool
-	Log       *slog.Logger
+	// File is the file-mode policy; FileRoot the resolved root directory
+	// (config.File.RootFor), opened as the user when a file channel is
+	// opened. An empty FileRoot refuses file channels.
+	FileRoot string
+	File     FilePolicy
+	Log      *slog.Logger
+}
+
+// FilePolicy is the [file] table minus the root: what the session role
+// hands filemode.Serve.
+type FilePolicy struct {
+	ReadOnly    bool
+	Allow, Deny []string
 }
 
 // Run serves channel opens until the connection ends. It returns the
@@ -41,6 +55,9 @@ func (s *Session) Run(ctx context.Context, srv *conn.Server) error {
 		}()
 		return nil
 	})
+	reg[channel.TypeFile] = channel.OpenerFunc(func(in mux.Incoming) error {
+		return s.serveFile(ctx, in, &wg)
+	})
 	var err error
 	for {
 		in, aerr := srv.Mux.Accept(ctx)
@@ -57,4 +74,36 @@ func (s *Session) Run(ctx context.Context, srv *conn.Server) error {
 		return nil
 	}
 	return err
+}
+
+// serveFile opens the permitted root as the user and runs one file
+// channel on it (PLAN section 3.4). It is a separate type from the
+// session so it could become its own process later; today it runs in the
+// session role, which already has only the user's authority.
+func (s *Session) serveFile(ctx context.Context, in mux.Incoming, wg *sync.WaitGroup) error {
+	if s.FileRoot == "" {
+		return in.Reject(mux.OpenErrRefused, rejectNoFileRoot)
+	}
+	root, err := os.Open(s.FileRoot)
+	if err != nil {
+		if s.Log != nil {
+			s.Log.Warn("file root", "path", s.FileRoot, "err", err)
+		}
+		return in.Reject(mux.OpenErrRefused, rejectNoFileRoot)
+	}
+	ch, err := in.Accept()
+	if err != nil {
+		root.Close()
+		return err
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer root.Close()
+		err := filemode.Serve(ctx, ch, filemode.Options{Root: root, ReadOnly: s.File.ReadOnly, Allow: s.File.Allow, Deny: s.File.Deny, Log: s.Log})
+		if err != nil && s.Log != nil {
+			s.Log.Debug("file channel ended", "err", err)
+		}
+	}()
+	return nil
 }

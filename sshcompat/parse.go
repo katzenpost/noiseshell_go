@@ -119,7 +119,7 @@ func (inv *Invocation) cluster(letters string, rest []string) (int, error) {
 	for j := 0; j < len(letters); j++ {
 		c := letters[j]
 		switch {
-		case strings.IndexByte(optWithArg, c) >= 0:
+		case strings.IndexByte(OptWithArg, c) >= 0:
 			if j+1 < len(letters) {
 				return 0, inv.apply(c, letters[j+1:])
 			}
@@ -127,7 +127,7 @@ func (inv *Invocation) cluster(letters string, rest []string) (int, error) {
 				return 0, fmt.Errorf("%w: option -%c requires an argument", ErrUsage, c)
 			}
 			return 1, inv.apply(c, rest[0])
-		case strings.IndexByte(optNoArg, c) >= 0:
+		case strings.IndexByte(OptNoArg, c) >= 0:
 			if err := inv.apply(c, ""); err != nil {
 				return 0, err
 			}

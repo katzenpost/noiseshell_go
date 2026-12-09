@@ -49,6 +49,10 @@ const (
 	lockSuffix = ".lock"
 )
 
+// DefaultFileRoot is the [file] root when none is configured: the
+// account's home directory.
+const DefaultFileRoot = "~"
+
 // DefaultAcceptEnv is the env allowlist when accept_env is absent:
 // GIT_PROTOCOL, which git sends with -o SendEnv=GIT_PROTOCOL.
 var DefaultAcceptEnv = []string{"GIT_PROTOCOL"}

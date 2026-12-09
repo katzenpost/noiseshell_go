@@ -277,7 +277,7 @@ func (s *Supervisor) handleAuthorize(c *ipc.Conn, body []byte, _ *os.File) error
 // account resolves the session parameters and, in root mode, the
 // credential to spawn the session with.
 func (s *Supervisor) account(name string) (SessionParams, *syscall.Credential, error) {
-	p := SessionParams{User: name, AcceptEnv: s.cfg.AcceptEnv}
+	p := SessionParams{User: name, AcceptEnv: s.cfg.AcceptEnv, File: FilePolicy{ReadOnly: s.cfg.File.ReadOnly, Allow: s.cfg.File.Allow, Deny: s.cfg.File.Deny}}
 	if os.Geteuid() != 0 {
 		u, err := user.Current()
 		if err != nil {
@@ -288,6 +288,7 @@ func (s *Supervisor) account(name string) (SessionParams, *syscall.Credential, e
 		}
 		p.Home = u.HomeDir
 		p.Shell = os.Getenv("SHELL")
+		p.FileRoot = s.cfg.File.RootFor(u.HomeDir)
 		return p, nil, nil
 	}
 	u, err := s.userLookup.User(name)
@@ -299,6 +300,7 @@ func (s *Supervisor) account(name string) (SessionParams, *syscall.Credential, e
 		return p, nil, err
 	}
 	p.Home = u.HomeDir
+	p.FileRoot = s.cfg.File.RootFor(u.HomeDir)
 	// os/user exposes no login shell; a passwd lookup is deferred, so the
 	// session falls back to /bin/sh (session.DefaultShell).
 	return p, cred, nil
@@ -312,6 +314,18 @@ func (p SessionParams) args() []string {
 	}
 	for _, e := range p.AcceptEnv {
 		a = append(a, "--"+FlagAcceptEnv, e)
+	}
+	if p.FileRoot != "" {
+		a = append(a, "--"+FlagFileRoot, p.FileRoot)
+	}
+	if p.File.ReadOnly {
+		a = append(a, "--"+FlagFileReadOnly)
+	}
+	for _, op := range p.File.Allow {
+		a = append(a, "--"+FlagFileAllow, op)
+	}
+	for _, op := range p.File.Deny {
+		a = append(a, "--"+FlagFileDeny, op)
 	}
 	return a
 }

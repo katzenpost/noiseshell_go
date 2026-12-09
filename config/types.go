@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/katzenpost/noiseshell_go/protocol"
 )
@@ -47,6 +48,40 @@ type Server struct {
 	// AcceptEnv lists the environment variables an env request may set
 	// (sshd's AcceptEnv); default DefaultAcceptEnv.
 	AcceptEnv []string `toml:"accept_env,omitempty"`
+	// File is the [file] table: the file-mode root and policy.
+	File File `toml:"file,omitempty"`
+}
+
+// File is the [file] table of noiseshd.toml (PLAN section 3.4): the
+// directory the file channel is confined to, per user, and sftp-server's
+// policy knobs.
+type File struct {
+	// Root is the permitted root: DefaultFileRoot ("~", the account's
+	// home), "~/sub" under it, or an absolute path shared by every account.
+	Root string `toml:"root,omitempty"`
+	// ReadOnly refuses every writing operation.
+	ReadOnly bool `toml:"read_only,omitempty"`
+	// Allow, when set, lists the only operations served; Deny lists
+	// operations refused (applied first). Operation names are those of
+	// the file protocol (docs/spec section 6).
+	Allow []string `toml:"allow,omitempty"`
+	Deny  []string `toml:"deny,omitempty"`
+}
+
+// RootFor resolves the file root for an account with the given home
+// directory.
+func (f *File) RootFor(home string) string {
+	root := f.Root
+	if root == "" {
+		root = DefaultFileRoot
+	}
+	switch {
+	case root == DefaultFileRoot:
+		return home
+	case strings.HasPrefix(root, DefaultFileRoot+"/"):
+		return filepath.Join(home, root[len(DefaultFileRoot)+1:])
+	}
+	return root
 }
 
 // EnvAccepted reports whether an env request for name is honoured.
@@ -77,6 +112,9 @@ type ProtocolFile struct {
 // (PLAN D5: the server never falls back to the default port).
 var ErrNoListener = errors.New("config: no [[listener]] with a listen address; refusing to guess")
 
+// ErrFileRoot is a [file] root that is neither "~", "~/..." nor absolute.
+var ErrFileRoot = errors.New("config: [file] root must be \"~\", \"~/<dir>\" or an absolute path")
+
 // Validate enforces D5 and fills the defaults.
 func (s *Server) Validate() error {
 	if s.HostKey == "" {
@@ -87,6 +125,12 @@ func (s *Server) Validate() error {
 	}
 	if s.AcceptEnv == nil {
 		s.AcceptEnv = append([]string(nil), DefaultAcceptEnv...)
+	}
+	if s.File.Root == "" {
+		s.File.Root = DefaultFileRoot
+	}
+	if s.File.Root != DefaultFileRoot && !strings.HasPrefix(s.File.Root, DefaultFileRoot+"/") && !filepath.IsAbs(s.File.Root) {
+		return fmt.Errorf("%w: %q", ErrFileRoot, s.File.Root)
 	}
 	if len(s.Listeners) == 0 {
 		return ErrNoListener

@@ -19,6 +19,10 @@ import (
 type SessionParams struct {
 	User, Home, Shell string
 	AcceptEnv         []string
+	// FileRoot is the resolved file-mode root (config.File.RootFor); File
+	// the rest of the [file] table.
+	FileRoot string
+	File     FilePolicy
 }
 
 // runSession is the session role: it runs as the target user, receives the
@@ -53,7 +57,7 @@ func RunSession(ctx context.Context, p SessionParams, log *slog.Logger) error {
 		}
 		return false
 	}
-	s := &Session{User: p.User, Home: p.Home, Shell: p.Shell, AcceptEnv: accept, Log: log}
+	s := &Session{User: p.User, Home: p.Home, Shell: p.Shell, AcceptEnv: accept, FileRoot: p.FileRoot, File: p.File, Log: log}
 	// Once the connection is established, its end (the relay closing, the
 	// client hanging up) is the normal lifecycle, not an error to print.
 	if err := s.Run(ctx, srv); err != nil {
