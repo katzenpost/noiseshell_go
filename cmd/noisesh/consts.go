@@ -30,6 +30,9 @@ const (
 	promptPassphrase = "Enter passphrase for %s: "
 	promptHostKey    = "The authenticity of host %s cannot be established.\n%s key fingerprint is %s.\nAre you sure you want to continue connecting (yes/no)? "
 	answerYes        = "yes"
+	// msgAllocatedPort reports the port the server chose for -R 0 (ssh's
+	// wording).
+	msgAllocatedPort = "Allocated port %d for remote forward"
 	// msgRefused is printed when the server answers the handshake with
 	// refused; the server gives no reason, so neither can we.
 	msgRefused = "authentication refused by %s"

@@ -117,6 +117,10 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 	if inv.StdioForward != "" || inv.JumpHosts != "" || inv.Subsystem {
 		return sshcompat.ExitConnectionError, fmt.Errorf("-W, -J and -s: %w", errNotYet)
 	}
+	fwd, err := parseForwards(inv)
+	if err != nil {
+		return sshcompat.ExitConnectionError, err
+	}
 	t, err := prepare(inv, stderr)
 	if err != nil {
 		return sshcompat.ExitConnectionError, err
@@ -137,8 +141,9 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 	if wantTTY(inv, stdinIsTTY) {
 		ptyReq = ptyRequest(stdinFile)
 	}
-	// Thin client: a master already holds the connection.
-	if !inv.NoCommand && stdinFile != nil {
+	// Thin client: a master already holds the connection. Forwards need
+	// their own connection (the master does not take them), as -N does.
+	if !inv.NoCommand && !fwd.any() && stdinFile != nil {
 		outFile, okOut := stdout.(*os.File)
 		errFile, okErr := stderr.(*os.File)
 		if okOut && okErr {
@@ -186,6 +191,16 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 	waitMaster := func() {
 		if ms != nil {
 			ms.WaitIdle(ctx)
+		}
+	}
+	if fwd.any() {
+		report := func(s string) {
+			if !inv.Quiet {
+				fmt.Fprintln(stderr, s)
+			}
+		}
+		if err := fwd.start(ctx, c.Mux, log, report); err != nil {
+			return sshcompat.ExitConnectionError, err
 		}
 	}
 	if inv.NoCommand {
