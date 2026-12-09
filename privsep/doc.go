@@ -1,18 +1,25 @@
 // Package privsep is the server's privilege separation (PLAN section 4,
-// D3). One binary, noiseshd, re-execs itself with --role for each child:
+// D3). The server is four roles:
 //
-//	noiseshd (root; parses config; opens socket and key file; spawns; brokers)
-//	  noiseshd --role key        holds the static private key; answers
-//	                             DH/decapsulate requests only
-//	  noiseshd --role transport  owns the UDP socket; runs QUIC and every
-//	                             Noise handshake; relays ciphertext after
-//	  noiseshd --role session    one per connection, uid = the user;
-//	                             decrypts, runs channels, execs the shell
+//	Broker     (noiseshd itself: parses config, opens sockets and the key
+//	            file, decides authorization, spawns the others)
+//	Key        holds the static private key; answers DH/decapsulate only
+//	Transport  owns the listening socket; runs the transport and every
+//	           Noise handshake; relays ciphertext afterwards
+//	Session    one per connection, uid = the user; decrypts, runs channels,
+//	           execs the shell
 //
-// Each role is a separate exec with SysProcAttr{Chroot, Credential, Setsid,
-// Pdeathsig} and receives its endowment as file descriptors via ExtraFiles,
-// never as names (the Agoric lesson). The monitor protocol between
-// transport and noiseshd is typed, length bounded, fatal on violation, and
-// permits each request at most once. Phase 2 runs single-process with
-// --no-privsep; phase 3 adds the four-process form. Stub.
+// Phase 2 runs all four in one process (noiseshd --no-privsep): the roles
+// are separate Go types with the interfaces the processes will speak
+// across, so phase 3 can re-exec noiseshd --role key|transport|session for
+// each with SysProcAttr{Chroot, Credential, Setsid, Pdeathsig} and an
+// endowment of file descriptors, and nothing above this package changes.
+// The seams are: Key is reached through agent.Backend (the same interface
+// noisesh-agent will implement); Transport asks the Broker through
+// conn.Authorizer, which becomes the typed, once-only monitor protocol;
+// Session receives a conn.Server, which becomes cipher states plus a
+// socketpair.
+//
+// Sessions run as the server's own user in this phase; a hello for any
+// other account is refused.
 package privsep
