@@ -6,6 +6,11 @@ BINARIES = noisesh noiseshd noisesh-agent noisesh-keygen
 # Full version via -ldflags; falls back to the development default in
 # internal/version when the tree is not a git checkout.
 VERSION_FLAG = -X $(MODULE)/internal/version.Version=$$(git describe --tags --always --dirty 2>/dev/null || echo 0.0.0-dev)
+# System-wide server directory (noiseshd's default --config, host key,
+# protocols, authorized.d); packagers override it, e.g.
+# make SYSCONFDIR=/usr/local/etc/noisesh on FreeBSD.
+SYSCONFDIR ?= /etc/noisesh
+SYSCONFDIR_FLAG = -X $(MODULE)/config.SystemConfigDir=$(SYSCONFDIR)
 
 .PHONY: all build test vet fmt-check lint completions clean
 
@@ -15,7 +20,7 @@ build:
 	@mkdir -p $(BIN)
 	@for b in $(BINARIES); do \
 		echo "$(GO) build -o $(BIN)/$$b ./cmd/$$b"; \
-		$(GO) build -ldflags "$(VERSION_FLAG)" -o $(BIN)/$$b ./cmd/$$b || exit 1; \
+		$(GO) build -ldflags "$(VERSION_FLAG) $(SYSCONFDIR_FLAG)" -o $(BIN)/$$b ./cmd/$$b || exit 1; \
 	done
 
 test:

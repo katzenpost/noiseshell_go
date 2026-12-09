@@ -186,3 +186,26 @@ func TestForwardingTable(t *testing.T) {
 		t.Fatalf("set %v %v %v", l, r, g)
 	}
 }
+
+// The system directory defaults to /etc/noisesh and every server default
+// derived from it follows a link-time override (the FreeBSD port sets
+// /usr/local/etc/noisesh).
+func TestSystemConfigDirOverride(t *testing.T) {
+	if SystemConfigDir != DefaultSystemConfigDir || DefaultSystemConfigDir != "/etc/noisesh" {
+		t.Fatalf("SystemConfigDir %q, default %q", SystemConfigDir, DefaultSystemConfigDir)
+	}
+	const local = "/usr/local/etc/noisesh"
+	SystemConfigDir = local
+	t.Cleanup(func() { SystemConfigDir = DefaultSystemConfigDir })
+	s, err := DecodeServer(strings.NewReader(exampleServer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.HostKey != local+"/"+HostKeyFile || s.Protocols != local+"/"+ProtocolsDir {
+		t.Fatalf("defaults %q %q", s.HostKey, s.Protocols)
+	}
+	p, err := SystemAuthorizedPath("alice")
+	if err != nil || p != local+"/"+AuthorizedDir+"/alice.toml" {
+		t.Fatalf("authorized path %q %v", p, err)
+	}
+}
