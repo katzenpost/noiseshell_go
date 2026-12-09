@@ -35,7 +35,7 @@ type Mux struct {
 	sentSinceRekey int
 	lastRekey      time.Time
 	rekeys         atomic.Int64 // send-side rekeys so far; tests read it
-	rekeyRecv      bool // a rekey frame was seen in the record being processed
+	rekeyRecv      bool         // a rekey frame was seen in the record being processed
 	pingWaiters    []chan struct{}
 
 	// Policy, settable before use (tests shrink them).
