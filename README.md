@@ -22,8 +22,9 @@ path), `noisesh` runs remote commands and shells with ssh's flag subset
 and shares one connection between concurrent invocations (ControlMaster),
 and rsync and git use it as their transport. Run unprivileged the server
 serves only its own account; run as root it serves every account, though
-root-mode uid switching has had little real-world exercise yet. There is
-no file mode or port forwarding (phase 4). It does
+root-mode uid switching has had little real-world exercise yet. File mode
+(`noisesh file`) copies files and trees over our own protocol; there is
+no port forwarding yet (phase 4b). It does
 not implement the SSH protocol or SFTP,
 its config files are not OpenSSH's, and it has had no security review. If
 you need a remote shell today, use [OpenSSH](https://www.openssh.com/).
@@ -70,6 +71,8 @@ printf '[[key]]\nscheme = "MLKEM768-X25519"\nkey = "%s"\n' "$(sed -n 2p /tmp/me.
 noisesh local uname -a
 echo hello | noisesh local cat
 noisesh local                       # interactive shell on a pty; a second noisesh local shares the connection
+noisesh file put ./README.md local:README.copy   # file mode: our own CBOR protocol, 9P-style handles (no SFTP)
+noisesh file ls local; noisesh file get -r local:docs ./docs-from-remote
 rsync -e noisesh -a ./docs/ local:/tmp/docs-copy/
 GIT_SSH_COMMAND=noisesh git clone ssh://local:7447/path/to/repo.git
 make test
@@ -103,7 +106,7 @@ its own uid (checked on every connection) and at most 32 connections at once.
 
 ## Map
 
-- `cmd/noisesh` — client: `[user@]host [command]`, `-l -p -i -o SendEnv= -o StrictHostKeyChecking= -o ControlMaster= -t -tt -T -q -v -G -N -n -F`, hidden `--passphrase-fd`; raw mode and winch on a tty; connection master or thin client.
+- `cmd/noisesh` — client: `[user@]host [command]`, `-l -p -i -o SendEnv= -o StrictHostKeyChecking= -o ControlMaster= -t -tt -T -q -v -G -N -n -F`, hidden `--passphrase-fd`; raw mode and winch on a tty; connection master or thin client. `noisesh file <ls|get|put|rm|mkdir|stat> [-r] [user@]host[:path] ...` is file mode (a host literally named `file` is written `user@file` or `file:port`).
 - `cmd/noiseshd` — server: `--config`, privilege-separated by default, `--no-privsep` (all roles in one process), hidden `--role` dispatch.
 - `cmd/noisesh-agent` — identity key agent: daemonises like ssh-agent (`-c`/`-s` csh or sh output, `-D` foreground for a supervisor, `-k` stop), `add <keyfile>`, `list`, `remove`, `remove-all`, `lock`, `unlock`; session binding and per-key `--host`/`--confirm`/`--lifetime` constraints.
 - `cmd/noisesh-keygen` — `key new|pub|passwd|fingerprint`, `protocol show|import|new`, `host add`.
@@ -114,7 +117,8 @@ its own uid (checked on every connection) and at most 32 connections at once.
 - `mux` — `Mux`, `Channel`, `Incoming` interfaces and the send clock; `inbandmux` (records with batched frames, credit windows); `nativemux` (one QUIC stream per channel); `muxtest` (the suite both pass).
 - `conn` — `Dial`/`Accept`: handshake, hello, known_hosts with StrictHostKeyChecking semantics, authorized.toml, mux selection.
 - `session` — the session channel: server (exec/shell/pty/env/winch/signal, exit status) and client (stdio piping, pty request, exit code).
-- `master` — connection master: hashed unix socket in `$XDG_RUNTIME_DIR/noisesh`, fds 0/1/2 by SCM_RIGHTS, CBOR request/winch/exit.
+- `filemode` — file mode (PLAN 3.4, spec section 6): the CBOR request/reply protocol on a `file` channel with 9P-style directory handles plus one component, the server over a root directory descriptor (`openat2(RESOLVE_BENEATH)` / `O_RESOLVE_BENEATH` / `O_NOFOLLOW`), the pipelined client with `Get`, `Put`, `GetTree`, `PutTree`, and the vectors.
+- `master` — connection master: hashed unix socket in `$XDG_RUNTIME_DIR/noisesh`, fds 0/1/2 by SCM_RIGHTS, CBOR request/winch/exit; a `file` request bridges the socket to a file channel.
 - `term` — raw mode, size, SIGWINCH, RFC 4254 terminal modes to and from termios.
 - `privsep` — the four roles as processes: supervisor (broker), key, transport, session; the `ipc` role protocol and permit table, and `relay`, the transport↔session ciphertext relay.
 - `channel` — channel types, typed request bodies, type registry.
@@ -136,19 +140,23 @@ specification, with CDDL and test vectors as they appear, is
 
 ## Status
 
-Pre-alpha, phase 3b of the plan in `docs/PLAN.md`: exec and pty sessions
+Pre-alpha, phase 4a of the plan in `docs/PLAN.md`: exec and pty sessions
 work end to end over `quic`, `tcp` and `socks` with rsync and git,
 concurrent invocations share a connection, the server is
-privilege-separated by default with per-platform sandboxes, and
+privilege-separated by default with per-platform sandboxes,
 `noisesh-agent` holds identity keys and performs the handshake's static
-operations. Depends on hpqc v0.0.96,
+operations, and file mode (`noisesh file`) transfers files and trees over
+our own protocol confined to a per-user root directory. Depends on hpqc v0.0.96,
 nyquist v0.0.13, quic-go v0.66.0, creack/pty v1.1.24, go-landlock v0.11.2. No security review. Interoperates with:
 nothing yet (no other implementation exists). Test vectors: key files
 (`keyfile/testdata`), XX handshake transcripts and per-stream keys
-(`noise/testdata`), frame and hello encodings (`docs/spec/README.md`).
+(`noise/testdata`), frame and hello encodings (`docs/spec/README.md`),
+file-mode frames (`filemode/testdata`).
 Known limitations: pqXX transcripts cannot be vectored until hpqc offers
 seeded encapsulation; the server serves only its own user; host keys must
-have an empty passphrase.
+have an empty passphrase; file mode follows symlinks inside the root only
+on Linux and FreeBSD (elsewhere a symlink is never followed) and has no
+server-side `copy_file_range` outside Linux.
 Supported platforms: Linux, FreeBSD and the other BSDs, and macOS. Windows
 is not supported.
 
@@ -159,7 +167,7 @@ make test      # go test ./... (includes e2e: builds the binaries, runs rsync an
 make vet       # go vet ./...
 make fmt-check # gofmt
 make lint      # golangci-lint if installed, otherwise skipped
-go test -race ./mux/... ./conn ./session ./master ./term
+go test -race ./mux/... ./conn ./session ./master ./term ./filemode
 NOISESH_TEST_TOR_SOCKS=127.0.0.1:9050 go test ./transport/socks -run TestTor   # against a running Tor
 ```
 

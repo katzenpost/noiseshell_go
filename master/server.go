@@ -26,6 +26,10 @@ type Handler func(ctx context.Context, req Request, stdio session.Stdio, resize 
 type Server struct {
 	path string
 	l    *unixsock.Listener // owns the path (flock) until Close
+	// OpenFile opens a file channel on the master's connection for a thin
+	// client's KindFile request; nil refuses such requests. Set before
+	// Serve.
+	OpenFile func(ctx context.Context) (io.ReadWriteCloser, error)
 
 	mu     sync.Mutex
 	active int
@@ -110,13 +114,18 @@ func (s *Server) Close() error {
 }
 
 // serveOne receives the request and descriptors, runs the session and
-// sends the exit record.
+// sends the exit record; a KindFile request instead bridges the socket
+// to a file channel.
 func (s *Server) serveOne(ctx context.Context, c *net.UnixConn, handle Handler) {
 	defer c.Close()
 	if checkPeer(c) != nil {
 		return // only our own uid may pass a session in
 	}
 	req, files, rest, err := recvRequest(c)
+	if errors.Is(err, errFileRequest) {
+		s.bridgeFile(ctx, c)
+		return
+	}
 	if err != nil {
 		return
 	}
@@ -211,9 +220,15 @@ func recvRequest(c *net.UnixConn) (Request, []*os.File, []byte, error) {
 	}
 	rec, rest := buf[2:2+size], append([]byte(nil), buf[2+size:n]...)
 	kind, body, err := decode(rec)
+	if err == nil && kind == KindFile && len(files) == 0 {
+		return Request{}, nil, nil, errFileRequest
+	}
 	if err != nil || kind != KindRequest {
 		closeAll()
 		return Request{}, nil, nil, fmt.Errorf("%w: first message is kind %d", ErrProtocol, kind)
+	}
+	if len(files) != PassedFDs {
+		return Request{}, nil, nil, fmt.Errorf("%w: session request without descriptors", ErrProtocol)
 	}
 	var req Request
 	if err := decMode.Unmarshal(body, &req); err != nil {
@@ -237,6 +252,9 @@ func parseFDs(oob []byte) ([]*os.File, error) {
 		}
 		fds = append(fds, got...)
 	}
+	if len(fds) == 0 {
+		return nil, nil // a KindFile request carries none
+	}
 	if len(fds) != PassedFDs {
 		for _, fd := range fds {
 			unix.Close(fd)
@@ -252,3 +270,49 @@ func parseFDs(oob []byte) ([]*os.File, error) {
 	}
 	return files, nil
 }
+
+// errFileRequest marks a KindFile first message.
+var errFileRequest = errors.New("master: file channel request")
+
+// bridgeFile opens a file channel and copies bytes between it and the
+// thin client until either side ends.
+func (s *Server) bridgeFile(ctx context.Context, c *net.UnixConn) {
+	fail := func(err error) {
+		if rec, e := encode(KindExit, Exit{Code: session.ExitNoStatus, Error: err.Error()}); e == nil {
+			c.Write(rec)
+		}
+	}
+	if s.OpenFile == nil {
+		fail(ErrNoFileChannel)
+		return
+	}
+	ch, err := s.OpenFile(ctx)
+	if err != nil {
+		fail(err)
+		return
+	}
+	defer ch.Close()
+	rec, err := encode(KindExit, Exit{})
+	if err != nil {
+		return
+	}
+	if _, err := c.Write(rec); err != nil {
+		return
+	}
+	done := make(chan struct{}, 2)
+	go func() {
+		io.Copy(ch, c)
+		done <- struct{}{}
+	}()
+	go func() {
+		io.Copy(c, ch)
+		done <- struct{}{}
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+// ErrNoFileChannel: the master does not serve file channels.
+var ErrNoFileChannel = errors.New("master: file channels are not available on this connection")

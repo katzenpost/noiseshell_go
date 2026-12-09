@@ -39,9 +39,9 @@ only its own. --no-privsep runs every role in this process (development).`
 
 func main() {
 	root := cli.NewRoot(name, short, long)
-	var configPath, role, user, home, shell string
-	var acceptEnv []string
-	var noPrivsep, verbose bool
+	var configPath, role, user, home, shell, fileRoot string
+	var acceptEnv, fileAllow, fileDeny []string
+	var noPrivsep, verbose, fileReadOnly bool
 	root.Flags().StringVar(&configPath, flagConfig, filepath.Join(config.SystemConfigDir, config.ServerConfigFile), "server configuration file")
 	root.Flags().BoolVar(&noPrivsep, privsep.NoPrivsepFlag, false, "run every role in this process as the current user")
 	root.Flags().BoolVarP(&verbose, flagVerbose, "v", false, "debug logging")
@@ -50,13 +50,20 @@ func main() {
 	root.Flags().StringVar(&home, privsep.FlagHome, "", "session home (internal)")
 	root.Flags().StringVar(&shell, privsep.FlagShell, "", "session shell (internal)")
 	root.Flags().StringArrayVar(&acceptEnv, privsep.FlagAcceptEnv, nil, "session env allowlist (internal)")
-	for _, f := range []string{privsep.RoleFlag, privsep.FlagUser, privsep.FlagHome, privsep.FlagShell, privsep.FlagAcceptEnv} {
+	root.Flags().StringVar(&fileRoot, privsep.FlagFileRoot, "", "file-mode root (internal)")
+	root.Flags().BoolVar(&fileReadOnly, privsep.FlagFileReadOnly, false, "file-mode read-only (internal)")
+	root.Flags().StringArrayVar(&fileAllow, privsep.FlagFileAllow, nil, "file-mode allowed ops (internal)")
+	root.Flags().StringArrayVar(&fileDeny, privsep.FlagFileDeny, nil, "file-mode denied ops (internal)")
+	for _, f := range []string{privsep.RoleFlag, privsep.FlagUser, privsep.FlagHome, privsep.FlagShell, privsep.FlagAcceptEnv, privsep.FlagFileRoot, privsep.FlagFileReadOnly, privsep.FlagFileAllow, privsep.FlagFileDeny} {
 		if err := root.Flags().MarkHidden(f); err != nil {
 			panic(err)
 		}
 	}
 	root.RunE = func(cmd *cobra.Command, _ []string) error {
-		return dispatch(role, configPath, noPrivsep, verbose, privsep.SessionParams{User: user, Home: home, Shell: shell, AcceptEnv: acceptEnv})
+		return dispatch(role, configPath, noPrivsep, verbose, privsep.SessionParams{
+			User: user, Home: home, Shell: shell, AcceptEnv: acceptEnv,
+			FileRoot: fileRoot, File: privsep.FilePolicy{ReadOnly: fileReadOnly, Allow: fileAllow, Deny: fileDeny},
+		})
 	}
 	if err := root.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)

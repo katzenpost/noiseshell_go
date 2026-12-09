@@ -22,21 +22,18 @@ import (
 
 	"github.com/katzenpost/noiseshell_go/channel"
 	"github.com/katzenpost/noiseshell_go/config"
-	"github.com/katzenpost/noiseshell_go/conn"
 	"github.com/katzenpost/noiseshell_go/internal/cli"
 	"github.com/katzenpost/noiseshell_go/internal/version"
 	"github.com/katzenpost/noiseshell_go/master"
 	"github.com/katzenpost/noiseshell_go/mux"
-	"github.com/katzenpost/noiseshell_go/noise"
 	"github.com/katzenpost/noiseshell_go/session"
 	"github.com/katzenpost/noiseshell_go/sshcompat"
 	"github.com/katzenpost/noiseshell_go/term"
-	"github.com/katzenpost/noiseshell_go/transport/all"
 )
 
 const (
 	name  = "noisesh"
-	use   = "noisesh [-46GNnqsTtVv] [-E log_file] [-F configfile] [-i identity] [-J destination] [-l login_name] [-o option] [-p port] [-W host:port] [user@]host [command ...]"
+	use   = "noisesh [-46GNnqsTtVv] [-E log_file] [-F configfile] [-i identity] [-J destination] [-l login_name] [-o option] [-p port] [-W host:port] [user@]host [command ...]\n  noisesh file <ls|get|put|rm|mkdir|stat> [-r] [flags] [user@]host[:path] [path ...]"
 	short = "remote shell over a Noise or PQ Noise handshake, ssh-compatible flags"
 	long  = `noisesh connects to a noiseshd and runs a shell or a command, with the ssh(1)
 flag subset that rsync, git, scp and sftp rely on. Flags are getopt-style:
@@ -46,7 +43,10 @@ stops at the destination and everything after it is the remote command.
 The destination names a [[host]] entry of $XDG_CONFIG_HOME/noisesh/config.toml
 or is a literal host[:port]; -p replaces the port. Acted on: -l -p -i -o
 SendEnv= -o StrictHostKeyChecking= -T -q -v -G -N -n -F. Other ssh flags
-are accepted and ignored with a warning under -v.`
+are accepted and ignored with a warning under -v.
+
+"noisesh file" is file mode (noisesh file --help): a host literally named
+"file" must be written user@file or file:port.`
 )
 
 var (
@@ -70,6 +70,21 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		var err error
 		code, err = client(cmd, args, stdin, stdout, stderr)
 		return err
+	}
+	// The file subcommand is dispatched here, on the first argument alone,
+	// so that a destination named "file" with a user@ prefix or a port still
+	// reaches the shell path; it is added to cobra for help and completion.
+	fileCmd := newFileCommand(stdin, stdout, stderr)
+	if len(args) > 0 && args[0] == fileCmdName && !(len(args) > 1 && (args[1] == "-h" || args[1] == "--help")) {
+		code, err := fileMain(args[1:], stdin, stdout, stderr)
+		if err != nil {
+			fmt.Fprintf(stderr, "%s %s: %v\n", name, fileCmdName, err)
+			return sshcompat.ExitConnectionError
+		}
+		return code
+	}
+	if len(args) > 0 && (args[0] == fileCmdName || args[0] == "completion" || args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd || args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
+		root.AddCommand(fileCmd)
 	}
 	root.SetArgs(args)
 	if err := root.Execute(); err != nil {
@@ -102,68 +117,12 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 	if inv.StdioForward != "" || inv.JumpHosts != "" || inv.Subsystem {
 		return sshcompat.ExitConnectionError, fmt.Errorf("-W, -J and -s: %w", errNotYet)
 	}
-	log := newLogger(stderr, inv)
-
-	cfgDir, err := config.ConfigDir()
+	t, err := prepare(inv, stderr)
 	if err != nil {
 		return sshcompat.ExitConnectionError, err
 	}
-	cfgPath := inv.ConfigFile
-	if cfgPath == "" {
-		cfgPath = filepath.Join(cfgDir, config.ClientConfigFile)
-	}
-	cfg, err := config.LoadClient(cfgPath)
-	if errors.Is(err, os.ErrNotExist) && inv.ConfigFile == "" {
-		cfg = &config.Client{}
-	} else if err != nil {
-		return sshcompat.ExitConnectionError, err
-	}
-	host := cfg.Resolve(inv.Host, inv.Port)
-	if host.Protocol == "" {
-		return sshcompat.ExitConnectionError, fmt.Errorf("%s: %w", inv.Host, errNoProtocol)
-	}
-	pf, err := config.LoadProtocolNamed(filepath.Join(cfgDir, config.ProtocolsDir), host.Protocol)
-	if err != nil {
-		return sshcompat.ExitConnectionError, err
-	}
-	proto := pf.Protocol
-	remoteUser := inv.User
-	if remoteUser == "" {
-		remoteUser = host.User
-	}
-	if remoteUser == "" {
-		remoteUser = localUser()
-	}
-	var identity noise.StaticKey
-	knownHostsPath := filepath.Join(cfgDir, config.KnownHostsFile)
-	agentKey, agentClose, agentFP, err := agentIdentity(inv, proto, host.Address, host.Identity, knownHostsPath)
-	if err != nil {
-		return sshcompat.ExitConnectionError, err
-	}
-	if agentKey != nil {
-		defer agentClose()
-		identity = agentKey
-		log.Debug("identity", "agent", agentFP)
-	} else {
-		paths, err := identityPaths(inv.Identities, host.Identity, proto.Scheme())
-		if err != nil {
-			return sshcompat.ExitConnectionError, err
-		}
-		id, idPath, err := loadIdentity(paths, proto.Scheme(), inv.PassphraseFD)
-		if err != nil {
-			return sshcompat.ExitConnectionError, err
-		}
-		identity = id
-		log.Debug("identity", "file", idPath)
-	}
-	policyName := defaultPolicy
-	if v := inv.OptionValues(optionStrictHostKeyChecking); len(v) > 0 {
-		policyName = v[len(v)-1]
-	}
-	policy, err := conn.ParsePolicy(policyName)
-	if err != nil {
-		return sshcompat.ExitConnectionError, err
-	}
+	defer t.close()
+	log, host := t.log, t.host
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -178,26 +137,12 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 	if wantTTY(inv, stdinIsTTY) {
 		ptyReq = ptyRequest(stdinFile)
 	}
-	share, err := controlMaster(inv)
-	if err != nil {
-		return sshcompat.ExitConnectionError, err
-	}
-	var sockPath string
-	if share {
-		if runtimeDir, err := config.RuntimeDir(); err == nil {
-			protoStr, _ := proto.String()
-			sockPath = master.SocketPath(runtimeDir, host.Address, remoteUser, protoStr)
-		} else {
-			log.Debug("connection sharing off", "reason", err)
-		}
-	}
 	// Thin client: a master already holds the connection.
-	if sockPath != "" && !inv.NoCommand && stdinFile != nil {
+	if !inv.NoCommand && stdinFile != nil {
 		outFile, okOut := stdout.(*os.File)
 		errFile, okErr := stderr.(*os.File)
 		if okOut && okErr {
-			if mc, err := master.Connect(sockPath); err == nil {
-				log.Debug("using connection master", "socket", sockPath)
+			if mc := t.masterClient(); mc != nil {
 				restore, resize := restoreNone, (<-chan channel.Winch)(nil)
 				if ptyReq != nil {
 					restore, resize = terminalSession(ctx, stdinFile)
@@ -208,23 +153,11 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 					return sshcompat.ExitConnectionError, err
 				}
 				return code, nil
-			} else if !errors.Is(err, master.ErrNoMaster) {
-				log.Warn("connection master unusable; connecting directly", "err", err)
 			}
 		}
 	}
 
-	c, err := conn.Dial(ctx, conn.DialOptions{
-		Registry:   all.Registry(),
-		Host:       host,
-		Protocol:   proto,
-		Identity:   identity,
-		User:       remoteUser,
-		KnownHosts: &conn.FileKnownHosts{Path: filepath.Join(cfgDir, config.KnownHostsFile)},
-		Policy:     policy,
-		Confirm:    confirmHostKey(),
-		Log:        log,
-	})
+	c, err := t.dial(ctx)
 	if err != nil {
 		return sshcompat.ExitConnectionError, err
 	}
@@ -234,13 +167,16 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 	}
 	// Become the master for later invocations of the same tuple.
 	var ms *master.Server
-	if sockPath != "" {
-		ms, err = master.Listen(sockPath)
+	if t.sockPath != "" {
+		ms, err = master.Listen(t.sockPath)
 		if err != nil {
 			log.Debug("not becoming connection master", "err", err)
 			ms = nil
 		} else {
-			log.Debug("connection master", "socket", sockPath)
+			log.Debug("connection master", "socket", t.sockPath)
+			ms.OpenFile = func(ctx context.Context) (io.ReadWriteCloser, error) {
+				return c.Mux.Open(ctx, channel.TypeFile, nil)
+			}
 			go ms.Serve(ctx, func(ctx context.Context, req master.Request, stdio session.Stdio, resize <-chan channel.Winch) (int, error) {
 				return session.Run(ctx, c.Mux, session.Request{Command: req.Command, Env: req.Env, PTY: req.PTY, Resize: resize}, stdio, log)
 			})

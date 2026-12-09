@@ -5,10 +5,10 @@ const (
 	// remote command runs, and for usage errors; rsync and git expect it.
 	ExitConnectionError = 255
 
-	// OpenSSH's getopt option string (ssh.c), split into the letters that
+	// OptNoArg and OptWithArg are OpenSSH's getopt option string (ssh.c), split into the letters that
 	// take no argument and the letters that take one.
-	optNoArg   = "1246ACGKMNTVXYZafgknqstvxy"
-	optWithArg = "BDEFIJLOPQRSWbceilmopw"
+	OptNoArg   = "1246ACGKMNTVXYZafgknqstvxy"
+	OptWithArg = "BDEFIJLOPQRSWbceilmopw"
 
 	// Long options noisesh adds beyond ssh for cobra conventions.
 	longVersion = "--version"

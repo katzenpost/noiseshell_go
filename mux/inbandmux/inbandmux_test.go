@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,10 +27,14 @@ type pipeConn struct {
 	net.Conn
 	caps   transport.Caps
 	writes atomic.Int64
+	delay  time.Duration // added to every Write: a slow transport
 }
 
 func (p *pipeConn) Write(b []byte) (int, error) {
 	p.writes.Add(1)
+	if p.delay > 0 {
+		time.Sleep(p.delay)
+	}
 	return p.Conn.Write(b)
 }
 func (p *pipeConn) Caps() transport.Caps { return p.caps }
@@ -188,6 +193,60 @@ func TestTimeBasedRekey(t *testing.T) {
 	}
 	if n := ma.rekeys.Load(); n < 5 {
 		t.Fatalf("%d rekeys in 250 ms at a 20 ms interval", n)
+	}
+}
+
+// TestWindowLimitedWritesFlush stresses the coalescer with writers that
+// keep exhausting the credit window against a slow reader on a slow
+// transport, with replies flowing back: every byte must arrive without any
+// later enqueue. The coalescer used to leave the remainder of a
+// full-record flush without a timer when the enqueue kicks had coalesced,
+// stranding the last frames of a transfer; the deterministic reproducer of
+// that is filemode.TestOverInbandmux, this test is the mux-level guard.
+func TestWindowLimitedWritesFlush(t *testing.T) {
+	ma, mb, conn, _ := pair(t, transport.Caps{RTTHint: time.Millisecond})
+	ca, cb := muxtest.OpenPair(t, ma, mb, "t")
+	conn.delay = time.Millisecond // a transport slower than the writer
+	const total = 6 << 20
+	got := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 100000)
+		n := 0
+		for n < total {
+			m, err := cb.Read(buf)
+			if err != nil {
+				got <- err
+				return
+			}
+			n += m
+			cb.Write(make([]byte, 16))         // a small reply per read, as a request/reply protocol would
+			time.Sleep(200 * time.Microsecond) // a slow consumer, so the window runs dry
+		}
+		got <- nil
+	}()
+	go io.Copy(io.Discard, ca) // the replies, whose consumption enqueues credit frames among the data
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			buf := make([]byte, 2*frame.MaxPayload+44)
+			for sent := 0; sent < total/8; sent += len(buf) {
+				if _, err := ca.Write(buf[:min(len(buf), total/8-sent)]); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	select {
+	case err := <-got:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(muxtest.Timeout):
+		t.Fatal("the last bytes never arrived: a flush was lost")
 	}
 }
 

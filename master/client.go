@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"syscall"
@@ -97,4 +98,55 @@ func (c *Client) Run(ctx context.Context, req Request, stdin, stdout, stderr *os
 		return ex.Code, errors.New(ex.Error)
 	}
 	return ex.Code, nil
+}
+
+// File asks the master for a file channel on its connection. The returned
+// stream carries the file protocol; closing it ends the channel.
+func (c *Client) File(ctx context.Context) (io.ReadWriteCloser, error) {
+	rec, err := encode(KindFile, struct{}{})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := c.c.Write(rec); err != nil {
+		c.c.Close()
+		return nil, err
+	}
+	// The master answers with one Exit record: an error, or code 0 after
+	// which the socket carries the file protocol.
+	stop := context.AfterFunc(ctx, func() { c.c.Close() })
+	rec, err = readRecord(c.c)
+	if err != nil {
+		stop()
+		c.c.Close()
+		return nil, fmt.Errorf("master: connection lost: %w", err)
+	}
+	kind, body, err := decode(rec)
+	if err != nil || kind != KindExit {
+		stop()
+		c.c.Close()
+		return nil, fmt.Errorf("%w: expected exit, got kind %d", ErrProtocol, kind)
+	}
+	var ex Exit
+	if err := decMode.Unmarshal(body, &ex); err != nil {
+		stop()
+		c.c.Close()
+		return nil, fmt.Errorf("%w: %v", ErrProtocol, err)
+	}
+	if ex.Error != "" {
+		stop()
+		c.c.Close()
+		return nil, errors.New(ex.Error)
+	}
+	return &fileStream{UnixConn: c.c, stop: stop}, nil
+}
+
+// fileStream is the master socket as a file channel.
+type fileStream struct {
+	*net.UnixConn
+	stop func() bool
+}
+
+func (f *fileStream) Close() error {
+	f.stop()
+	return f.UnixConn.Close()
 }

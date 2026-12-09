@@ -276,7 +276,6 @@ func (m *Mux) sendLoop() {
 		case <-m.kick:
 			m.mu.Lock()
 			full := m.pendBytes+arrayHeaderMax >= m.recordPlaintext
-			have := len(m.pending) > 0
 			m.mu.Unlock()
 			if full {
 				stopTimer()
@@ -285,13 +284,15 @@ func (m *Mux) sendLoop() {
 					return
 				}
 				lastFlush = time.Now()
-				// The partial rest stays pending; the kick that announced
-				// it may already have been consumed, so the clock must
-				// be armed for it here.
-				m.mu.Lock()
-				have = len(m.pending) > 0
-				m.mu.Unlock()
 			}
+			// Whatever is still pending (the remainder after full records,
+			// or frames enqueued while flushing, whose kick coalesced into
+			// this one) gets the timer; without this re-check a kick lost
+			// while flushing left a partial record stranded until the next
+			// enqueue.
+			m.mu.Lock()
+			have := len(m.pending) > 0
+			m.mu.Unlock()
 			if have && timer == nil {
 				next := time.Now().Add(m.collectionDelay)
 				if earliest := lastFlush.Add(m.interval); earliest.After(next) {

@@ -1,8 +1,8 @@
 # noisesh protocol specification
 
-Status: phase 3b draft, 2026-12-09. Sections 1 to 5 and 7 to 12 describe
-what the Go reference implementation puts on the wire and on disk today;
-sections 1 to 4 and 7 are fixed by test vectors. Section 6 is still open.
+Status: phase 4a draft, 2026-12-09. Sections 1 to 12 describe what the Go
+reference implementation puts on the wire and on disk today; sections 1
+to 4, 6 and 7 are fixed by test vectors.
 Sections 10 to 12 are local protocols, not on the network.
 Nothing is frozen until phase 6 (PLAN section 10). This directory is the language-neutral
 specification that `noiseshell_go`, `noiseshell_lean` and `noiseshell_rust`
@@ -345,8 +345,8 @@ suite, `mux/muxtest`.
 ## 5. Channels
 
 Channel types `session`, `file`, `direct_tcp`, `forwarded_tcp`; `session`
-requests are listed in section 4. `file` is phase 4, the forwarding types
-are phase 4, `echo_ack` is phase 5.
+requests are listed in section 4, `file` in section 6. The forwarding types
+are phase 4b, `echo_ack` is phase 5.
 
 ### 5.1 session
 
@@ -388,9 +388,185 @@ terminal. Reference: `term`, `session`.
 
 ## 6. File mode
 
-TODO. The 9P-style directory-handle-plus-component model, hello frame
-limits, request/reply kinds, attributes, error codes (PLAN section 3.4).
-Phase 4.
+File mode is a request/reply protocol on a `file` channel (opened by the
+client with empty `params`), designed from SFTP v3/v6, 9P2000.L and rsync
+(PLAN section 3.4, research/06). The channel's bytes, in each direction,
+are a sequence of frames:
+
+```
+frame = u32be length || CBOR      ; length <= MaxFrame = 256 KiB + 4096
+```
+
+```cddl
+request = {0: id, 1: op, ? 2: params}            ; client to server
+reply   = {0: id, 1: code, ? 2: msg, ? 3: result} ; server to client
+
+id     = uint .size 4        ; chosen by the client, matched by the reply
+op     = tstr                ; one of the operation names below
+code   = uint .size 4        ; 0 = ok; otherwise an error code (below)
+msg    = tstr                ; optional UTF-8 detail of an error
+params = {* uint => any}     ; per op, below
+result = {* uint => any}     ; per op, below
+```
+
+The server processes requests in the order received and may reply in any
+order; a client matches replies by `id` and may keep any number of
+requests outstanding (the Go client keeps 64 per transfer). Exactly one
+reply per request, except `tree`, which streams several replies with the
+same `id`, the last with `end_of_list`. The first frame the server sends,
+before any request, is the hello: a `reply` with `id` 0, `code` 0 and
+`result`:
+
+```cddl
+hello = {0: version: uint, 1: max_read: uint, 2: max_write: uint,
+         3: max_handles: uint, 4: ops: [* tstr], 5: attrs: [* uint],
+         ? 6: read_only: bool}
+```
+
+`version` is 1. A `read` of at most `max_read` bytes is complete unless it
+reaches the end of the file; a `write` of at most `max_write` bytes is
+complete; larger requests are `invalid_parameter`. `ops` lists the
+operations this server performs (its allow and deny lists and read-only
+mode applied); `attrs` the attribute keys it can provide. Defaults: 256 KiB,
+256 KiB, 1024 handles.
+
+### 6.1 Handles and names
+
+A handle is a `uint .size 4` naming an open file or directory on the
+server. Handle 0 is the permitted root directory and is open on every
+channel; it cannot be closed. `walk` and `openat` create handles: the
+client may name the id it wants (`handle` in the params; 0 and an id in use
+are `invalid_parameter`), so an `openat` and the `read`s on its handle can
+travel in one record, or omit it and let the server choose. `close` frees
+one. Up to `max_handles` may be open.
+
+Every operation that names a file names a **directory handle plus one
+component**: `name` is a non-empty UTF-8 string of at most 255 bytes that
+is not `.` or `..` and contains neither `/` nor NUL; anything else is
+`invalid_filename`. `walk` takes a list of at most 16 such components.
+Symlink targets (`symlinkat`, `readlinkat`) are content, not names: any
+string of at most 4096 bytes without NUL. The server never interprets a
+path string, never resolves `~`, and has no notion of a current
+directory; it resolves each component relative to the directory handle
+with `openat2(RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS)` on Linux,
+`O_RESOLVE_BENEATH` on FreeBSD, and `O_NOFOLLOW` elsewhere, so a symlink
+whose target lies outside the root fails (`permission_denied` where the
+lookup is constrained, `link_loop` where symlinks are never followed), and
+one whose target lies inside the root is followed only on Linux and
+FreeBSD. `stat` is `lstat`: a symlink reports itself. Only regular files
+and directories can be opened (`op_unsupported` otherwise).
+
+### 6.2 Attributes
+
+```cddl
+attrs = {1: type, ? 2: size: uint, ? 3: alloc: uint, ? 4: owner: tstr,
+         ? 5: group: tstr, ? 6: mode: uint, ? 7: atime: time, ? 8: mtime: time,
+         ? 9: ctime: time, ? 10: btime: time, ? 11: nlink: uint}
+type  = 1 regular / 2 directory / 3 symlink / 4 special / 5 unknown
+      / 6 socket / 7 char_device / 8 block_device / 9 fifo
+time  = [sec: int, nsec: uint]
+want  = uint .size 4         ; bit (1 << key) asks for that key
+```
+
+`type` is always present; every other key only when the request's `want`
+bit asked for it and the server has it (Linux has no `btime`). `mode` is
+the permission, setuid, setgid and sticky bits (0o7777). `alloc` is the
+allocation in bytes. `owner` and `group` are names, falling back to the
+decimal id. `size` and `mode` are the whole word of their kind on the
+server; the Go server never sends numeric ids.
+
+### 6.3 Operations
+
+Params and results, with `W` marking the operations the `writes` flag
+covers (refused with `write_protect` in read-only mode and absent from a
+read-only hello's `ops`; `openat` with any of `write`, `append`, `create`
+or `truncate` is refused the same way):
+
+```cddl
+walk       = {0: dir: handle, 1: names: [0*16 tstr], ? 2: handle}  => {0: handle}
+openat     = {0: dir, 1: name, 2: access, ? 3: mode: uint, ? 4: handle} => {0: handle}
+read       = {0: handle, 1: offset: uint .size 8, 2: len: uint .size 4} => {0: data: bstr, ? 1: eof: bool}
+write    W = {0: handle, 1: offset: uint .size 8, 2: data: bstr}   => {}
+close      = {0: handle}                                           => {}
+stat       = {0: dir, 1: name, 2: want}                            => {0: attrs}
+fstat      = {0: handle, ? 1: want}                                => {0: attrs}
+fsetstat W = {0: handle, 1: attrs}                                 => {}   ; mode, atime, mtime only
+readdir    = {0: handle, 1: want, ? 2: budget: uint}               => {0: entries: [* entry], ? 1: end_of_list: bool}
+mkdirat  W = {0: dir, 1: name, ? 2: mode: uint}                    => {}
+unlinkat W = {0: dir, 1: name, ? 2: flags: uint}                   => {}   ; flags 1 = remove a directory
+renameat W = {0: olddir, 1: oldname, 2: newdir, 3: newname}        => {}   ; rename(2): atomic replace
+linkat   W = {0: olddir, 1: oldname, 2: newdir, 3: newname}        => {}   ; hard link, no symlink following
+symlinkat W= {0: dir, 1: name, 2: target: tstr}                    => {}
+readlinkat = {0: dir, 1: name}                                     => {0: target: tstr}
+fsync    W = {0: handle}                                           => {}
+statvfs    = {0: handle}                                           => {0: bsize, 1: frsize, 2: blocks, 3: bfree, 4: bavail, 5: files, 6: ffree, 7: favail, 8: namemax}
+copy_data W= {0: src: handle, 1: srcoff: uint, 2: len: uint, 3: dst: handle, 4: dstoff: uint} => {0: n: uint}
+tree       = {0: dir, 1: depth: uint, 2: want, ? 3: budget: uint}  => stream of {0: entries: [* entry], ? 1: end_of_list: bool}
+
+entry  = {? 0: name: tstr, ? 1: components: [+ tstr], 2: attrs}   ; readdir fills name, tree fills components
+access = uint .size 4   ; 1 read, 2 write, 4 append, 8 create, 16 truncate, 32 excl, 64 directory, 128 nofollow
+```
+
+`walk` opens a directory handle for the components, each resolved beneath
+the previous (a missing component is `no_such_path`); an empty list
+duplicates `dir`. `openat` maps `access` onto `O_RDONLY`/`O_WRONLY`/
+`O_RDWR` plus the matching open flags; `mode` (default 0o666 before the
+umask) applies when creating. A `write` on an `append` handle ignores
+`offset`. `read` sets `eof` when the read reached the end of the file (the
+data may then be short or empty). `readdir` returns the next page of the
+handle's directory, entries with the attributes `want` names, until the
+encoded page reaches `budget` bytes (default 64 KiB, at most 1 MiB; at
+least one entry per page); the handle keeps the position, so the client
+calls again until `end_of_list`. `tree` lists the subtree under `dir` to
+`depth` levels (0 and values above 64 mean 64), parents before children,
+each entry's `components` relative to `dir`, paged like `readdir` and
+streamed as several replies; symlinks are listed and not followed, a
+subdirectory that cannot be opened is listed without its children.
+`copy_data` copies `len` bytes (0: to the end of `src`) on the server, with
+`copy_file_range` on Linux and a read/write loop elsewhere; overlapping
+ranges in one file and an `append` destination are `invalid_parameter`.
+`fsetstat` sets `mode`, `atime` and `mtime` from the given keys; any other
+key is `invalid_parameter`. `unlinkat` without the flag removes a
+non-directory, with it an empty directory.
+
+### 6.4 Error codes
+
+The SFTP v6 list, keeping its numbers (6 and 7, client-local there, are
+unassigned), plus two:
+
+```
+0 ok  1 eof  2 no_such_file  3 permission_denied  4 failure  5 bad_message
+8 op_unsupported  9 invalid_handle  10 no_such_path  11 file_already_exists
+12 write_protect  13 no_media  14 no_space  15 quota_exceeded  16 unknown_principal
+17 lock_conflict  18 dir_not_empty  19 not_a_directory  20 invalid_filename
+21 link_loop  22 cannot_delete  23 invalid_parameter  24 file_is_a_directory
+25 byte_range_lock_conflict  26 byte_range_lock_refused  27 delete_pending
+28 file_corrupt  29 owner_invalid  30 group_invalid  31 no_matching_byte_range_lock
+32 too_many_handles  33 op_denied
+```
+
+OS errors map by errno (`ENOENT` no_such_file, `EEXIST` file_already_exists,
+`ENOTEMPTY` dir_not_empty, `ENOTDIR`, `EISDIR`, `ELOOP`/`EMLINK` link_loop,
+`ENOSPC`, `EDQUOT`, `EROFS` write_protect, `EACCES`/`EPERM`
+permission_denied, `EINVAL` invalid_parameter, `ENAMETOOLONG`
+invalid_filename, else failure), with the errno text as `msg`. An unknown
+`op` is `op_unsupported`; undecodable `params` are `bad_message`; an
+operation on the server's deny list or off its allow list is `op_denied`.
+A frame the server cannot decode, or a reply to an unknown `id` at the
+client, is a protocol violation: the side that sees it closes the channel.
+
+### 6.5 Transfers (client behaviour)
+
+The Go client's `Get` and `Put` keep 64 requests in flight (research/06,
+sftp's default), 64 KiB each, write to `<name>.noisesh-part` and rename it
+over the target when the data is complete, set the target's mode and mtime
+from the source (`fsetstat` on put, the local calls on get), skip a target
+whose size and mtime already equal the source's, and resume a part file
+whose mtime equals the source's from its size; an interrupted transfer
+stamps the part with the source mtime for that purpose. `GetTree` issues
+one `tree` and then transfers 16 files at a time; `PutTree` walks the local
+tree. Reference: `filemode`; vectors in `filemode/testdata/vectors.json`.
+The empty success reply `{0: 12, 1: 0}` encodes as `00000005a2000c0100`.
 
 ## 7. Key file format
 
@@ -447,9 +623,9 @@ Reference: `keyfile`; vectors: `keyfile/testdata/vectors.json`.
 | Per-stream keys | same file, `stream_keys` | derived keys for stream ids 1, 2, 7, 2^32 in both directions |
 | Frames | section 4 | `ping`, `exec`, `exit_status` encodings |
 | Hello | section 2 | `{0: "d"}` |
-| File mode | | phase 4 |
+| File mode | `filemode/testdata/vectors.json` | hello, walk, openat, read, write, stat and readdir replies, tree page, renameat, symlinkat, copy_data, an error and the empty reply, as whole frames with their length prefix (section 6) |
 
-Regenerate with `go test ./keyfile ./noise -update`.
+Regenerate with `go test ./keyfile ./noise ./filemode -update`.
 
 ## 9. Client and server files
 
@@ -495,6 +671,21 @@ nor world writable, and the file must be a regular file; otherwise the
 file is ignored and the login refused. `<user>` must be a plain file name
 (no path separator, not starting with a dot) or it is treated as an
 unknown account. Reference: `conn.UserAuthorizer`, `conn.StrictModes`.
+
+`noiseshd.toml`'s `[file]` table confines file mode (section 6):
+
+```toml
+[file]
+root      = "~"            # "~" (the account's home, default), "~/<dir>", or an absolute path shared by all
+read_only = false          # refuse every writing operation (write_protect)
+allow     = []             # when set, the only operations served (op names of section 6.3)
+deny      = []             # operations refused first (op_denied)
+```
+
+The session role opens the root as the user when a file channel is opened
+and hands the descriptor to the file server; a root that cannot be opened
+refuses the channel (`open_err` code 2). Reference: `config.File`,
+`privsep.Session`.
 
 The host line an operator publishes and `noisesh-keygen host add` reads
 (PLAN section 6):

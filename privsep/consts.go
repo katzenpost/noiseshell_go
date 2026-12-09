@@ -20,6 +20,16 @@ const (
 	FlagHome      = "home"
 	FlagShell     = "shell"
 	FlagAcceptEnv = "accept-env"
+	// File-mode parameters of a session role: the resolved root and the
+	// [file] policy.
+	FlagFileRoot     = "file-root"
+	FlagFileReadOnly = "file-read-only"
+	FlagFileAllow    = "file-allow"
+	FlagFileDeny     = "file-deny"
+
+	// rejectNoFileRoot is the open_err message when the file root cannot
+	// be opened for the account.
+	rejectNoFileRoot = "file mode is not available for this account"
 
 	// ExtraFiles indices (the inherited descriptor is extraFileBase+index)
 	// for each role: the endowment the broker hands it.

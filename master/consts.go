@@ -28,6 +28,10 @@ const (
 	KindRequest uint8 = 1
 	KindWinch   uint8 = 2
 	KindExit    uint8 = 3
+	// KindFile asks the master for a file channel: no descriptors travel
+	// with it, and from the master's acknowledgement on the socket carries
+	// the file protocol (filemode) bytes in both directions.
+	KindFile uint8 = 4
 
 	// MaxMessage bounds one record.
 	MaxMessage = 64 * 1024

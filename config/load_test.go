@@ -149,3 +149,23 @@ func TestXDGDirs(t *testing.T) {
 		t.Fatalf("fallback %q", got)
 	}
 }
+
+func TestFileRoot(t *testing.T) {
+	s, err := DecodeServer(strings.NewReader(exampleServer + "\n[file]\nroot = \"~/pub\"\nread_only = true\ndeny = [\"tree\"]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.File.RootFor("/home/d") != "/home/d/pub" || !s.File.ReadOnly || len(s.File.Deny) != 1 {
+		t.Fatalf("%+v", s.File)
+	}
+	s, _ = DecodeServer(strings.NewReader(exampleServer))
+	if s.File.Root != DefaultFileRoot || s.File.RootFor("/home/d") != "/home/d" {
+		t.Fatalf("default root %+v", s.File)
+	}
+	if (&File{Root: "/srv/files"}).RootFor("/home/d") != "/srv/files" {
+		t.Fatal("absolute root")
+	}
+	if _, err := DecodeServer(strings.NewReader(exampleServer + "\n[file]\nroot = \"relative\"\n")); !errors.Is(err, ErrFileRoot) {
+		t.Fatalf("relative root: %v", err)
+	}
+}
