@@ -319,3 +319,38 @@ func TestHPQCKeysRebuild(t *testing.T) {
 		t.Fatal("nike public mismatch")
 	}
 }
+
+// TestSaveLoadLargestKEM checks a Classic McEliece key file (the largest
+// public key of any registered scheme) loads.
+func TestSaveLoadLargestKEM(t *testing.T) {
+	key, err := Generate(KindKEM, "mceliece8192128-X25519", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := Encrypt(key, []byte("x"), fastKDF, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "id")
+	if err := Save(path, f); err != nil {
+		t.Fatal(err)
+	}
+	pubPath, err := SavePublic(path, &f.Header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Decrypt(g, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(pubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParsePublicPEM(b); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -49,6 +49,8 @@ const (
 	// file, as OpenSSH does.
 	PublicSuffix = ".pub"
 
-	// maxPEMSize bounds a key file read from disk.
-	maxPEMSize = 64 * 1024
+	// maxPEMSize bounds a key file read from disk. A key file holds the
+	// public key in its header; the largest (mceliece8192128-X25519,
+	// 1357856 bytes) is about 1.8 MB in base64.
+	maxPEMSize = 8 << 20
 )
