@@ -12,6 +12,7 @@ import (
 
 	"github.com/katzenpost/noiseshell_go/channel"
 	"github.com/katzenpost/noiseshell_go/mux"
+	"github.com/katzenpost/noiseshell_go/sessionfsm"
 )
 
 // Request is what the client asks of the remote session.
@@ -106,30 +107,74 @@ func Run(ctx context.Context, m mux.Mux, req Request, stdio Stdio, log *slog.Log
 		ch.CloseWrite()
 	}
 
-	code, got := ExitNoStatus, false
-	for r := range ch.Requests() {
-		b, err := channel.DecodeRequest(r.Kind, r.Params)
-		if err != nil {
-			r.Reply(false, nil)
-			continue
+	drained := make(chan struct{})
+	go func() {
+		out.Wait()
+		close(drained)
+	}()
+	return wait(ch, drained, log)
+}
+
+// wait steps a sessionfsm.Client on the channel's requests, its close and
+// the end of its output, and returns the exit code once the channel has
+// closed and every byte of output was read.
+func wait(ch mux.Channel, drained <-chan struct{}, log *slog.Logger) (int, error) {
+	var c sessionfsm.Client
+	reqs := ch.Requests()
+	for {
+		var e sessionfsm.Event
+		var cur *mux.Request
+		select {
+		case r, ok := <-reqs:
+			if !ok {
+				// The channel is done on both sides.
+				reqs = nil
+				e.Kind = sessionfsm.PeerClosed
+				break
+			}
+			b, err := channel.DecodeRequest(r.Kind, r.Params)
+			if err != nil {
+				r.Reply(false, nil)
+				continue
+			}
+			switch b := b.(type) {
+			case *channel.ExitStatus:
+				e = sessionfsm.Event{Kind: sessionfsm.ExitReported, Exit: sessionfsm.Exit{Status: b.Status}}
+			case *channel.ExitSignal:
+				log.Debug("remote command died from signal", "signal", b.Signal, "core", b.CoreDumped)
+				e = sessionfsm.Event{Kind: sessionfsm.ExitReported, Exit: sessionfsm.Exit{Signal: b.Signal, CoreDumped: b.CoreDumped}}
+			default:
+				r.Reply(false, nil)
+				continue
+			}
+			cur = r
+		case <-drained:
+			drained = nil
+			e.Kind = sessionfsm.OutputDrained
 		}
-		switch b := b.(type) {
-		case *channel.ExitStatus:
-			code, got = int(b.Status), true
-			r.Reply(true, nil)
-		case *channel.ExitSignal:
-			code, got = ExitSignalBase+int(unix.SignalNum(signalPrefix+b.Signal)), true
-			log.Debug("remote command died from signal", "signal", b.Signal, "core", b.CoreDumped)
-			r.Reply(true, nil)
-		default:
-			r.Reply(false, nil)
+		var effs []sessionfsm.Effect
+		c, effs = c.Step(e)
+		for _, eff := range effs {
+			switch eff.Kind {
+			case sessionfsm.Reply:
+				if cur != nil {
+					cur.Reply(eff.OK, nil)
+				}
+			case sessionfsm.Return:
+				if !eff.OK {
+					return ExitNoStatus, ErrNoExitStatus
+				}
+				return exitCode(eff.Exit), nil
+			}
 		}
 	}
-	// Requests closed: the channel is done on both sides; drain the
-	// output that arrived before it.
-	out.Wait()
-	if !got {
-		return ExitNoStatus, ErrNoExitStatus
+}
+
+// exitCode is the local exit code for a remote exit: the status, or
+// ExitSignalBase plus the signal number.
+func exitCode(x sessionfsm.Exit) int {
+	if x.Signal != "" {
+		return ExitSignalBase + int(unix.SignalNum(signalPrefix+x.Signal))
 	}
-	return code, nil
+	return int(x.Status)
 }

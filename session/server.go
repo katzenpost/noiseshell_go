@@ -17,6 +17,7 @@ import (
 
 	"github.com/katzenpost/noiseshell_go/channel"
 	"github.com/katzenpost/noiseshell_go/mux"
+	"github.com/katzenpost/noiseshell_go/sessionfsm"
 )
 
 // ServerOptions configures Serve.
@@ -56,99 +57,161 @@ func logger(l *slog.Logger) *slog.Logger {
 	return l
 }
 
+// server runs one session. Its run loop is the only owner of the
+// lifecycle state: requests, process events and timers arrive as
+// messages, step a sessionfsm.Server and the loop executes the effects.
 type server struct {
 	ch   mux.Channel
 	opts ServerOptions
 	log  *slog.Logger
 	env  []string
 
-	cmd      *exec.Cmd
-	exited   chan struct{} // closed when the command and its output are done
-	exitFn   func()
-	exitOnce sync.Once
+	st      sessionfsm.Server
+	command string       // the exec string; empty for the shell
+	cur     *mux.Request // the request a Reply effect answers
+	cmd     *exec.Cmd
+	outputs []*os.File            // our read ends of the command's output
+	events  chan sessionfsm.Event // process and exit-report events
+	timer   <-chan time.Time      // the hangup grace period
+	tasks   sync.WaitGroup        // goroutines started for the command
 }
 
+// serverEvents bounds the events in flight: the exit, the drain and the
+// exit report's answer, each sent once.
+const serverEvents = 3
+
 func (s *server) run(ctx context.Context) error {
-	defer s.ch.Close()
-	var exitCh chan struct{}
-	for {
-		var req *mux.Request
-		var ok bool
+	s.events = make(chan sessionfsm.Event, serverEvents)
+	defer s.cleanup()
+	reqs := s.ch.Requests()
+	done := ctx.Done()
+	var err error
+	for s.st.Phase != sessionfsm.Done {
 		select {
-		case req, ok = <-s.ch.Requests():
-		case <-exitCh:
-			return s.finish()
-		case <-ctx.Done():
-			s.hangup()
-			return ctx.Err()
-		}
-		if !ok {
-			// The client closed the channel.
-			if s.cmd != nil {
-				s.hangup()
-				<-s.exited
+		case req, ok := <-reqs:
+			if !ok {
+				// The client closed the channel.
+				reqs = nil
+				s.step(ctx, sessionfsm.Event{Kind: sessionfsm.PeerClosed})
+				continue
 			}
-			return nil
+			s.handle(ctx, req)
+		case e := <-s.events:
+			s.step(ctx, e)
+		case <-done:
+			done, err = nil, ctx.Err()
+			s.step(ctx, sessionfsm.Event{Kind: sessionfsm.Cancelled})
+		case <-s.timer:
+			s.timer = nil
+			s.step(ctx, sessionfsm.Event{Kind: sessionfsm.HangupTimeout})
 		}
-		if err := s.handle(ctx, req); err != nil {
-			return err
-		}
-		if s.cmd != nil && exitCh == nil {
-			exitCh = s.exited
+	}
+	return err
+}
+
+// cleanup closes the channel and unblocks and waits for the command's
+// goroutines (output readers stay blocked if a grandchild holds a pipe).
+func (s *server) cleanup() {
+	s.ch.Close()
+	for _, f := range s.outputs {
+		f.Close()
+	}
+	s.tasks.Wait()
+}
+
+// step feeds the machine one event and executes its effects in order.
+func (s *server) step(ctx context.Context, e sessionfsm.Event) {
+	var effs []sessionfsm.Effect
+	s.st, effs = s.st.Step(e)
+	for _, eff := range effs {
+		switch eff.Kind {
+		case sessionfsm.StartProcess:
+			if err := s.start(ctx, s.command); err != nil {
+				s.log.Warn("start failed", "err", err)
+				s.step(ctx, sessionfsm.Event{Kind: sessionfsm.StartFailed})
+			} else {
+				s.step(ctx, sessionfsm.Event{Kind: sessionfsm.ProcessStarted})
+			}
+		case sessionfsm.Reply:
+			s.reply(eff.OK)
+		case sessionfsm.SendSignal:
+			err := s.signal(eff.Signal)
+			if eff.OK {
+				s.reply(err == nil)
+			}
+		case sessionfsm.StartTimer:
+			s.timer = time.After(HangupGrace)
+		case sessionfsm.CloseWrite:
+			s.ch.CloseWrite()
+		case sessionfsm.ReportExit:
+			s.reportExit(eff.Exit)
+		case sessionfsm.CloseChannel:
+			s.ch.Close()
+		case sessionfsm.Return:
 		}
 	}
 }
 
-// handle answers one request.
-func (s *server) handle(ctx context.Context, req *mux.Request) error {
+func (s *server) reply(ok bool) {
+	if s.cur != nil {
+		s.cur.Reply(ok, nil)
+		s.cur = nil
+	}
+}
+
+// signal delivers a signal named without the SIG prefix.
+func (s *server) signal(name string) error {
+	if s.cmd == nil || s.cmd.Process == nil {
+		return os.ErrProcessDone
+	}
+	sig := unix.SignalNum(signalPrefix + name)
+	if sig == 0 {
+		return fmt.Errorf("session: unknown signal %q", name)
+	}
+	return s.cmd.Process.Signal(sig)
+}
+
+// handle answers one request; exec, shell and signal go through the
+// machine.
+func (s *server) handle(ctx context.Context, req *mux.Request) {
 	body, err := channel.DecodeRequest(req.Kind, req.Params)
 	if err != nil {
 		s.log.Debug("bad request", "kind", req.Kind, "err", err)
-		return req.Reply(false, nil)
+		req.Reply(false, nil)
+		return
 	}
 	switch b := body.(type) {
 	case *channel.Env:
 		if s.opts.AcceptEnv != nil && s.opts.AcceptEnv(b.Name) && strings.IndexByte(b.Name, '=') < 0 {
 			s.env = append(s.env, b.Name+"="+b.Value)
-			return req.Reply(true, nil)
+			req.Reply(true, nil)
+			return
 		}
 		s.log.Debug("env refused", "name", b.Name)
-		return req.Reply(false, nil)
+		req.Reply(false, nil)
 	case *channel.Exec:
-		if s.cmd != nil {
-			return req.Reply(false, nil)
+		s.cur = req
+		if s.st.Phase == sessionfsm.Setup {
+			s.command = b.Command
 		}
-		if err := s.start(ctx, b.Command); err != nil {
-			s.log.Warn("exec failed", "err", err)
-			return req.Reply(false, nil)
-		}
-		return req.Reply(true, nil)
+		s.step(ctx, sessionfsm.Event{Kind: sessionfsm.StartRequested})
 	case *channel.Shell:
-		if s.cmd != nil {
-			return req.Reply(false, nil)
+		s.cur = req
+		if s.st.Phase == sessionfsm.Setup {
+			s.command = ""
 		}
-		if err := s.start(ctx, ""); err != nil {
-			s.log.Warn("shell failed", "err", err)
-			return req.Reply(false, nil)
-		}
-		return req.Reply(true, nil)
+		s.step(ctx, sessionfsm.Event{Kind: sessionfsm.StartRequested})
 	case *channel.Signal:
-		if s.cmd == nil || s.cmd.Process == nil {
-			return req.Reply(false, nil)
-		}
-		sig := unix.SignalNum(signalPrefix + b.Name)
-		if sig == 0 {
-			return req.Reply(false, nil)
-		}
-		err := s.cmd.Process.Signal(sig)
-		return req.Reply(err == nil, nil)
+		s.cur = req
+		s.step(ctx, sessionfsm.Event{Kind: sessionfsm.SignalRequested, Signal: b.Name})
 	case *channel.PTY, *channel.Winch, *channel.Subsystem:
 		// Phase 2b (pty, winch); subsystems are not defined in v1.
-		return req.Reply(false, nil)
+		req.Reply(false, nil)
 	default:
 		// exit_status and exit_signal only travel server to client.
-		return req.Reply(false, nil)
+		req.Reply(false, nil)
 	}
+	s.reply(false) // a request the machine left unanswered
 }
 
 // shell returns the shell to run commands with.
@@ -184,7 +247,9 @@ func (s *server) childEnv() []string {
 }
 
 // start launches the command (or the shell when command is empty) with its
-// three standard streams piped to the channel.
+// three standard streams on pipes: client data to stdin, stdout to data,
+// stderr to extended data. ProcessExited and OutputDrained arrive as
+// events.
 func (s *server) start(ctx context.Context, command string) error {
 	var cmd *exec.Cmd
 	if command == "" {
@@ -194,81 +259,114 @@ func (s *server) start(ctx context.Context, command string) error {
 	}
 	cmd.Env = s.childEnv()
 	cmd.Dir, _ = os.UserHomeDir()
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return err
+	var p [3][2]*os.File // stdin, stdout, stderr: read and write ends
+	for i := range p {
+		r, w, err := os.Pipe()
+		if err != nil {
+			closeAll(p[:i])
+			return err
+		}
+		p[i] = [2]*os.File{r, w}
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return err
-	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = p[0][0], p[1][1], p[2][1]
 	if err := cmd.Start(); err != nil {
+		closeAll(p[:])
 		return err
 	}
+	// The child has its ends; ours are the other three.
+	p[0][0].Close()
+	p[1][1].Close()
+	p[2][1].Close()
 	s.log.Debug("started", "command", command, "pid", cmd.Process.Pid)
 	s.cmd = cmd
-	s.exited = make(chan struct{})
+	stdin, stdout, stderr := p[0][1], p[1][0], p[2][0]
+	s.outputs = []*os.File{stdout, stderr}
+	s.watch(cmd)
 	var out sync.WaitGroup
 	out.Add(2)
+	s.tasks.Add(3)
 	go func() {
+		defer s.tasks.Done()
 		defer out.Done()
-		io.Copy(s.ch, stdout)
+		drain(s.ch, stdout)
 	}()
 	go func() {
+		defer s.tasks.Done()
 		defer out.Done()
-		io.Copy(s.ch.Stderr(), stderr)
+		drain(s.ch.Stderr(), stderr)
 	}()
+	go func() {
+		defer s.tasks.Done()
+		out.Wait()
+		s.events <- sessionfsm.Event{Kind: sessionfsm.OutputDrained}
+	}()
+	s.tasks.Add(1)
 	go func() {
 		// Client stdin to the child; eof from the client closes the pipe.
+		defer s.tasks.Done()
 		io.Copy(stdin, s.ch)
 		stdin.Close()
 	}()
-	go func() {
-		out.Wait()
-		cmd.Wait()
-		close(s.exited)
-	}()
 	return nil
 }
 
-// hangup asks the child to stop when the client is gone.
-func (s *server) hangup() {
-	if s.cmd == nil || s.cmd.Process == nil {
-		return
-	}
-	s.cmd.Process.Signal(syscall.SIGHUP)
-	select {
-	case <-s.exited:
-	case <-time.After(HangupGrace):
-		s.cmd.Process.Kill()
+// watch reports the command's exit as an event.
+func (s *server) watch(cmd *exec.Cmd) {
+	s.tasks.Add(1)
+	go func() {
+		defer s.tasks.Done()
+		cmd.Wait()
+		s.events <- sessionfsm.Event{Kind: sessionfsm.ProcessExited, Exit: exitOf(cmd.ProcessState)}
+	}()
+}
+
+// drain copies the command's output to the channel and, once the channel
+// will take no more, keeps reading so the command never blocks on a full
+// pipe.
+func drain(w io.Writer, r io.Reader) {
+	io.Copy(w, r)
+	io.Copy(io.Discard, r)
+}
+
+func closeAll(ps [][2]*os.File) {
+	for _, p := range ps {
+		for _, f := range p {
+			if f != nil {
+				f.Close()
+			}
+		}
 	}
 }
 
-// finish reports the exit and ends the channel.
-func (s *server) finish() error {
-	s.ch.CloseWrite()
-	ctx, cancel := context.WithTimeout(context.Background(), HangupGrace)
-	defer cancel()
-	ps := s.cmd.ProcessState
-	var body channel.Body
+// exitOf is the wire form of how a process ended.
+func exitOf(ps *os.ProcessState) sessionfsm.Exit {
 	if ws, ok := ps.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-		body = &channel.ExitSignal{Signal: signalName(ws.Signal()), CoreDumped: ws.CoreDump()}
-	} else {
-		body = &channel.ExitStatus{Status: uint32(ps.ExitCode())}
+		return sessionfsm.Exit{Signal: signalName(ws.Signal()), CoreDumped: ws.CoreDump()}
 	}
+	return sessionfsm.Exit{Status: uint32(ps.ExitCode())}
+}
+
+// reportExit sends exit_status or exit_signal and reports ExitAcked when
+// the client answers or the wait ends.
+func (s *server) reportExit(x sessionfsm.Exit) {
+	var body channel.Body = &channel.ExitStatus{Status: x.Status}
+	if x.Signal != "" {
+		body = &channel.ExitSignal{Signal: x.Signal, CoreDumped: x.CoreDumped}
+	}
+	s.log.Debug("exited", "status", x.String())
 	params, err := channel.EncodeRequest(body)
 	if err != nil {
-		return err
+		s.events <- sessionfsm.Event{Kind: sessionfsm.ExitAcked}
+		return
 	}
-	s.log.Debug("exited", "status", fmt.Sprint(body))
-	if _, _, err := s.ch.Request(ctx, body.RequestKind(), params); err != nil && !errors.Is(err, mux.ErrClosed) {
-		return err
-	}
-	return nil
+	s.tasks.Add(1)
+	go func() {
+		defer s.tasks.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), HangupGrace)
+		defer cancel()
+		s.ch.Request(ctx, body.RequestKind(), params)
+		s.events <- sessionfsm.Event{Kind: sessionfsm.ExitAcked}
+	}()
 }
 
 // signalName is the wire spelling of a signal: Go's name without SIG.
