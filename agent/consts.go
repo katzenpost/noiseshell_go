@@ -24,6 +24,12 @@ const (
 	MaxMessage = 32 << 20
 	// SocketMode is the agent socket's permission bits: owner only.
 	SocketMode = 0o600
+	// MaxConns bounds the client connections served at once. Each may
+	// hold up to MaxMessage of request in memory, so the cap bounds what
+	// a flood of connections (necessarily from our own uid, which every
+	// connection is checked for) can pin. A client past it is closed
+	// unanswered.
+	MaxConns = 32
 
 	// Operation codes on the wire.
 	opList      uint8 = 1

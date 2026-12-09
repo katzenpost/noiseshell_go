@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 
@@ -119,7 +121,9 @@ func writeMessage(w io.Writer, v any) error {
 	return err
 }
 
-// readMessage reads one length-prefixed CBOR value into v.
+// readMessage reads one length-prefixed CBOR value into v. The body buffer
+// grows with the bytes that actually arrive rather than being allocated at
+// the announced length, so a length prefix alone pins no memory.
 func readMessage(r io.Reader, v any) error {
 	var hdr [4]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
@@ -129,9 +133,12 @@ func readMessage(r io.Reader, v any) error {
 	if n == 0 || n > MaxMessage {
 		return fmt.Errorf("agent: message length %d", n)
 	}
-	b := make([]byte, n)
-	if _, err := io.ReadFull(r, b); err != nil {
+	var buf bytes.Buffer
+	if _, err := io.CopyN(&buf, r, int64(n)); err != nil {
+		if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
 		return err
 	}
-	return decMode.Unmarshal(b, v)
+	return decMode.Unmarshal(buf.Bytes(), v)
 }

@@ -35,16 +35,19 @@ type Client struct {
 	path string
 }
 
-// Dial connects to the agent at path.
+// Dial connects to the agent at path. An agent whose process runs as
+// another uid is ErrForeignAgent and never used.
 func Dial(path string) (*Client, error) {
 	c, err := net.DialTimeout("unix", path, dialTimeout)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, ErrNoAgent
-		}
 		return nil, ErrNoAgent
 	}
-	return &Client{c: c.(*net.UnixConn), path: path}, nil
+	uc := c.(*net.UnixConn)
+	if err := checkPeer(uc); err != nil {
+		uc.Close()
+		return nil, err
+	}
+	return &Client{c: uc, path: path}, nil
 }
 
 // Close ends the connection.

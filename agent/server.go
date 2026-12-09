@@ -3,55 +3,41 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
-	"os"
-	"path/filepath"
 	"time"
+
+	"github.com/katzenpost/noiseshell_go/unixsock"
 )
 
 // Server is the agent daemon: it listens on a unix socket and serves the
 // identity store. It never writes private key material onto the socket.
 type Server struct {
 	store *Store
-	l     *net.UnixListener
+	l     *unixsock.Listener
 	path  string
 	log   *slog.Logger
+	slots chan struct{} // one token per served connection, MaxConns in all
 }
 
-// Listen binds the agent socket at path (0600), removing a stale one.
+// Listen binds the agent socket at path (SocketMode) through
+// unixsock.Listen: the agent holds the flock on path+".lock" for its whole
+// life, so a second agent is ErrAgentRunning, and a socket file left by an
+// agent that died is unlinked only while holding the lock and only after a
+// connect to it fails.
 func Listen(path string, store *Store, log *slog.Logger) (*Server, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
+	l, err := unixsock.Listen(path, SocketMode)
+	if errors.Is(err, unixsock.ErrInUse) {
+		return nil, fmt.Errorf("%w: %s", ErrAgentRunning, path)
 	}
-	if _, err := os.Stat(path); err == nil {
-		if alive(path) {
-			return nil, errors.New("agent: another agent owns " + path)
-		}
-		os.Remove(path)
-	}
-	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
 		return nil, err
 	}
-	l.SetUnlinkOnClose(true)
-	if err := os.Chmod(path, SocketMode); err != nil {
-		l.Close()
-		return nil, err
-	}
-	return &Server{store: store, l: l, path: path, log: log}, nil
-}
-
-func alive(path string) bool {
-	c, err := net.DialTimeout("unix", path, time.Second)
-	if err != nil {
-		return false
-	}
-	c.Close()
-	return true
+	return &Server{store: store, l: l, path: path, log: log, slots: make(chan struct{}, MaxConns)}, nil
 }
 
 // Path is the socket path.
@@ -61,6 +47,7 @@ func (s *Server) Path() string { return s.path }
 // timer. It zeroes the store on return.
 func (s *Server) Serve(ctx context.Context) error {
 	defer s.store.Close()
+	defer s.l.Close()
 	go func() {
 		<-ctx.Done()
 		s.l.Close()
@@ -91,9 +78,22 @@ func (s *Server) reapLoop(ctx context.Context) {
 	}
 }
 
-// serveConn answers requests on one client connection.
+// serveConn answers requests on one client connection: only a peer of the
+// agent's own uid, and only while fewer than MaxConns are being served (a
+// client past the cap is closed unanswered).
 func (s *Server) serveConn(c *net.UnixConn) {
 	defer c.Close()
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	default:
+		s.log.Warn("refused a client", "reason", "too many connections", "max", MaxConns)
+		return
+	}
+	if err := checkPeer(c); err != nil {
+		s.log.Warn("refused a client", "reason", err)
+		return
+	}
 	for {
 		var req request
 		if err := readMessage(c, &req); err != nil {
