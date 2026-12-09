@@ -23,6 +23,11 @@ import (
 	"github.com/katzenpost/noiseshell_go/transport/socks/sockstest"
 )
 
+// runtimeDir is XDG_RUNTIME_DIR for every client run: a short path (unix
+// socket names are limited) created by TestMain for the connection
+// master sockets.
+var runtimeDir string
+
 // Binaries built once by TestMain.
 var bins struct {
 	dir                       string
@@ -50,6 +55,10 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	bins.dir = dir
+	if runtimeDir, err = os.MkdirTemp("/tmp", "nsrt"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	bins.noisesh = filepath.Join(dir, "noisesh")
 	bins.noiseshd = filepath.Join(dir, "noiseshd")
 	bins.keygen = filepath.Join(dir, "noisesh-keygen")
@@ -62,6 +71,7 @@ func TestMain(m *testing.M) {
 	}
 	code := m.Run()
 	os.RemoveAll(dir)
+	os.RemoveAll(runtimeDir)
 	os.Exit(code)
 }
 
@@ -127,6 +137,9 @@ func keygenStdin(t *testing.T, cfgHome, dataHome, stdin string, args ...string) 
 // xdgEnv is a minimal environment with the XDG homes set.
 func xdgEnv(cfgHome, dataHome string) []string {
 	env := []string{"XDG_CONFIG_HOME=" + cfgHome, "XDG_DATA_HOME=" + dataHome, "SHELL=/bin/sh"}
+	if runtimeDir != "" {
+		env = append(env, "XDG_RUNTIME_DIR="+runtimeDir)
+	}
 	for _, k := range []string{"HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "GOCACHE", "GOPATH", "GOMODCACHE", "GOFLAGS", "GOTOOLCHAIN", "GOPROXY", "CGO_ENABLED", "HIGHCTIDH_PORTABLE", "CC", "CGO_LDFLAGS", "CGO_CFLAGS"} {
 		if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)

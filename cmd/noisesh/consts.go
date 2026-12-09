@@ -28,3 +28,11 @@ const (
 	promptHostKey    = "The authenticity of host %s cannot be established.\n%s key fingerprint is %s.\nAre you sure you want to continue connecting (yes/no)? "
 	answerYes        = "yes"
 )
+
+// Terminal defaults when a pty is forced (-tt) without a local terminal.
+const (
+	defaultCols = 80
+	defaultRows = 24
+	// optionControlMaster is the -o key for connection sharing.
+	optionControlMaster = "ControlMaster"
+)

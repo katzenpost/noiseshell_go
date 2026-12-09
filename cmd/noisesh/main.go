@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"os/user"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -24,8 +25,10 @@ import (
 	"github.com/katzenpost/noiseshell_go/conn"
 	"github.com/katzenpost/noiseshell_go/internal/cli"
 	"github.com/katzenpost/noiseshell_go/internal/version"
+	"github.com/katzenpost/noiseshell_go/master"
 	"github.com/katzenpost/noiseshell_go/session"
 	"github.com/katzenpost/noiseshell_go/sshcompat"
+	"github.com/katzenpost/noiseshell_go/term"
 	"github.com/katzenpost/noiseshell_go/transport/all"
 )
 
@@ -149,6 +152,53 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	// Terminal and connection-sharing decisions, before anything prompts.
+	stdinFile, _ := stdin.(*os.File)
+	if inv.StdinNull {
+		stdin, stdinFile = nil, nil
+	}
+	stdinIsTTY := stdinFile != nil && term.IsTerminal(int(stdinFile.Fd()))
+	var ptyReq *channel.PTY
+	if wantTTY(inv, stdinIsTTY) {
+		ptyReq = ptyRequest(stdinFile)
+	}
+	share, err := controlMaster(inv)
+	if err != nil {
+		return sshcompat.ExitConnectionError, err
+	}
+	var sockPath string
+	if share {
+		if runtimeDir, err := config.RuntimeDir(); err == nil {
+			protoStr, _ := proto.String()
+			sockPath = master.SocketPath(runtimeDir, host.Address, remoteUser, protoStr)
+		} else {
+			log.Debug("connection sharing off", "reason", err)
+		}
+	}
+	// Thin client: a master already holds the connection.
+	if sockPath != "" && !inv.NoCommand && stdinFile != nil {
+		outFile, okOut := stdout.(*os.File)
+		errFile, okErr := stderr.(*os.File)
+		if okOut && okErr {
+			if mc, err := master.Connect(sockPath); err == nil {
+				log.Debug("using connection master", "socket", sockPath)
+				restore, resize := restoreNone, (<-chan channel.Winch)(nil)
+				if ptyReq != nil {
+					restore, resize = terminalSession(ctx, stdinFile)
+				}
+				defer restore()
+				code, err := mc.Run(ctx, master.Request{Command: inv.Command, Env: sendEnv(inv), PTY: ptyReq}, stdinFile, outFile, errFile, resize)
+				if err != nil {
+					return sshcompat.ExitConnectionError, err
+				}
+				return code, nil
+			} else if !errors.Is(err, master.ErrNoMaster) {
+				log.Warn("connection master unusable; connecting directly", "err", err)
+			}
+		}
+	}
+
 	c, err := conn.Dial(ctx, conn.DialOptions{
 		Registry:   all.Registry(),
 		Host:       host,
@@ -167,22 +217,64 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 	if c.HostKeyNew && !inv.Quiet {
 		fmt.Fprintf(stderr, "Warning: permanently added %s to the list of known hosts.\n", host.Address)
 	}
+	// Become the master for later invocations of the same tuple.
+	var ms *master.Server
+	if sockPath != "" {
+		ms, err = master.Listen(sockPath)
+		if err != nil {
+			log.Debug("not becoming connection master", "err", err)
+			ms = nil
+		} else {
+			log.Debug("connection master", "socket", sockPath)
+			go ms.Serve(ctx, func(ctx context.Context, req master.Request, stdio session.Stdio, resize <-chan channel.Winch) (int, error) {
+				return session.Run(ctx, c.Mux, session.Request{Command: req.Command, Env: req.Env, PTY: req.PTY, Resize: resize}, stdio, log)
+			})
+			defer ms.Close()
+		}
+	}
+	waitMaster := func() {
+		if ms != nil {
+			ms.WaitIdle(ctx)
+		}
+	}
 	if inv.NoCommand {
 		<-ctx.Done()
 		return 0, nil
 	}
-	req := session.Request{Command: inv.Command, Env: sendEnv(inv)}
-	if stdin == nil || inv.StdinNull {
-		stdin = nil
+	req := session.Request{Command: inv.Command, Env: sendEnv(inv), PTY: ptyReq}
+	restore := restoreNone
+	if ptyReq != nil {
+		restore, req.Resize = terminalSession(ctx, stdinFile)
 	}
 	code, err := session.Run(ctx, c.Mux, req, session.Stdio{Stdin: stdin, Stdout: stdout, Stderr: stderr}, log)
+	restore()
 	if err != nil {
 		if ctx.Err() != nil {
 			return sshcompat.ExitConnectionError, ctx.Err()
 		}
 		return sshcompat.ExitConnectionError, err
 	}
+	waitMaster()
 	return code, nil
+}
+
+// restoreNone is the terminal restore function when nothing was changed.
+func restoreNone() {}
+
+// controlMaster reads -o ControlMaster: auto or yes (default) share, no
+// does not.
+func controlMaster(inv *sshcompat.Invocation) (bool, error) {
+	v := inv.OptionValues(optionControlMaster)
+	if len(v) == 0 {
+		return true, nil
+	}
+	switch strings.ToLower(v[len(v)-1]) {
+	case master.ValueAuto, master.ValueYes:
+		return true, nil
+	case master.ValueNo:
+		return false, nil
+	}
+	return false, fmt.Errorf("%w: ControlMaster must be auto, yes or no", sshcompat.ErrUsage)
 }
 
 // sendEnv collects -o SendEnv=NAME values that are set locally. Patterns
