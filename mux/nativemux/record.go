@@ -76,6 +76,7 @@ type recordWriter struct {
 	sent          int
 	lastRekey     time.Time
 	rekeyInterval time.Duration
+	closed        bool // reset was called; the cipher state is gone
 }
 
 func newRecordWriter(w interface{ Write([]byte) (int, error) }, cs *noise.CipherState, interval time.Duration) *recordWriter {
@@ -97,6 +98,9 @@ func (rw *recordWriter) send(frames ...frame.Frame) error {
 	}
 	rw.mu.Lock()
 	defer rw.mu.Unlock()
+	if rw.closed {
+		return mux.ErrClosed
+	}
 	rw.sent += size
 	rekey := false
 	if rw.sent >= RekeyAfterBytes || time.Since(rw.lastRekey) >= rw.rekeyInterval {
@@ -126,7 +130,10 @@ func (rw *recordWriter) send(frames ...frame.Frame) error {
 
 func (rw *recordWriter) reset() {
 	rw.mu.Lock()
-	rw.cs.Reset()
+	if !rw.closed {
+		rw.closed = true
+		rw.cs.Reset()
+	}
 	rw.mu.Unlock()
 }
 
