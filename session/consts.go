@@ -13,6 +13,17 @@ const (
 	// when the client closes the channel first.
 	HangupGrace = time.Second
 
+	// OutputDrainGrace is how long after the command exits the server
+	// waits for its output to end before it stops waiting for EOF: a
+	// background descendant can hold the pipes open indefinitely. After
+	// it, output is still taken until it pauses for OutputIdle, then the
+	// exit is reported.
+	OutputDrainGrace = time.Second
+	OutputIdle       = 100 * time.Millisecond
+
+	// drainBuffer is the read size for the command's output.
+	drainBuffer = 32 << 10
+
 	// ExitNoStatus is returned by Run when the channel ended without an
 	// exit_status or exit_signal: ssh's 255.
 	ExitNoStatus = 255

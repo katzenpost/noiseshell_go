@@ -42,6 +42,10 @@ type Stdio struct {
 // Run executes req on m and returns the remote exit code: the exit_status,
 // or ExitSignalBase plus the signal number for exit_signal. The error is
 // ErrNoExitStatus (with ExitNoStatus) when the channel ended first.
+// If ctx ends while the command runs, Run closes the channel and returns
+// ctx.Err() at once. A goroutine copying stdio.Stdin that is blocked in
+// Read stays until that Read returns (for os.Stdin: input or process
+// exit); its next Write fails and it ends.
 func Run(ctx context.Context, m mux.Mux, req Request, stdio Stdio, log *slog.Logger) (int, error) {
 	log = logger(log)
 	ch, err := m.Open(ctx, channel.TypeSession, nil)
@@ -112,13 +116,13 @@ func Run(ctx context.Context, m mux.Mux, req Request, stdio Stdio, log *slog.Log
 		out.Wait()
 		close(drained)
 	}()
-	return wait(ch, drained, log)
+	return wait(ctx, ch, drained, log)
 }
 
 // wait steps a sessionfsm.Client on the channel's requests, its close and
 // the end of its output, and returns the exit code once the channel has
 // closed and every byte of output was read.
-func wait(ch mux.Channel, drained <-chan struct{}, log *slog.Logger) (int, error) {
+func wait(ctx context.Context, ch mux.Channel, drained <-chan struct{}, log *slog.Logger) (int, error) {
 	var c sessionfsm.Client
 	reqs := ch.Requests()
 	for {
@@ -151,6 +155,8 @@ func wait(ch mux.Channel, drained <-chan struct{}, log *slog.Logger) (int, error
 		case <-drained:
 			drained = nil
 			e.Kind = sessionfsm.OutputDrained
+		case <-ctx.Done():
+			e.Kind = sessionfsm.Cancelled
 		}
 		var effs []sessionfsm.Effect
 		c, effs = c.Step(e)
@@ -160,7 +166,14 @@ func wait(ch mux.Channel, drained <-chan struct{}, log *slog.Logger) (int, error
 				if cur != nil {
 					cur.Reply(eff.OK, nil)
 				}
+			case sessionfsm.CloseChannel:
+				// Local close: readers see EOF, so the output copiers end,
+				// and the stdin copier's next write fails.
+				ch.Close()
 			case sessionfsm.Return:
+				if e.Kind == sessionfsm.Cancelled {
+					return ExitNoStatus, ctx.Err()
+				}
 				if !eff.OK {
 					return ExitNoStatus, ErrNoExitStatus
 				}

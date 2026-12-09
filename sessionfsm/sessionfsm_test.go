@@ -50,7 +50,7 @@ var serverMatrix = []struct {
 	{"running", []EventKind{StartRequested, ProcessStarted}, map[EventKind]string{
 		StartRequested:  "running|reply(false)",
 		SignalRequested: "running|signal(INT,reply)",
-		ProcessExited:   "running exited(status 3)|",
+		ProcessExited:   "running exited(status 3)|draintimer",
 		OutputDrained:   "running drained|",
 		PeerClosed:      "hangup|signal(HUP) timer",
 		Cancelled:       "hangup|signal(HUP) timer",
@@ -59,6 +59,7 @@ var serverMatrix = []struct {
 		StartRequested:  "running exited(status 3)|reply(false)",
 		SignalRequested: "running exited(status 3)|reply(false)",
 		OutputDrained:   "reporting exited(status 3) drained|closewrite report(status 3)",
+		DrainTimeout:    "running exited(status 3)|closeoutput",
 		PeerClosed:      "done exited(status 3)|close return",
 		Cancelled:       "done exited(status 3)|close return",
 	}},
@@ -178,6 +179,8 @@ func TestClient(t *testing.T) {
 		{"second exit refused", []Event{exit, exit, event(OutputDrained), event(PeerClosed)}, "reply(true) reply(false) return(signal TERM)"},
 		{"close without exit", []Event{event(OutputDrained), event(PeerClosed)}, "return"},
 		{"exit after done", []Event{event(OutputDrained), event(PeerClosed), exit}, "return reply(false)"},
+		{"cancelled while waiting", []Event{event(OutputDrained), event(Cancelled), event(PeerClosed)}, "close return"},
+		{"cancelled after the exit", []Event{exit, event(Cancelled)}, "reply(true) close return(signal TERM)"},
 		{"server events ignored", []Event{event(ProcessExited), event(HangupTimeout), event(OutputDrained), event(PeerClosed)}, "return"},
 	} {
 		var c Client

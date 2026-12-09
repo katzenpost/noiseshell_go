@@ -83,18 +83,21 @@ const (
 	ExitAcked
 	// PeerClosed: the channel closed under us (both).
 	PeerClosed
-	// Cancelled: the server's context ended (Server).
+	// Cancelled: the context ended (Server: the server's; Client: Run's).
 	Cancelled
 	// HangupTimeout: the grace period after SIGHUP is over (Server).
 	HangupTimeout
 	// ExitReported: an exit_status or exit_signal request, Event.Exit
 	// (Client).
 	ExitReported
+	// DrainTimeout: the output drain grace after the exit is over
+	// (Server).
+	DrainTimeout
 
-	numEventKinds = int(ExitReported)
+	numEventKinds = int(DrainTimeout)
 )
 
-var eventNames = [...]string{"", "StartRequested", "ProcessStarted", "StartFailed", "SignalRequested", "ProcessExited", "OutputDrained", "ExitAcked", "PeerClosed", "Cancelled", "HangupTimeout", "ExitReported"}
+var eventNames = [...]string{"", "StartRequested", "ProcessStarted", "StartFailed", "SignalRequested", "ProcessExited", "OutputDrained", "ExitAcked", "PeerClosed", "Cancelled", "HangupTimeout", "ExitReported", "DrainTimeout"}
 
 // String implements fmt.Stringer.
 func (k EventKind) String() string {
@@ -145,9 +148,17 @@ const (
 	// Return: the session is over (Client: with Effect.Exit if
 	// Effect.OK, else without an exit status).
 	Return
+	// StartDrainTimer: report DrainTimeout after the output drain grace.
+	// The command exited but something (a background descendant) may
+	// hold its output open.
+	StartDrainTimer
+	// CloseOutput: stop waiting for the output to end: take what is
+	// buffered and whatever keeps arriving without a pause, then treat
+	// the output as ended, so OutputDrained follows.
+	CloseOutput
 )
 
-var effectNames = [...]string{"", "start", "reply", "signal", "timer", "closewrite", "report", "close", "return"}
+var effectNames = [...]string{"", "start", "reply", "signal", "timer", "closewrite", "report", "close", "return", "draintimer", "closeoutput"}
 
 // Effect is one output.
 type Effect struct {
@@ -253,7 +264,15 @@ func (s Server) Step(e Event) (Server, []Effect) {
 			return s, nil
 		}
 		s.Exited, s.Exit = true, e.Exit
+		if s.Phase == Running && !s.Drained {
+			return s, []Effect{{Kind: StartDrainTimer}}
+		}
 		return s.settle()
+	case DrainTimeout:
+		if s.Phase != Running || !s.Exited || s.Drained {
+			return s, nil
+		}
+		return s, []Effect{{Kind: CloseOutput}}
 	case OutputDrained:
 		if s.Drained || (s.Phase != Running && s.Phase != Hangup) {
 			return s, nil
@@ -354,6 +373,11 @@ func (c Client) Step(e Event) (Client, []Effect) {
 		c.Drained = true
 	case PeerClosed:
 		c.Closed = true
+	case Cancelled:
+		// The caller gave up: close the channel and return now, without
+		// waiting for the output or the exit status.
+		c.Done = true
+		return c, []Effect{{Kind: CloseChannel}, {Kind: Return, OK: c.Got, Exit: c.Exit}}
 	default:
 		return c, nil
 	}

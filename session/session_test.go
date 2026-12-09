@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -8,6 +9,8 @@ import (
 	"io"
 	"net"
 	"os/exec"
+	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -193,3 +196,100 @@ func TestClientCloseHangsUpChild(t *testing.T) {
 	}
 	_ = io.EOF
 }
+
+// TestBackgroundChildDoesNotHoldExit: a background descendant that keeps
+// the output pipes open does not hold back the exit report: once the
+// shell has exited, output is awaited for OutputDrainGrace and then until
+// it pauses.
+func TestBackgroundChildDoesNotHoldExit(t *testing.T) {
+	m := pair(t, ServerOptions{User: "u", Shell: "/bin/sh"})
+	var out bytes.Buffer
+	start := time.Now()
+	code, err := Run(ctx(t), m, Request{Command: "sleep 100 & echo hi"}, Stdio{Stdout: &out}, nil)
+	if err != nil || code != 0 || out.String() != "hi\n" {
+		t.Fatalf("%d %v %q", code, err, out.String())
+	}
+	if d := time.Since(start); d > OutputDrainGrace+5*time.Second {
+		t.Fatalf("exit reported after %v", d)
+	}
+}
+
+// TestHangupReachesProcessGroup: when the client closes, SIGHUP goes to
+// the command's process group, so a background child gets it too.
+func TestHangupReachesProcessGroup(t *testing.T) {
+	m := pair(t, ServerOptions{User: "u", Shell: "/bin/sh"})
+	c, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch, err := m.Open(c, channel.TypeSession, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := "sleep 100 & echo $!; wait"
+	p, _ := channel.EncodeRequest(&channel.Exec{Command: cmd})
+	if ok, _, err := ch.Request(c, channel.RequestExec, p); err != nil || !ok {
+		t.Fatalf("%v %v", ok, err)
+	}
+	line, err := bufio.NewReader(ch).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch.Close()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if syscall.Kill(pid, 0) == syscall.ESRCH {
+			return // the background sleep died of SIGHUP
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the background child never got SIGHUP")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestRunCancelled: cancelling Run's context while the remote command
+// runs closes the channel and returns promptly; only the stdin copier,
+// blocked reading a stdin that never delivers, remains until that read
+// returns.
+func TestRunCancelled(t *testing.T) {
+	m := pair(t, ServerOptions{User: "u", Shell: "/bin/sh"})
+	before := runtime.NumGoroutine()
+	stdinR, stdinW := io.Pipe()
+	c, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		_, err := Run(c, m, Request{Command: "sleep 30"}, Stdio{Stdin: stdinR, Stdout: io.Discard, Stderr: io.Discard}, nil)
+		done <- err
+	}()
+	time.Sleep(300 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run ignored the cancelled context")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("took %v", d)
+	}
+	// The stdin copier ends once its read returns.
+	stdinW.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	for runtime.NumGoroutine() > before+serverGoroutineSlack && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := runtime.NumGoroutine() - before; n > serverGoroutineSlack {
+		buf := make([]byte, 1<<20)
+		t.Fatalf("%d goroutines left:\n%s", n, buf[:runtime.Stack(buf, true)])
+	}
+}
+
+// serverGoroutineSlack allows for the hung-up server session, which ends
+// after HangupGrace, still winding down.
+const serverGoroutineSlack = 0

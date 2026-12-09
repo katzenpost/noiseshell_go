@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -73,6 +74,8 @@ type server struct {
 	outputs []*os.File            // our read ends of the command's output
 	events  chan sessionfsm.Event // process and exit-report events
 	timer   <-chan time.Time      // the hangup grace period
+	drainT  <-chan time.Time      // the output drain grace after the exit
+	closing atomic.Bool           // CloseOutput: read output only until it pauses
 	beginIO func()                // starts the copying once start was answered
 	tasks   sync.WaitGroup        // goroutines started for the command
 }
@@ -105,6 +108,9 @@ func (s *server) run(ctx context.Context) error {
 		case <-s.timer:
 			s.timer = nil
 			s.step(ctx, sessionfsm.Event{Kind: sessionfsm.HangupTimeout})
+		case <-s.drainT:
+			s.drainT = nil
+			s.step(ctx, sessionfsm.Event{Kind: sessionfsm.DrainTimeout})
 		}
 	}
 	return err
@@ -149,6 +155,10 @@ func (s *server) step(ctx context.Context, e sessionfsm.Event) {
 			s.reportExit(eff.Exit)
 		case sessionfsm.CloseChannel:
 			s.ch.Close()
+		case sessionfsm.StartDrainTimer:
+			s.drainT = time.After(OutputDrainGrace)
+		case sessionfsm.CloseOutput:
+			s.closeOutput()
 		case sessionfsm.Return:
 		}
 	}
@@ -170,7 +180,21 @@ func (s *server) signal(name string) error {
 	if sig == 0 {
 		return fmt.Errorf("session: unknown signal %q", name)
 	}
-	return s.cmd.Process.Signal(sig)
+	// The command leads its own process group (Setpgid, or Setsid with a
+	// pty): the signal reaches its descendants too.
+	return unix.Kill(-s.cmd.Process.Pid, sig)
+}
+
+// closeOutput stops waiting for the output pipes to reach EOF: reads end
+// once no data arrives for OutputIdle. A file without deadlines is
+// closed.
+func (s *server) closeOutput() {
+	s.closing.Store(true)
+	for _, f := range s.outputs {
+		if f.SetReadDeadline(time.Now().Add(OutputIdle)) != nil {
+			f.Close()
+		}
+	}
 }
 
 // handle answers one request; exec, shell and signal go through the
@@ -271,6 +295,8 @@ func (s *server) start(ctx context.Context, command string) error {
 		p[i] = [2]*os.File{r, w}
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = p[0][0], p[1][1], p[2][1]
+	// Its own process group, so hangup and signals reach descendants.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		closeAll(p[:])
 		return err
@@ -297,12 +323,12 @@ func (s *server) copyIO(stdin, stdout, stderr *os.File) {
 	go func() {
 		defer s.tasks.Done()
 		defer out.Done()
-		drain(s.ch, stdout)
+		s.drain(s.ch, stdout)
 	}()
 	go func() {
 		defer s.tasks.Done()
 		defer out.Done()
-		drain(s.ch.Stderr(), stderr)
+		s.drain(s.ch.Stderr(), stderr)
 	}()
 	go func() {
 		defer s.tasks.Done()
@@ -328,12 +354,26 @@ func (s *server) watch(cmd *exec.Cmd) {
 	}()
 }
 
-// drain copies the command's output to the channel and, once the channel
-// will take no more, keeps reading so the command never blocks on a full
-// pipe.
-func drain(w io.Writer, r io.Reader) {
-	io.Copy(w, r)
-	io.Copy(io.Discard, r)
+// drain copies the command's output to the channel until EOF and, once
+// the channel will take no more, keeps reading so the command never blocks
+// on a full pipe. After closeOutput each read that brings data extends the
+// deadline by OutputIdle, so output ends at the first pause.
+func (s *server) drain(w io.Writer, f *os.File) {
+	buf := make([]byte, drainBuffer)
+	for {
+		n, err := f.Read(buf)
+		if n > 0 {
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				w = io.Discard
+			}
+			if s.closing.Load() {
+				f.SetReadDeadline(time.Now().Add(OutputIdle))
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
 }
 
 func closeAll(ps [][2]*os.File) {
