@@ -163,8 +163,9 @@ func (b *Broker) HostLine(e *Endpoint) string {
 	q := url.Values{}
 	q.Set(HostLineProto, s)
 	q.Set(HostLineKey, base64.StdEncoding.EncodeToString(b.Key.Public()))
-	u := url.URL{Scheme: HostLineScheme, Host: addr, Path: "/", Fragment: q.Encode()}
-	return u.String()
+	// Built by hand: url.URL.String would re-escape the already
+	// query-encoded fragment.
+	return HostLineScheme + "://" + addr + "/#" + q.Encode()
 }
 
 // Serve accepts on every endpoint until ctx ends, running Transport and

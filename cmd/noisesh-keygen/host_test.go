@@ -16,7 +16,9 @@ import (
 func TestHostAdd(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
-	key := bytes.Repeat([]byte{5}, 32)
+	// 0xfb 0xff ... encodes with + and / so the fragment encoding is
+	// exercised.
+	key := append([]byte{0xfb, 0xff, 0xfe}, bytes.Repeat([]byte{5}, 29)...)
 	q := url.Values{}
 	q.Set("proto", "Noise_XX_x25519_ChaChaPoly_BLAKE2b")
 	q.Set("key", base64.StdEncoding.EncodeToString(key))

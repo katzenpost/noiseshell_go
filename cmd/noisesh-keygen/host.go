@@ -47,7 +47,9 @@ func ParseHostLine(s, name string) (*HostLine, error) {
 	if _, _, err := net.SplitHostPort(u.Host); err != nil {
 		return nil, fmt.Errorf("%w: %v", errHostLine, err)
 	}
-	q, err := url.ParseQuery(u.Fragment)
+	// The fragment is query-encoded, so + and / in base64 survive only in
+	// its escaped form.
+	q, err := url.ParseQuery(u.EscapedFragment())
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errHostLine, err)
 	}
