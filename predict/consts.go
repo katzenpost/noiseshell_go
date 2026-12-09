@@ -40,3 +40,12 @@ const (
 
 // wideWidth is the number of cells a wide character covers.
 const wideWidth = 2
+
+// mosh's connectivity notice (terminaloverlay.h, NotificationEngine).
+const (
+	// ServerLateThreshold: with nothing heard from the server for longer,
+	// the banner goes up.
+	ServerLateThreshold = 6500 * time.Millisecond
+	// BannerFormat is the banner, given the whole seconds of silence.
+	BannerFormat = "noisesh: Last contact %d seconds ago."
+)

@@ -1,7 +1,9 @@
 package predict
 
 import (
+	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,8 +14,9 @@ import (
 
 // Terminal joins a screen model, an engine and the user's terminal: the
 // server's output and the user's input both pass through it, and it draws
-// the predictions shown over the real terminal. It is safe for concurrent
-// use by an input and an output goroutine.
+// the predictions shown, and mosh's "last contact" banner, over the real
+// terminal. It is safe for concurrent use by an input and an output
+// goroutine and a ticker.
 type Terminal struct {
 	mu     sync.Mutex
 	out    io.Writer
@@ -21,6 +24,10 @@ type Terminal struct {
 	engine *Engine
 	rtt    *RTT
 	mode   Mode
+	closed bool // Restore ran: nothing more is drawn
+
+	lastHeard time.Time // the server's last output or pong
+	banner    string    // the notice shown on the top row, if any
 
 	drawn       map[[2]int]bool // cells overwritten on the real terminal
 	cursorDrawn bool            // the real cursor is not the model's
@@ -28,41 +35,44 @@ type Terminal struct {
 
 // NewTerminal writes to out, a terminal of cols by rows.
 func NewTerminal(out io.Writer, cols, rows int, mode Mode) *Terminal {
-	return &Terminal{out: out, screen: term.NewScreen(cols, rows), engine: NewEngine(mode), rtt: NewRTT(), mode: mode, drawn: map[[2]int]bool{}}
+	e := NewEngine(mode)
+	return &Terminal{out: out, screen: term.NewScreen(cols, rows), engine: e, rtt: NewRTT(), mode: mode, lastHeard: e.Now(), drawn: map[[2]int]bool{}}
 }
 
 // Engine is the terminal's engine (tests set its clock).
 func (t *Terminal) Engine() *Engine { return t.engine }
 
 // Output writes the server's output to the terminal, ack being the
-// echo_ack the reader passed with it (0 for none).
+// echo_ack the reader passed with it (0 for none). With nothing drawn
+// (always so under Never while the server is heard from) the bytes are
+// written exactly as they came.
 func (t *Terminal) Output(p []byte, ack uint64) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.mode == Never {
-		_, err := t.out.Write(p)
-		return err
-	}
+	t.lastHeard = t.engine.Now()
 	var b strings.Builder
 	t.undraw(&b)
 	b.Write(p)
 	modes := t.screen.Modes()
 	t.screen.Write(p)
-	if t.screen.Modes() != modes {
-		// undraw restores cells, cursor and pen, which is all a
-		// prediction changes; it is only right in the modes the
-		// predictions were drawn in, and they were made for that
-		// screen. Rather than put back the alternate screen, scroll
-		// region, autowrap, insert and charset state, a change of any
-		// of them drops the predictions, as mosh drops its overlays on
-		// an incorrect prediction and makes keys that may change the
-		// echo state tentative (research/04 part 1).
-		t.engine.Reset()
+	t.banner = ""
+	if t.mode != Never {
+		if t.screen.Modes() != modes {
+			// undraw restores cells, cursor and pen, which is all a
+			// prediction changes; it is only right in the modes the
+			// predictions were drawn in, and they were made for that
+			// screen. Rather than put back the alternate screen, scroll
+			// region, autowrap, insert and charset state, a change of
+			// any of them drops the predictions, as mosh drops its
+			// overlays on an incorrect prediction and makes keys that
+			// may change the echo state tentative (research/04 part 1).
+			t.engine.Reset()
+		}
+		if ack > 0 {
+			t.engine.SetLateAck(ack)
+		}
+		t.engine.Cull(t.screen)
 	}
-	if ack > 0 {
-		t.engine.SetLateAck(ack)
-	}
-	t.engine.Cull(t.screen)
 	t.draw(&b)
 	_, err := io.WriteString(t.out, b.String())
 	return err
@@ -80,26 +90,45 @@ func (t *Terminal) Input(p []byte) error {
 	return t.redraw()
 }
 
+// Heard records a sign of life from the server other than output (a pong).
+func (t *Terminal) Heard() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.lastHeard = t.engine.Now()
+}
+
+// Silence is how long since the server was last heard from.
+func (t *Terminal) Silence() time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.engine.Now().Sub(t.lastHeard)
+}
+
 // RTTSample folds a measured round trip into the engine's triggers.
 func (t *Terminal) RTTSample(d time.Duration) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.sampleLocked(d)
-}
-
-func (t *Terminal) sampleLocked(d time.Duration) {
 	t.rtt.Sample(d)
 	t.engine.SetSendInterval(SendInterval(t.rtt.SRTT()))
 }
 
-// Tick re-checks pending predictions (the glitch triggers) and redraws.
+// Tick re-checks pending predictions (the glitch triggers), and puts up,
+// updates or takes down the banner, and redraws.
 func (t *Terminal) Tick() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.mode == Never || !t.engine.Active() {
+	banner := ""
+	if silence := t.engine.Now().Sub(t.lastHeard); silence > ServerLateThreshold {
+		banner = fmt.Sprintf(BannerFormat, int(silence/time.Second))
+	}
+	active := t.mode != Never && t.engine.Active()
+	if !active && banner == t.banner {
 		return nil
 	}
-	t.engine.Cull(t.screen)
+	t.banner = banner
+	if active {
+		t.engine.Cull(t.screen)
+	}
 	return t.redraw()
 }
 
@@ -107,9 +136,6 @@ func (t *Terminal) Tick() error {
 func (t *Terminal) Resize(cols, rows int) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.mode == Never {
-		return nil
-	}
 	// The real terminal has already resized: restore the drawn cells
 	// that are still on it at the new size (an absolute move to one past
 	// the edge would land on the edge), and drop the predictions, which
@@ -117,18 +143,22 @@ func (t *Terminal) Resize(cols, rows int) error {
 	var b strings.Builder
 	t.screen.Resize(cols, rows)
 	t.undraw(&b)
-	t.engine.Reset()
+	if t.mode != Never {
+		t.engine.Reset()
+	}
+	t.draw(&b)
 	_, err := io.WriteString(t.out, b.String())
 	return err
 }
 
-// Restore puts back what predictions overwrote, for the end of a session.
+// Restore puts back what predictions and the banner overwrote, for the
+// end of a session; nothing is drawn after it.
 func (t *Terminal) Restore() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	var b strings.Builder
 	t.undraw(&b)
-	t.mode = Never // nothing more is drawn
+	t.closed = true
 	_, err := io.WriteString(t.out, b.String())
 	return err
 }
@@ -199,31 +229,55 @@ func (t *Terminal) undraw(b *strings.Builder) {
 
 // draw draws the shown predictions and puts the cursor where predicted.
 func (t *Terminal) draw(b *strings.Builder) {
-	if !t.screen.PlainPrinting() {
+	if t.closed || !t.screen.PlainPrinting() {
 		return
 	}
 	cells, row, col, moved := t.engine.Overlay(t.screen)
+	cells = append(cells, t.bannerCells()...)
 	if len(cells) == 0 && !moved {
 		return
 	}
+	slices.SortStableFunc(cells, func(a, b Shown) int {
+		if a.Row != b.Row {
+			return a.Row - b.Row
+		}
+		return a.Col - b.Col
+	})
+	// Runs of adjacent cells go out as one CUP; the SGR only changes
+	// with the rendition.
 	cols, _ := t.screen.Size()
+	atRow, atCol, pen, penSet := -1, -1, term.Rendition{}, false
 	for _, s := range cells {
 		// A wide character's right half is drawn by its left half (a
 		// blank written there would break it), and a wide character
 		// that does not fit before the edge is not drawn; both cells a
 		// wide character covers are restored by undraw.
 		t.drawn[[2]int{s.Row, s.Col}] = true
+		width := 1
 		switch {
 		case s.Cell.Width == 0:
 			continue
 		case s.Cell.Width == wideWidth:
 			if s.Col+1 >= cols {
+				atRow = -1
 				continue
 			}
 			t.drawn[[2]int{s.Row, s.Col + 1}] = true
+			width = wideWidth
 		}
-		cup(b, s.Row, s.Col)
-		writeCell(b, s.Cell)
+		if s.Row != atRow || s.Col != atCol {
+			cup(b, s.Row, s.Col)
+		}
+		if !penSet || s.Cell.Rend != pen {
+			b.WriteString(s.Cell.Rend.SGR())
+			pen, penSet = s.Cell.Rend, true
+		}
+		if s.Cell.Content == "" {
+			b.WriteByte(' ')
+		} else {
+			b.WriteString(s.Cell.Content)
+		}
+		atRow, atCol = s.Row, s.Col+width
 	}
 	if !moved {
 		row, col = t.screen.Cursor()
@@ -231,4 +285,30 @@ func (t *Terminal) draw(b *strings.Builder) {
 	cup(b, row, col)
 	b.WriteString(t.screen.Pen().SGR())
 	t.cursorDrawn = true
+}
+
+// bannerCells lay the banner over the top row in inverse video, padded
+// to the width (mosh's notification bar).
+func (t *Terminal) bannerCells() []Shown {
+	if t.banner == "" {
+		return nil
+	}
+	cols, _ := t.screen.Size()
+	rend := term.Rendition{Attrs: term.AttrInverse}
+	var cells []Shown
+	col := 0
+	for _, r := range t.banner {
+		if col >= cols {
+			break
+		}
+		if term.RuneWidth(r) != 1 {
+			continue
+		}
+		cells = append(cells, Shown{0, col, term.Cell{Content: string(r), Width: 1, Rend: rend}})
+		col++
+	}
+	for ; col < cols; col++ {
+		cells = append(cells, Shown{0, col, term.Cell{Content: " ", Width: 1, Rend: rend}})
+	}
+	return cells
 }

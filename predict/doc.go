@@ -21,6 +21,7 @@
 // disturbing the byte stream: before the server's output is written the
 // cells drawn are restored from the model, along with the cursor and the
 // pen, so the terminal is in exactly the state the server's bytes
-// expect; scrollback keeps working. With Never, output passes through
-// untouched.
+// expect; scrollback keeps working. The same overlay carries mosh's
+// "Last contact N seconds ago" banner. With Never nothing is predicted
+// and, but for the banner, output passes through untouched.
 package predict
