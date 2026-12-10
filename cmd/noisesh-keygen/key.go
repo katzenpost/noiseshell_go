@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,6 +67,11 @@ $XDG_DATA_HOME/noisesh/keys/id_<scheme>.`,
 			if out, err = defaultKeyPath(k.Scheme); err != nil {
 				return err
 			}
+		}
+		// Refuse before prompting: a passphrase typed for a key that is
+		// then not written is wasted, and the refusal reads like a hang.
+		if err := refuseExisting(out, out+keyfile.PublicSuffix); err != nil {
+			return err
 		}
 		p, err := pass().read(true, promptPassphrase)
 		if err != nil {
@@ -200,4 +207,17 @@ func keyPasswdCommand() *cobra.Command {
 		return nil
 	}
 	return cmd
+}
+
+// refuseExisting reports the first of paths that already exists, as an
+// error wrapping fs.ErrExist.
+func refuseExisting(paths ...string) error {
+	for _, p := range paths {
+		if _, err := os.Lstat(p); err == nil {
+			return &fs.PathError{Op: "key new", Path: p, Err: fs.ErrExist}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
