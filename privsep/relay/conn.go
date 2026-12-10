@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"os"
@@ -11,9 +12,9 @@ import (
 	"github.com/katzenpost/noiseshell_go/transport"
 )
 
-// ErrNoOpenStream is returned by the session side's OpenStream: in the
-// session role the client opens every stream (see the package doc).
-var ErrNoOpenStream = errors.New("relay: a session-side stream open is not supported")
+// ErrOpenRefused is returned by the session side's OpenStream when the
+// transport could not open a real stream.
+var ErrOpenRefused = errors.New("relay: the transport could not open a stream")
 
 // framedConn is one end of the framed relay over a socketpair. On the
 // session side it is the transport.Conn the multiplexer runs on; on the
@@ -31,6 +32,13 @@ type framedConn struct {
 	closed   chan struct{}
 	once     sync.Once
 	closeErr error
+
+	// Session side: opens awaiting the transport's reply, by token.
+	opens     map[uint64]chan *stream
+	nextToken uint64
+	// Transport side: Bridge sets it (under mu) to open a real stream for
+	// a token.
+	onOpenRequest func(token uint64)
 }
 
 var (
@@ -46,6 +54,7 @@ func newFramed(f *os.File, caps transport.Caps) *framedConn {
 		streams: map[uint64]*stream{},
 		accept:  make(chan *stream, 64),
 		closed:  make(chan struct{}),
+		opens:   map[uint64]chan *stream{},
 	}
 	c.ctrl = newStream(controlStreamID, c.fw)
 	c.streams[controlStreamID] = c.ctrl
@@ -86,6 +95,31 @@ func (c *framedConn) readLoop() {
 		case flagReset:
 			if s := c.lookup(id); s != nil {
 				s.peerClosed(true)
+			}
+		case flagOpenRequest:
+			c.mu.Lock()
+			cb := c.onOpenRequest
+			c.mu.Unlock()
+			if cb != nil {
+				go cb(id)
+			}
+		case flagOpenReply:
+			// Register the stream here, before any data frame for it can be
+			// read, then hand it to the waiting OpenStream.
+			c.mu.Lock()
+			w, ok := c.opens[id]
+			delete(c.opens, id)
+			var s *stream
+			if ok && len(payload) == openReplySize {
+				real := binary.BigEndian.Uint64(payload)
+				if _, dup := c.streams[real]; !dup {
+					s = newStream(real, c.fw)
+					c.streams[real] = s
+				}
+			}
+			c.mu.Unlock()
+			if ok {
+				w <- s
 			}
 		}
 	}
@@ -150,9 +184,49 @@ func (c *framedConn) RemoteAddr() string { return "relay" }
 // SetDeadline implements transport.Conn; the session side sets none.
 func (c *framedConn) SetDeadline(time.Time) error { return nil }
 
-// OpenStream implements transport.Multiplexed by refusing (see the doc).
-func (c *framedConn) OpenStream(context.Context) (transport.Stream, error) {
-	return nil, ErrNoOpenStream
+// OpenStream implements transport.Multiplexed on the session side: the
+// transport opens the real stream and reports its id, which both ends then
+// use, so the session's per-stream keys match the client's.
+func (c *framedConn) OpenStream(ctx context.Context) (transport.Stream, error) {
+	w := make(chan *stream, 1)
+	c.mu.Lock()
+	c.nextToken++
+	token := c.nextToken
+	c.opens[token] = w
+	c.mu.Unlock()
+	if err := c.fw.write(token, flagOpenRequest, nil); err != nil {
+		c.mu.Lock()
+		delete(c.opens, token)
+		c.mu.Unlock()
+		return nil, err
+	}
+	select {
+	case s := <-w:
+		if s == nil {
+			return nil, ErrOpenRefused
+		}
+		return s, nil
+	case <-c.closed:
+		return nil, c.closeErr
+	case <-ctx.Done():
+		c.mu.Lock()
+		delete(c.opens, token)
+		c.mu.Unlock()
+		return nil, ctx.Err()
+	}
+}
+
+// registerStream records a stream the transport side opened itself, without
+// an open frame; the open reply tells the session its id.
+func (c *framedConn) registerStream(id uint64) (*stream, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.streams[id]; ok {
+		return nil, errors.New("relay: stream id already open")
+	}
+	s := newStream(id, c.fw)
+	c.streams[id] = s
+	return s, nil
 }
 
 // AcceptStream implements transport.Multiplexed.

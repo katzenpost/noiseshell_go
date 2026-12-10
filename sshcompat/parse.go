@@ -41,9 +41,14 @@ type Invocation struct {
 	StdinNull    bool   // -n
 	ConfigFile   string // -F
 	LogFile      string // -E
-	Version      bool   // -V or --version
-	Help         bool   // -h or --help
-	PassphraseFD int    // --passphrase-fd N, NoFD when absent
+	// Port forwardings, as given: -L [bind:]port:host:hostport, -R the
+	// same, -D [bind:]port.
+	LocalForwards   []string // -L
+	RemoteForwards  []string // -R
+	DynamicForwards []string // -D
+	Version         bool     // -V or --version
+	Help            bool     // -h or --help
+	PassphraseFD    int      // --passphrase-fd N, NoFD when absent
 
 	// Ignored lists accepted ssh flags noisesh does not act on, with their
 	// arguments, for a warning under -v.
@@ -184,6 +189,12 @@ func (inv *Invocation) apply(c byte, val string) error {
 		inv.ConfigFile = val
 	case 'E':
 		inv.LogFile = val
+	case 'L':
+		inv.LocalForwards = append(inv.LocalForwards, val)
+	case 'R':
+		inv.RemoteForwards = append(inv.RemoteForwards, val)
+	case 'D':
+		inv.DynamicForwards = append(inv.DynamicForwards, val)
 	case 'V':
 		inv.Version = true
 	default:

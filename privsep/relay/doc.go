@@ -21,8 +21,9 @@
 //     transport's ids, so the session's per-stream Noise keys match the
 //     client's. The control stream (id 0) is implicit on both ends.
 //
-// A session-initiated OpenStream is not supported: in the session role
-// every channel and the control stream are opened by the client, and the
-// id of a server-opened stream could not be made to match the client's
-// key derivation. The session's multiplexer never opens one.
+// A session-initiated OpenStream (a server-opened channel such as
+// forwarded_tcp) goes through the transport: the session sends an open
+// request under a token, the transport opens the real stream and answers
+// with its id, and both ends then know the stream under that id, so the
+// session's per-stream keys match the client's.
 package relay

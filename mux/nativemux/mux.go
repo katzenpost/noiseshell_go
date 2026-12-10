@@ -26,14 +26,17 @@ type Mux struct {
 	sess *noise.Session
 	ctrl *recordWriter // control stream sender (sess.Send)
 
-	mu          sync.Mutex
-	channels    map[uint32]*channel
-	incoming    chan *incoming
-	closed      chan struct{}
-	closeErr    error
-	closeOnce   sync.Once
-	loops       sync.WaitGroup
-	pingWaiters []chan struct{}
+	mu            sync.Mutex
+	channels      map[uint32]*channel
+	incoming      chan *incoming
+	closed        chan struct{}
+	closeErr      error
+	closeOnce     sync.Once
+	loops         sync.WaitGroup
+	pingWaiters   []chan struct{}
+	globals       chan *mux.Request
+	globalWaiters map[uint32]chan *frame.GlobalReply
+	nextGlobal    uint32
 
 	// trace is the test tap of SetTrace.
 	trace atomic.Pointer[func(ch uint32, f frame.Frame)]
@@ -57,6 +60,8 @@ func New(conn transport.Conn, sess *noise.Session) (*Mux, error) {
 		sess:          sess,
 		channels:      map[uint32]*channel{},
 		incoming:      make(chan *incoming, mux.IncomingQueue),
+		globals:       make(chan *mux.Request, mux.RequestQueue),
+		globalWaiters: map[uint32]chan *frame.GlobalReply{},
 		closed:        make(chan struct{}),
 		rekeyInterval: RekeyInterval,
 	}
@@ -95,6 +100,11 @@ func (m *Mux) fail(err error) {
 			close(w)
 		}
 		m.pingWaiters = nil
+		for id, w := range m.globalWaiters {
+			close(w)
+			delete(m.globalWaiters, id)
+		}
+		close(m.globals)
 		m.mu.Unlock()
 		for _, ch := range chans {
 			ch.step(chanfsm.Event{Kind: chanfsm.MuxClosed}, nil, nil)
@@ -255,10 +265,24 @@ func (m *Mux) dispatchControl(f frame.Frame) error {
 		m.pingWaiters = nil
 		m.mu.Unlock()
 	case *frame.Global:
-		// No global requests are defined in v1.
-		return m.ctrl.send(&frame.GlobalReply{ID: f.ID, OK: false})
+		id := f.ID
+		req := mux.NewRequest(f.Kind_, f.Params, func(ok bool, params frame.Params) error {
+			return m.ctrl.send(&frame.GlobalReply{ID: id, OK: ok, Params: params})
+		})
+		select {
+		case m.globals <- req:
+		default:
+			return m.ctrl.send(&frame.GlobalReply{ID: f.ID, OK: false})
+		}
 	case *frame.GlobalReply:
-		// None are outstanding; ignore.
+		m.mu.Lock()
+		w, ok := m.globalWaiters[f.ID]
+		delete(m.globalWaiters, f.ID)
+		m.mu.Unlock()
+		if !ok {
+			return fmt.Errorf("%w: reply to unknown global request %d", mux.ErrProtocol, f.ID)
+		}
+		w <- f
 	case *frame.Refused:
 		return mux.ErrRefused
 	default:
@@ -408,3 +432,39 @@ func (m *Mux) traceRecv(ch uint32, f frame.Frame) {
 // SetTrace sets a tap that sees every frame received on a channel stream,
 // and nil when the stream ends; for tests of wire order.
 func (m *Mux) SetTrace(fn func(ch uint32, f frame.Frame)) { m.trace.Store(&fn) }
+
+// Global implements mux.Mux: the request travels on the control stream.
+func (m *Mux) Global(ctx context.Context, kind string, params frame.Params) (bool, frame.Params, error) {
+	w := make(chan *frame.GlobalReply, 1)
+	m.mu.Lock()
+	if m.isClosed() {
+		m.mu.Unlock()
+		return false, nil, m.closeErr
+	}
+	m.nextGlobal++
+	id := m.nextGlobal
+	m.globalWaiters[id] = w
+	m.mu.Unlock()
+	if err := m.ctrl.send(&frame.Global{ID: id, Kind_: kind, Params: params}); err != nil {
+		m.mu.Lock()
+		delete(m.globalWaiters, id)
+		m.mu.Unlock()
+		return false, nil, err
+	}
+	select {
+	case r, ok := <-w:
+		if !ok {
+			return false, nil, m.closeErr
+		}
+		return r.OK, r.Params, nil
+	case <-ctx.Done():
+		// The waiter stays registered (buffered) so the late reply is
+		// taken and dropped rather than treated as unknown.
+		return false, nil, ctx.Err()
+	case <-m.closed:
+		return false, nil, m.closeErr
+	}
+}
+
+// Globals implements mux.Mux.
+func (m *Mux) Globals() <-chan *mux.Request { return m.globals }

@@ -9,6 +9,14 @@ const (
 	flagData  = 1 // payload is stream bytes
 	flagFin   = 2 // the sender writes no more on the stream (half-close)
 	flagReset = 3 // the stream is finished in both directions
+	// A session-side open: the session asks the transport to open a real
+	// stream (id is a request token), the transport answers with the real
+	// stream id as an 8-byte payload, or an empty payload for failure, and
+	// both ends then know the stream under its real id.
+	flagOpenRequest = 4
+	flagOpenReply   = 5
+	// openReplySize is the payload of a successful open reply.
+	openReplySize = 8
 
 	// MaxFramePayload bounds one data frame's payload. The relay moves
 	// stream bytes, not records: the pump reads in chunks no larger than

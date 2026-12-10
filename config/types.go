@@ -50,6 +50,33 @@ type Server struct {
 	AcceptEnv []string `toml:"accept_env,omitempty"`
 	// File is the [file] table: the file-mode root and policy.
 	File File `toml:"file,omitempty"`
+	// Forwarding is the [forwarding] table: sshd's AllowTcpForwarding and
+	// GatewayPorts, minimal.
+	Forwarding Forwarding `toml:"forwarding,omitempty"`
+}
+
+// Forwarding is the [forwarding] table. Absent keys take the defaults
+// (DefaultForwardingAllowLocal and friends), which is why the fields are
+// pointers: TOML cannot tell false from missing otherwise.
+type Forwarding struct {
+	// AllowLocal permits direct_tcp channels (the client's -L and -D).
+	AllowLocal *bool `toml:"allow_local,omitempty"`
+	// AllowRemote permits tcpip_forward (the client's -R).
+	AllowRemote *bool `toml:"allow_remote,omitempty"`
+	// GatewayPorts lets a remote forward bind to other than loopback.
+	GatewayPorts *bool `toml:"gateway_ports,omitempty"`
+}
+
+// Resolved returns the three settings with the defaults filled in.
+func (f *Forwarding) Resolved() (allowLocal, allowRemote, gatewayPorts bool) {
+	return boolOr(f.AllowLocal, DefaultForwardingAllowLocal), boolOr(f.AllowRemote, DefaultForwardingAllowRemote), boolOr(f.GatewayPorts, DefaultForwardingGatewayPorts)
+}
+
+func boolOr(p *bool, def bool) bool {
+	if p == nil {
+		return def
+	}
+	return *p
 }
 
 // File is the [file] table of noiseshd.toml (PLAN section 3.4): the

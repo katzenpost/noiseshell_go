@@ -51,6 +51,12 @@ type Mux interface {
 	// Accept returns the peer's next open, which the caller accepts or
 	// rejects.
 	Accept(ctx context.Context) (Incoming, error)
+	// Global sends a connection-wide request (RFC 4254 global request) and
+	// waits for the reply.
+	Global(ctx context.Context, kind string, params frame.Params) (ok bool, reply frame.Params, err error)
+	// Globals delivers the peer's global requests; each must be answered
+	// with Reply. It is closed when the mux closes.
+	Globals() <-chan *Request
 	// Flush sends what the coalescer holds. Only protocol boundaries call
 	// it (end of handshake payload, exit status); applications never do.
 	Flush() error

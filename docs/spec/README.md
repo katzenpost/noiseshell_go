@@ -1,6 +1,6 @@
 # noisesh protocol specification
 
-Status: phase 4a draft, 2026-12-09. Sections 1 to 12 describe what the Go
+Status: phase 4b draft, 2026-12-09. Sections 1 to 12 describe what the Go
 reference implementation puts on the wire and on disk today; sections 1
 to 4, 6 and 7 are fixed by test vectors.
 Sections 10 to 12 are local protocols, not on the network.
@@ -282,7 +282,8 @@ count against the receiver's window for that channel, 2 MiB at open
 `stderr`; after receiving `eor` a sender's writes fail; `close` ends both
 directions and is answered with `close`. Every `request` is answered with
 one `reply` carrying the same `id`; ids are per channel per sender.
-`global` requests are not defined in v1 and are answered `false`. After
+`global` requests defined in v1 are `tcpip_forward` and
+`cancel_tcpip_forward` (section 5.2); any other kind is answered `false`. After
 sending `close` a side sends nothing further on that channel and ignores
 what still arrives for it until the peer's `close`; the peer drops the
 channel on receiving `close`.
@@ -345,8 +346,8 @@ suite, `mux/muxtest`.
 ## 5. Channels
 
 Channel types `session`, `file`, `direct_tcp`, `forwarded_tcp`; `session`
-requests are listed in section 4, `file` in section 6. The forwarding types
-are phase 4b, `echo_ack` is phase 5.
+requests are listed in section 4, the forwarding types in 5.2, `file` in
+section 6. `echo_ack` is phase 5.
 
 ### 5.1 session
 
@@ -385,6 +386,50 @@ both sides, and modes the map does not mention keep the pty's defaults.
 The terminal's output travels as `data`; `stderr` frames are not used on
 a pty session. `eof` from the client is accepted and has no effect on the
 terminal. Reference: `term`, `session`.
+
+### 5.2 direct_tcp and forwarded_tcp
+
+TCP port forwarding, RFC 4254 section 7 reduced to our frames (phase
+4b). Both multiplexers carry the channels like any other; the bytes of the
+TCP connection are the channel's `data` in each direction, `stderr` is not
+used, and each half-close propagates: the connection's EOF becomes `eof`
+on the channel and the channel's `eof` becomes a shutdown of the
+connection's write side.
+
+`direct_tcp` is opened by the client (ssh's `-L` and `-D`): the server
+connects to `host:port` and bridges.
+
+```cddl
+direct_tcp_params    = {0: host: tstr, 1: port: uint, ? 2: orig_host: tstr, ? 3: orig_port: uint}
+forwarded_tcp_params = {0: bind_addr: tstr, 1: bind_port: uint, ? 2: orig_host: tstr, ? 3: orig_port: uint}
+tcpip_forward        = {0: addr: tstr, 1: port: uint}          ; global request and cancel_tcpip_forward
+tcpip_forward_reply  = {0: port: uint}                         ; the port bound (the requested one, or the allocated one for 0)
+```
+
+`forwarded_tcp` is opened by the server for each connection it accepts
+on a listener the client asked for with the `tcpip_forward` global
+request (ssh's `-R`): `addr` and `port` as the client named them (`""`
+and `localhost` are the loopback address; `*`, `0.0.0.0` and `::` every
+interface), `port` 0 asks the server to allocate one; the reply carries
+the bound port. `cancel_tcpip_forward` with the same `addr` and the bound
+`port` closes the listener. A `forwarded_tcp` open names the forward by
+`bind_addr` (as requested) and `bind_port` (as bound); the client connects
+to the destination it configured for that forward or rejects the open.
+`orig_host`/`orig_port` are informational.
+
+Policy, the server's `[forwarding]` table (section 9): `allow_local`
+permits `direct_tcp` (the wire cannot tell `-L` from `-D`, as sshd cannot;
+both are `direct_tcp`), `allow_remote` permits `tcpip_forward`,
+`gateway_ports` lets a remote forward bind other than loopback (off: the
+requested address is replaced by loopback, as sshd's GatewayPorts no).
+Refusals: `open_err` code 2 for a disallowed or failed `direct_tcp`,
+`global_reply` false for a disallowed or failed `tcpip_forward`. Unknown
+global kinds are answered false. The forwards run in the session role as
+the user, so an outbound connect carries the user's authority; that role
+is not sandboxed and may connect anywhere the user may. Unix socket
+forwarding (streamlocal) is not implemented. Reference: `forward`.
+Vector: `direct_tcp_params{"localhost", 80}` encodes as
+`a200696c6f63616c686f7374011850`.
 
 ## 6. File mode
 
@@ -687,6 +732,16 @@ and hands the descriptor to the file server; a root that cannot be opened
 refuses the channel (`open_err` code 2). Reference: `config.File`,
 `privsep.Session`.
 
+Its `[forwarding]` table is sshd's AllowTcpForwarding and GatewayPorts
+(section 5.2); absent keys take these defaults:
+
+```toml
+[forwarding]
+allow_local   = true       # direct_tcp: the client's -L and -D
+allow_remote  = true       # tcpip_forward: the client's -R
+gateway_ports = false      # remote forwards bind loopback only
+```
+
 The host line an operator publishes and `noisesh-keygen host add` reads
 (PLAN section 6):
 
@@ -806,15 +861,20 @@ a plain byte copy. For a multiplexed transport (`quic`) it is framed:
 
 ```
 relay_frame = u64be stream_id || u8 flag || u32be length || payload
-flag        = 0 open / 1 data / 2 fin / 3 reset
+flag        = 0 open / 1 data / 2 fin / 3 reset / 4 open_request / 5 open_reply
 ```
 
-where `open` announces a stream (opened by the client, so its id is the
-real transport stream id and the session's per-stream keys, section 3,
-match), `data` carries bytes, `fin` is the sender's half-close and `reset`
-ends the stream both ways. The control stream (id 0) is implicit. The
-session reconstructs the multiplexer over this relay; a server-initiated
-stream open is not carried, as the session role never opens one.
+where `open` announces a stream the client opened (its id is the real
+transport stream id and the session's per-stream keys, section 3, match),
+`data` carries bytes, `fin` is the sender's half-close and `reset` ends
+the stream both ways. The control stream (id 0) is implicit. A
+server-initiated stream (a `forwarded_tcp` open, section 5.2) is carried
+as `open_request` from the session, whose `stream_id` is a request token,
+answered by the transport, once it has opened the real stream, with
+`open_reply` under the same token carrying the real stream id as an
+8-byte payload (empty on failure); from then on both ends know the stream
+under its real id. The session reconstructs the multiplexer over this
+relay.
 
 ### 11.3 Authorized keys
 

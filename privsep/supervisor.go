@@ -277,7 +277,7 @@ func (s *Supervisor) handleAuthorize(c *ipc.Conn, body []byte, _ *os.File) error
 // account resolves the session parameters and, in root mode, the
 // credential to spawn the session with.
 func (s *Supervisor) account(name string) (SessionParams, *syscall.Credential, error) {
-	p := SessionParams{User: name, AcceptEnv: s.cfg.AcceptEnv, File: FilePolicy{ReadOnly: s.cfg.File.ReadOnly, Allow: s.cfg.File.Allow, Deny: s.cfg.File.Deny}}
+	p := SessionParams{User: name, AcceptEnv: s.cfg.AcceptEnv, File: FilePolicy{ReadOnly: s.cfg.File.ReadOnly, Allow: s.cfg.File.Allow, Deny: s.cfg.File.Deny}, Forwarding: forwardingPolicy(s.cfg)}
 	if os.Geteuid() != 0 {
 		u, err := user.Current()
 		if err != nil {
@@ -326,6 +326,15 @@ func (p SessionParams) args() []string {
 	}
 	for _, op := range p.File.Deny {
 		a = append(a, "--"+FlagFileDeny, op)
+	}
+	if p.Forwarding.AllowLocal {
+		a = append(a, "--"+FlagForwardLocal)
+	}
+	if p.Forwarding.AllowRemote {
+		a = append(a, "--"+FlagForwardRemote)
+	}
+	if p.Forwarding.GatewayPorts {
+		a = append(a, "--"+FlagForwardGateway)
 	}
 	return a
 }

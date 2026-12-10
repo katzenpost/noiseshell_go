@@ -39,6 +39,9 @@ type Mux struct {
 	rekeyRecv      bool         // a rekey frame was seen in the record being processed
 	pingWaiters    []chan struct{}
 	trace          atomic.Pointer[func(ch uint32, f frame.Frame)] // test tap, SetTrace
+	globals        chan *mux.Request
+	globalWaiters  map[uint32]chan *frame.GlobalReply
+	nextGlobal     uint32
 
 	// Policy, settable before use (tests shrink them).
 	window          uint32
@@ -57,6 +60,8 @@ func New(conn transport.Conn, sess *noise.Session) *Mux {
 		sess:            sess,
 		channels:        map[uint32]*channel{},
 		incoming:        make(chan *incoming, mux.IncomingQueue),
+		globals:         make(chan *mux.Request, mux.RequestQueue),
+		globalWaiters:   map[uint32]chan *frame.GlobalReply{},
 		kick:            make(chan struct{}, 1),
 		flushReq:        make(chan chan error),
 		closed:          make(chan struct{}),
@@ -138,6 +143,11 @@ func (m *Mux) fail(err error) {
 			close(w)
 		}
 		m.pingWaiters = nil
+		for id, w := range m.globalWaiters {
+			close(w)
+			delete(m.globalWaiters, id)
+		}
+		close(m.globals)
 		m.mu.Unlock()
 		m.conn.Close()
 		// The loops own the cipher states; wipe the session once they
@@ -458,10 +468,23 @@ func (m *Mux) dispatchLocked(f frame.Frame) error {
 		}
 		return nil
 	case *frame.Global:
-		// No global requests are defined in phase 1.
-		return m.enqueueLocked(&frame.GlobalReply{ID: f.ID, OK: false})
+		id := f.ID
+		req := mux.NewRequest(f.Kind_, f.Params, func(ok bool, params frame.Params) error {
+			return m.enqueue(&frame.GlobalReply{ID: id, OK: ok, Params: params})
+		})
+		select {
+		case m.globals <- req:
+		default:
+			return m.enqueueLocked(&frame.GlobalReply{ID: f.ID, OK: false})
+		}
+		return nil
 	case *frame.GlobalReply:
-		// None are outstanding; ignore.
+		w, ok := m.globalWaiters[f.ID]
+		if !ok {
+			return fmt.Errorf("%w: reply to unknown global request %d", mux.ErrProtocol, f.ID)
+		}
+		delete(m.globalWaiters, f.ID)
+		w <- f
 		return nil
 	case *frame.Rekey:
 		m.rekeyRecv = true
@@ -604,3 +627,37 @@ func frameChannel(f frame.Frame) uint32 {
 	}
 	return 0
 }
+
+// Global implements mux.Mux.
+func (m *Mux) Global(ctx context.Context, kind string, params frame.Params) (bool, frame.Params, error) {
+	w := make(chan *frame.GlobalReply, 1)
+	m.mu.Lock()
+	if m.isClosed() {
+		m.mu.Unlock()
+		return false, nil, m.closeErr
+	}
+	m.nextGlobal++
+	id := m.nextGlobal
+	m.globalWaiters[id] = w
+	err := m.enqueueLocked(&frame.Global{ID: id, Kind_: kind, Params: params})
+	m.mu.Unlock()
+	if err != nil {
+		return false, nil, err
+	}
+	select {
+	case r, ok := <-w:
+		if !ok {
+			return false, nil, m.closeErr
+		}
+		return r.OK, r.Params, nil
+	case <-ctx.Done():
+		// The waiter stays registered (buffered) so the late reply is
+		// taken and dropped rather than treated as unknown.
+		return false, nil, ctx.Err()
+	case <-m.closed:
+		return false, nil, m.closeErr
+	}
+}
+
+// Globals implements mux.Mux.
+func (m *Mux) Globals() <-chan *mux.Request { return m.globals }
