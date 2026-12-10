@@ -184,6 +184,12 @@ CI runs the same on Ubuntu, macOS and FreeBSD (`.github/workflows/go.yml`).
 Open a pull request against `main`; CI must pass. Policy numbers and
 strings are named constants, one `consts.go` per package.
 
+The concurrency structure (goroutines, locks, channels, shutdown order)
+is modelled in TLA+ under `models/`. A pull request that changes code a
+model abstracts (listed in its `covers` file) must update the model or
+say `models: unchanged (<reason>)` in its description; CI checks this.
+See `models/README.md`, which also says how to run TLC locally.
+
 ## License
 
 AGPL-3.0-only, see [LICENSE](LICENSE).

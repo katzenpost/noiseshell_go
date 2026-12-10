@@ -74,3 +74,26 @@ queued behind another times out before it is ever shown.
 **Fix** (PR #23): the confirmer takes the request's context; a request
 that ended while waiting is not shown, input is flushed (TCIFLUSH) before
 printing, the read ends with the request. `Fixed = TRUE` models it.
+
+## AgentStoreIdeal.tla — should have
+
+One keeper goroutine owns the map; every request (acquire, release, add,
+remove, close, expire) is a message handled in one step that never
+blocks. An operation holds a *lease* (a count the keeper keeps) for its
+backend call, and the keeper zeroes a key at the moment it is both out of
+the map and unleased. No RWMutex, no lock held across a wait, `Remove`
+returns at once, and after close `Add` is refused, so `KeysWipedAtExit`
+holds by construction. Checked: `NoUseAfterWipe`, `WipeIsPrompt` (a key is
+zeroed exactly when nothing can reach it), `KeysWipedAtExit`, termination.
+
+In Rust this is `HashMap<Fp, Arc<Identity>>` owned by one task (or behind
+one `Mutex` never held across an await): a lease is an `Arc` clone, the
+wipe is `Identity`'s zeroizing `Drop`, and `WipeIsPrompt` is "Drop runs
+when the last `Arc` goes". `Identity` is `Send + Sync` (read-only after
+creation); only the keeper needs `&mut` to the map.
+
+Gap between have and should have: the Go store gets the same safety from
+`Store.mu` plus a per-identity RWMutex, at the cost of `Remove` blocking
+until in-flight operations finish and the subtle (but checked) rule that
+`admit` takes a read lock while holding `Store.mu`. Not worth a rewrite in
+Go; it is the shape to take in Rust.

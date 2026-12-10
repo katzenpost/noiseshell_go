@@ -159,9 +159,10 @@ Next ==
     \/ \E p \in Mutators : Mutate(p)
     \/ (AllDone /\ UNCHANGED vars)
 
-Spec == Init /\ [][Next]_vars /\ WF_vars(Keeper)
-             /\ \A p \in Ops : WF_vars(OpStep(p))
-             /\ \A p \in Mutators : WF_vars(Mutate(p))
+Spec ==
+    /\ Init /\ [][Next]_vars /\ WF_vars(Keeper)
+    /\ \A p \in Ops : WF_vars(OpStep(p))
+    /\ \A q \in Mutators : WF_vars(Mutate(q))
 
 -----------------------------------------------------------------------------
 NoUseAfterWipe == \A p \in Ops : pc[p] = "use" => ~wiped[held[p]]

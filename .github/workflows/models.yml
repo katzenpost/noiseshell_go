@@ -30,7 +30,7 @@ jobs:
         name: List every TLC configuration
         run: |
           cd models
-          echo "configs=$(find tla -name '*.cfg' | sort | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+          echo "configs=$(find tla_plus -name '*.cfg' | sort | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
 
   tlc:
     name: ${{ matrix.config }}

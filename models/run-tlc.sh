@@ -1,9 +1,9 @@
 #!/bin/sh
-# Run TLC on every model configuration under models/tla.
+# Run TLC on every model configuration under models/tla_plus.
 #
 # Usage: models/run-tlc.sh [path/to/tla2tools.jar] [filter]
 #
-# Each configuration X.cfg in models/tla/<subsystem>/ checks the module
+# Each configuration X.cfg in models/tla_plus/<subsystem>/ checks the module
 # whose name is the longest X prefix with a .tla beside it (AgentStore.cfg
 # and AgentStoreExit.cfg both check AgentStore.tla).  Its first line says
 # what TLC must report:
@@ -24,7 +24,7 @@ mkdir -p "$out"
 fail=0
 summary=""
 
-for cfg in $(find "$here/tla" -name '*.cfg' | sort); do
+for cfg in $(find "$here/tla_plus" -name '*.cfg' | sort); do
 	case "$cfg" in *"$filter"*) ;; *) continue ;; esac
 	dir=$(dirname "$cfg")
 	name=$(basename "$cfg" .cfg)
