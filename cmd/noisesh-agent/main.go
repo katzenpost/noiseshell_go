@@ -94,18 +94,34 @@ func runForeground(cmd *cobra.Command, shell shellKind, readyFD int) error {
 			return errors.New("bad --" + flagReadyFD)
 		}
 	}
+	return serve(func(srv *agent.Server, err error) {
+		switch {
+		case ready != nil:
+			reportReady(ready, err)
+		case err == nil:
+			writeEnv(cmd.OutOrStdout(), shell, srv.Path(), os.Getpid())
+		}
+	})
+}
+
+// stopSignals end a serving agent through Serve's cleanup, which unlinks
+// the socket and then removes and releases the lock file.
+var stopSignals = []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP}
+
+// serve catches stopSignals, then listens, announces the outcome (the
+// ready report or the printed commands, which publish the pid) and serves
+// until one of them arrives. The handler goes in first: a signal sent the
+// moment the pid is known, before Serve runs, must still end the agent
+// through Serve's cleanup rather than by the default action, which would
+// leave the socket and the lock file behind.
+func serve(announce func(*agent.Server, error)) error {
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals...)
+	defer stop()
 	srv, err := listen()
-	if ready != nil {
-		reportReady(ready, err)
-	}
+	announce(srv, err)
 	if err != nil {
 		return err
 	}
-	if ready == nil {
-		writeEnv(cmd.OutOrStdout(), shell, srv.Path(), os.Getpid())
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-	defer stop()
 	return srv.Serve(ctx)
 }
 
