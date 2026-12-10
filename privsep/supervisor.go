@@ -2,6 +2,7 @@ package privsep
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/katzenpost/noiseshell_go/config"
 	"github.com/katzenpost/noiseshell_go/conn"
@@ -225,9 +227,9 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	}
 
 	// A role exiting is fatal: tear everything down.
-	exits := make(chan string, 2)
-	go func() { keyCmd.Wait(); exits <- RoleKey }()
-	go func() { transCmd.Wait(); exits <- RoleTransport }()
+	exits := make(chan error, 2)
+	go func() { exits <- roleExit(RoleKey, keyCmd.Wait()) }()
+	go func() { exits <- roleExit(RoleTransport, transCmd.Wait()) }()
 
 	serveErr := make(chan error, 1)
 	go func() {
@@ -243,9 +245,16 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	var err2 error
 	select {
 	case <-ctx.Done():
-	case role := <-exits:
-		err2 = fmt.Errorf("privsep: %s role exited", role)
+	case err2 = <-exits:
 	case err2 = <-serveErr:
+		if err2 == nil {
+			err2 = ErrBrokerClosed
+		}
+		// A role that dies closes the broker socket first: name it.
+		select {
+		case err2 = <-exits:
+		case <-time.After(RoleExitGrace):
+		}
 	}
 	brokerConn.Close()
 	// A policy refusal also surfaces as an IPC violation; report the
@@ -457,3 +466,19 @@ func (s *Supervisor) hostLines(l boundListener) []string {
 }
 
 func framedTransport(name string) bool { return name == transport.NameQUIC }
+
+// ErrRoleExited is a role process ending while the daemon runs; every
+// role exit is fatal.
+var ErrRoleExited = errors.New("privsep: role exited")
+
+// ErrBrokerClosed is the broker socket closing with no role exit seen.
+var ErrBrokerClosed = errors.New("privsep: broker connection closed")
+
+// roleExit describes how a role process ended (exit status or signal).
+func roleExit(role string, waitErr error) error {
+	how := "exit status 0"
+	if waitErr != nil {
+		how = waitErr.Error()
+	}
+	return fmt.Errorf("%w: %s role exited: %s", ErrRoleExited, role, how)
+}
