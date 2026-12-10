@@ -762,7 +762,7 @@ specified so every implementation's `noisesh` can share a connection
 with the others'. The first `noisesh` to a tuple listens on
 
 ```
-$XDG_RUNTIME_DIR/noisesh/master-<hex(BLAKE2b-128("noisesh-master-v1" || 0x00 || address || 0x00 || user || 0x00 || protocol_string || 0x00))>
+$XDG_RUNTIME_DIR/noisesh/master-<hex(BLAKE2b-128("noisesh-master-v2" || 0x00 || address || 0x00 || user || 0x00 || protocol_string || 0x00))>
 ```
 
 with mode 0600, where `address` is the dialed `host:port`, `user` the
@@ -773,8 +773,19 @@ A later invocation of the same tuple connects and the exchange is records
 ```cddl
 request = {0: command: tstr, ? 1: [* env], ? 2: pty}   ; kind 1, client to master, once, with fds 0, 1, 2 as SCM_RIGHTS on the same sendmsg
 winch   = {0: cols, 1: rows, ? 2: xpixels, ? 3: ypixels} ; kind 2, client to master, any number
+accepted = {}                                           ; kind 5, master to client, first, once it has counted the connection
 exit    = {0: code: uint, ? 1: error: tstr}             ; kind 3, master to client, once; ends the exchange
 ```
+
+The master sends `accepted` before reading anything: from then on it
+runs the request to its end and does not exit before it has. A thin
+client whose connection ends before `accepted` (a master on its way out
+hangs up on connections it has not counted, and the kernel resets those
+still in its listen backlog) knows nothing ran, and connects directly;
+after `accepted` a lost connection is an error, as the command may have
+run. The master decides to exit and stops counting connections in one
+critical section, so no connection is both counted and cut off. The
+hand-over is model-checked: `models/tla_plus/master`.
 
 `env` and `pty` are the session request bodies of section 4. The master
 opens a `session` channel on its connection, runs it with the passed

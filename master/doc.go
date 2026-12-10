@@ -12,8 +12,10 @@
 // Wire format on the unix socket: records "u16be length || CBOR" of
 // {0: kind, 1: body}; kinds are KindRequest (client to master, exactly
 // once, with the three descriptors as ancillary data on the same
-// sendmsg), KindWinch (client to master, any number) and KindExit (master
-// to client, once, ending the exchange). The master owns the passed
+// sendmsg), KindWinch (client to master, any number), KindAccepted
+// (master to client, first, once the master has counted the connection;
+// a client whose connection ends before it connects directly) and
+// KindExit (master to client, once, ending the exchange). The master owns the passed
 // descriptors for the session's duration and sets them non-blocking so a
 // read can be interrupted when the session ends, as ssh does.
 package master
