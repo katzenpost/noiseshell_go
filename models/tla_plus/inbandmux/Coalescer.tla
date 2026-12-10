@@ -60,11 +60,12 @@ VARIABLES
     streak,    \* records in a row written while bulk waited with no bulk frame
     hstreak,   \* the same for the hot list and hot frames
     hotAtBuild, \* hot was non-empty when rec was built
-    sentBulk   \* the last record written carried a bulk frame
+    sentBulk,  \* the last record written carried a bulk frame
+    pend       \* Mux.pendBytes: every queued unit
 
 vars == <<outq, hot, bulk, listed, urgent, kick, armed, fired, owed, left,
           nseq, expect, fifoOK, pc, all, ret, rec, more, bulkAtBuild, streak,
-          hstreak, hotAtBuild, sentBulk>>
+          hstreak, hotAtBuild, sentBulk, pend>>
 
 RECURSIVE SumSz(_)
 SumSz(q) == IF q = <<>> THEN 0 ELSE Head(q).sz + SumSz(Tail(q))
@@ -72,8 +73,6 @@ SumSz(q) == IF q = <<>> THEN 0 ELSE Head(q).sz + SumSz(Tail(q))
 RECURSIVE SumQ(_)
 SumQ(cs) == IF cs = {} THEN 0
             ELSE LET c == CHOOSE x \in cs : TRUE IN SumSz(outq[c]) + SumQ(cs \ {c})
-
-Pend == SumQ(Queues)
 
 Init ==
     /\ outq = [q \in Queues |-> <<>>]
@@ -90,6 +89,7 @@ Init ==
     /\ pc = "sel" /\ all = FALSE /\ ret = "sel" /\ rec = <<>> /\ more = FALSE
     /\ bulkAtBuild = FALSE /\ streak = 0 /\ sentBulk = FALSE
     /\ hstreak = 0 /\ hotAtBuild = FALSE
+    /\ pend = 0
 
 -----------------------------------------------------------------------------
 (* Producers: enqueueLocked / enqueueChannelLocked + queuedLocked, under mu. *)
@@ -97,6 +97,7 @@ Init ==
 Enq(q, sz, urg) ==
     /\ outq' = [outq EXCEPT ![q] = Append(@, [ch |-> q, seq |-> nseq[q], sz |-> sz, urg |-> urg])]
     /\ nseq' = [nseq EXCEPT ![q] = (@ + 1) % M]
+    /\ pend' = pend + sz
     /\ IF q # "ctrl" /\ ~listed[q]
          THEN /\ listed' = [listed EXCEPT ![q] = TRUE]
               /\ IF q = "H" THEN hot' = Append(hot, q) /\ UNCHANGED bulk
@@ -177,53 +178,54 @@ SelKick ==
     /\ kick' = FALSE /\ pc' = "k1"
     /\ UNCHANGED <<outq, hot, bulk, listed, urgent, armed, fired, owed, left,
                    nseq, expect, fifoOK, all, ret, rec, more, bulkAtBuild,
-                   streak, sentBulk, hstreak, hotAtBuild>>
+                   streak, sentBulk, hstreak, hotAtBuild, pend>>
 
 SelTimer ==
     /\ pc = "sel" /\ armed /\ fired
     /\ armed' = FALSE /\ fired' = FALSE
     /\ all' = TRUE /\ ret' = "sel" /\ pc' = "fb"
     /\ UNCHANGED <<outq, hot, bulk, listed, urgent, kick, owed, left, nseq,
-                   expect, fifoOK, rec, more, bulkAtBuild, streak, sentBulk, hstreak, hotAtBuild>>
+                   expect, fifoOK, rec, more, bulkAtBuild, streak, sentBulk, hstreak, hotAtBuild, pend>>
 
 \* case <-m.kick: read and clear urgent, full; flush now if either.
 K1 ==
     /\ pc = "k1"
     /\ urgent' = FALSE
-    /\ IF urgent \/ Pend >= Cap
+    /\ IF urgent \/ pend >= Cap
          THEN /\ armed' = FALSE /\ fired' = FALSE   \* stopTimer
               /\ all' = urgent /\ ret' = "k2" /\ pc' = "fb"
          ELSE /\ pc' = "k2"
-              /\ UNCHANGED <<armed, fired, all, ret>>
+              /\ UNCHANGED <<armed, fired, all, ret, pend>>
     /\ UNCHANGED <<outq, hot, bulk, listed, kick, owed, left, nseq, expect,
-                   fifoOK, rec, more, bulkAtBuild, streak, sentBulk, hstreak, hotAtBuild>>
+                   fifoOK, rec, more, bulkAtBuild, streak, sentBulk, hstreak, hotAtBuild, pend>>
 
 \* have := pendBytes > 0; arm the timer if unset.
 K2 ==
     /\ pc = "k2"
-    /\ armed' = (armed \/ Pend > 0)
+    /\ armed' = (armed \/ pend > 0)
     /\ pc' = "sel"
     /\ UNCHANGED <<outq, hot, bulk, listed, urgent, kick, fired, owed, left,
                    nseq, expect, fifoOK, all, ret, rec, more, bulkAtBuild,
-                   streak, sentBulk, hstreak, hotAtBuild>>
+                   streak, sentBulk, hstreak, hotAtBuild, pend>>
 
 \* flushRecords, under mu: return, or build one record.
 FB ==
     /\ pc = "fb"
-    /\ IF ~all /\ Pend < Cap
+    /\ IF ~all /\ pend < Cap
          THEN /\ pc' = ret
               /\ UNCHANGED <<outq, hot, bulk, listed, urgent, owed, rec, more,
-                             bulkAtBuild, hotAtBuild>>
+                             bulkAtBuild, hotAtBuild, pend>>
          ELSE LET b == Build IN
               IF b.items = <<>>
                 THEN /\ pc' = ret
                      /\ UNCHANGED <<outq, hot, bulk, listed, urgent, owed, rec,
-                                    more, bulkAtBuild, hotAtBuild>>
+                                    more, bulkAtBuild, hotAtBuild, pend>>
                 ELSE /\ outq' = b.outq /\ hot' = b.hot /\ bulk' = b.bulk
                      /\ listed' = b.listed
                      /\ rec' = b.items
-                     /\ more' = (Pend - b.size > 0)
-                     /\ urgent' = IF Pend - b.size > 0 THEN urgent ELSE FALSE
+                     /\ more' = (pend - b.size > 0)
+                     /\ pend' = pend - b.size
+                     /\ urgent' = IF pend - b.size > 0 THEN urgent ELSE FALSE
                      /\ owed' = (b.bulk # <<>> /\ ~HasBulk(b.items))
                      /\ bulkAtBuild' = (bulk # <<>>)
                      /\ hotAtBuild' = (hot # <<>>)
@@ -245,14 +247,14 @@ FW ==
     /\ rec' = <<>>
     /\ pc' = IF more THEN "fb" ELSE ret
     /\ UNCHANGED <<outq, hot, bulk, listed, urgent, kick, armed, fired, owed,
-                   left, nseq, all, ret, more, bulkAtBuild, hotAtBuild>>
+                   left, nseq, all, ret, more, bulkAtBuild, hotAtBuild, pend>>
 
 Fire ==
     /\ armed /\ ~fired
     /\ fired' = TRUE
     /\ UNCHANGED <<outq, hot, bulk, listed, urgent, kick, armed, owed, left,
                    nseq, expect, fifoOK, pc, all, ret, rec, more, bulkAtBuild,
-                   streak, sentBulk, hstreak, hotAtBuild>>
+                   streak, sentBulk, hstreak, hotAtBuild, pend>>
 
 SendLoop == SelKick \/ SelTimer \/ K1 \/ K2 \/ FB \/ FW
 
@@ -262,7 +264,7 @@ Next == SendLoop \/ Fire \/ Produce
 \* select: an idle mux, not a deadlock.  A state with frames queued, no
 \* kick and no timer is NOT idle: TLC reports it as a deadlock (a frame
 \* stranded by a lost wakeup).
-Idle == /\ pc = "sel" /\ ~kick /\ ~armed /\ Pend = 0 /\ ~HotSat
+Idle == /\ pc = "sel" /\ ~kick /\ ~armed /\ pend = 0 /\ ~HotSat
         /\ \A q \in Queues : left[q] = 0
 
 Spec ==
@@ -275,6 +277,8 @@ Spec ==
 FifoOK == fifoOK
 
 \* A channel is listed exactly when it has queued frames, and only once.
+PendCounts == pend = SumQ(Queues)
+
 ListsConsistent ==
     /\ \A c \in Chans : listed[c] <=> outq[c] # <<>>
     /\ \A c \in Chans :
