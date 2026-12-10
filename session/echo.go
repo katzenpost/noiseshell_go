@@ -51,22 +51,34 @@ func (a *echoAcker) copyInput(dst io.Writer) {
 	var off uint64
 	for {
 		n, err := a.ch.Read(buf)
-		if n > 0 {
-			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return
+		// The echo clock of a byte starts when the write that took it
+		// returns, so a blocking write delays it and a short one marks
+		// only what the terminal took; the rest is written again.
+		for b := buf[:n]; len(b) > 0; {
+			w, werr := dst.Write(b)
+			if w > 0 {
+				off += uint64(w)
+				a.mark(off)
+				b = b[w:]
 			}
-			off += uint64(n)
-			a.pmu.Lock()
-			a.pending = append(a.pending, inputMark{end: off, at: time.Now()})
-			a.pmu.Unlock()
-			select {
-			case a.wake <- struct{}{}:
-			default:
+			if werr != nil || w == 0 {
+				return
 			}
 		}
 		if err != nil {
 			return
 		}
+	}
+}
+
+// mark notes that input up to end has reached the terminal now.
+func (a *echoAcker) mark(end uint64) {
+	a.pmu.Lock()
+	a.pending = append(a.pending, inputMark{end: end, at: time.Now()})
+	a.pmu.Unlock()
+	select {
+	case a.wake <- struct{}{}:
+	default:
 	}
 }
 
