@@ -75,3 +75,15 @@ var DefaultAcceptEnv = []string{"GIT_PROTOCOL"}
 //
 // The Makefile's SYSCONFDIR does that.
 var SystemConfigDir = DefaultSystemConfigDir
+
+// Server sandbox policies (noiseshd.toml "sandbox").
+const (
+	// SandboxRequired refuses to run unless every sandboxed role reports
+	// full confinement, or a partial one the operator acknowledged in
+	// sandbox_allow_partial.
+	SandboxRequired = "required"
+	// SandboxBestEffort logs what each role reports and runs regardless.
+	SandboxBestEffort = "best-effort"
+	// DefaultSandbox is the policy when the key is absent.
+	DefaultSandbox = SandboxRequired
+)

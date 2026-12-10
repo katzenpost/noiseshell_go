@@ -16,6 +16,11 @@ const (
 	tAuthorizeOK ipc.Type = 3 // broker -> transport reply, carries a socketpair fd
 	tAuthorizeNo ipc.Type = 4 // broker -> transport reply, refused
 
+	// Key or transport to broker, once, right after the role restricts
+	// itself: its SandboxStatus. The broker permits nothing else from the
+	// transport until it has accepted that report.
+	tSandboxStatus ipc.Type = 5
+
 	// Transport and key.
 	tKeyInfo      ipc.Type = 10 // transport -> key request
 	tKeyInfoReply ipc.Type = 11
@@ -89,4 +94,17 @@ type Handoff struct {
 	Material noise.Material `cbor:"0,keyasint"`
 	RTTHint  int64          `cbor:"1,keyasint"`
 	Framed   bool           `cbor:"2,keyasint"`
+}
+
+// SandboxStatus is each sandboxed role's report of its own confinement,
+// sent once to the broker right after the role restricts itself and
+// before it serves anything. Mode is full, partial or none (the
+// sandbox.Mode values); Partial is the code an operator acknowledges for a
+// partial mode.
+type SandboxStatus struct {
+	Role      string `cbor:"0,keyasint"`
+	Mechanism string `cbor:"1,keyasint"`
+	Mode      string `cbor:"2,keyasint"`
+	Reason    string `cbor:"3,keyasint"`
+	Partial   string `cbor:"4,keyasint,omitempty"`
 }

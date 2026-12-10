@@ -119,6 +119,9 @@ func parent(ctx context.Context, configPath string, noPrivsep, verbose bool) err
 		level = slog.LevelDebug
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	if err := privsep.CheckSandboxStartup(cfg, noPrivsep, log); err != nil {
+		return err
+	}
 	if noPrivsep {
 		return runInProcess(ctx, cfg, log)
 	}

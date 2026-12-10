@@ -209,3 +209,25 @@ func TestSystemConfigDirOverride(t *testing.T) {
 		t.Fatalf("authorized path %q %v", p, err)
 	}
 }
+
+// The sandbox policy defaults to required; best-effort and an
+// acknowledged partial parse; anything else is refused.
+func TestServerSandboxPolicy(t *testing.T) {
+	s, err := DecodeServer(strings.NewReader(exampleServer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Sandbox != SandboxRequired || DefaultSandbox != SandboxRequired {
+		t.Fatalf("default sandbox %q", s.Sandbox)
+	}
+	s, err = DecodeServer(strings.NewReader("sandbox = \"best-effort\"\nsandbox_allow_partial = [\"transport-quic\"]\n" + exampleServer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Sandbox != SandboxBestEffort || len(s.SandboxAllowPartial) != 1 || s.SandboxAllowPartial[0] != "transport-quic" {
+		t.Fatalf("%q %q", s.Sandbox, s.SandboxAllowPartial)
+	}
+	if _, err := DecodeServer(strings.NewReader("sandbox = \"off\"\n" + exampleServer)); !errors.Is(err, ErrSandboxPolicy) {
+		t.Fatalf("want ErrSandboxPolicy, got %v", err)
+	}
+}

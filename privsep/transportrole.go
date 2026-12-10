@@ -57,6 +57,7 @@ func RunTransport(ctx context.Context, log *slog.Logger) error {
 	}
 	socks := []uintptr{brokerFD, keyFD}
 	datagram := false
+	var listeners []transport.Listener
 	for _, ls := range cfg.Listeners {
 		lis, lf, err := t.listen(ctx, ls)
 		if err != nil {
@@ -71,10 +72,20 @@ func RunTransport(ctx context.Context, log *slog.Logger) error {
 		} else {
 			socks = append(socks, lf.Fd())
 		}
-		go t.accept(ctx, lis, ls)
+		listeners = append(listeners, lis)
 	}
-	if err := applyTransportSandbox(socks, datagram, log); err != nil {
+	st, err := applyTransportSandbox(socks, datagram, log)
+	if err != nil {
 		return err
+	}
+	// The report is the first message to the broker, which permits no
+	// authorization before it; accepting starts only after it, so no
+	// client reaches an unconfined or unreported transport.
+	if err := brokerConn.Send(tSandboxStatus, statusOf(RoleTransport, st)); err != nil {
+		return fmt.Errorf("privsep: sandbox status: %w", err)
+	}
+	for i, lis := range listeners {
+		go t.accept(ctx, lis, cfg.Listeners[i])
 	}
 	<-ctx.Done()
 	return nil

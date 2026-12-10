@@ -13,12 +13,14 @@ import (
 
 // RunKey is the key role: it holds the host static private key and answers
 // DH and Decapsulate requests from the transport, and nothing else. It
-// reads the key from the inherited descriptor, drops into the sandbox, and
-// serves until the transport closes (PLAN section 4).
+// reads the key from the inherited descriptor, drops into the sandbox,
+// reports the confinement it observes to the broker once, and serves until
+// the transport closes (PLAN section 4).
 func RunKey(log *slog.Logger) error {
 	keyFile := os.NewFile(uintptr(extraFileBase+fdKeyHostKey), "host-key")
 	ipcFile := os.NewFile(uintptr(extraFileBase+fdKeyIPC), "key-ipc")
-	if keyFile == nil || ipcFile == nil {
+	statusFile := os.NewFile(uintptr(extraFileBase+fdKeyStatus), "key-status")
+	if keyFile == nil || ipcFile == nil || statusFile == nil {
 		return fmt.Errorf("privsep: key role started without its endowment (run through the broker, not directly)")
 	}
 	backend, err := loadKeyBackend(keyFile)
@@ -36,11 +38,27 @@ func RunKey(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	if err := sandbox.Restrict(RoleKey, sandbox.Descriptors{
-		WriteOnly: []uintptr{os.Stderr.Fd()},
-		ReadWrite: []uintptr{ipcFD},
-	}, log); err != nil {
+	statusConn, err := ipc.New(statusFile)
+	if err != nil {
 		return err
+	}
+	statusFD, err := statusConn.RawFD()
+	if err != nil {
+		return err
+	}
+	st, err := sandbox.Restrict(RoleKey, sandbox.Descriptors{
+		WriteOnly: []uintptr{os.Stderr.Fd()},
+		ReadWrite: []uintptr{ipcFD, statusFD},
+	}, log)
+	if err != nil {
+		return err
+	}
+	// The report is the status socket's only message; closing it leaves
+	// the key role talking to the transport alone.
+	err = statusConn.Send(tSandboxStatus, statusOf(RoleKey, st))
+	statusConn.Close()
+	if err != nil {
+		return fmt.Errorf("privsep: sandbox status: %w", err)
 	}
 	return ipc.Serve(conn, ks.table(), log)
 }

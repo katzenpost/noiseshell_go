@@ -81,8 +81,9 @@ func dup(f *os.File) (*os.File, error) {
 	return os.NewFile(uintptr(fd), f.Name()+"-dup"), nil
 }
 
-// applyTransportSandbox confines the transport role to its sockets and log.
-func applyTransportSandbox(sockets []uintptr, datagram bool, log *slog.Logger) error {
+// applyTransportSandbox confines the transport role to its sockets and log
+// and returns the confinement it observes.
+func applyTransportSandbox(sockets []uintptr, datagram bool, log *slog.Logger) (sandbox.Status, error) {
 	return sandbox.Restrict(RoleTransport, sandbox.Descriptors{
 		WriteOnly: []uintptr{os.Stderr.Fd()},
 		ReadWrite: sockets,

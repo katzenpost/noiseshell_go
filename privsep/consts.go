@@ -40,6 +40,9 @@ const (
 	fdKeyLog     = 0
 	fdKeyHostKey = 1
 	fdKeyIPC     = 2
+	// fdKeyStatus is the key role's socket to the broker, which carries
+	// its one SandboxStatus and is then closed.
+	fdKeyStatus = 3
 
 	fdTransportLog       = 0
 	fdTransportBrokerIPC = 1
