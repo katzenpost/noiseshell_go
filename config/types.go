@@ -51,8 +51,8 @@ type Server struct {
 	// HostKey is the static private key file (unencrypted: an empty
 	// passphrase); default /etc/noisesh/host_key.
 	HostKey string `toml:"host_key,omitempty"`
-	// Protocols is the directory of protocol files; default
-	// /etc/noisesh/protocols.
+	// Protocols is the directory holding the protocol files (<name>.toml);
+	// default the system configuration directory, beside noiseshd.toml.
 	Protocols string `toml:"protocols,omitempty"`
 	// AcceptEnv lists the environment variables an env request may set
 	// (sshd's AcceptEnv); default DefaultAcceptEnv.
@@ -188,7 +188,7 @@ func (s *Server) Validate() error {
 		s.HostKey = filepath.Join(SystemConfigDir, HostKeyFile)
 	}
 	if s.Protocols == "" {
-		s.Protocols = filepath.Join(SystemConfigDir, ProtocolsDir)
+		s.Protocols = SystemConfigDir
 	}
 	if s.AcceptEnv == nil {
 		s.AcceptEnv = append([]string(nil), DefaultAcceptEnv...)

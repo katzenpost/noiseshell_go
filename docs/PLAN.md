@@ -602,7 +602,7 @@ $XDG_CONFIG_HOME/noisesh/known_hosts.toml     pinned host keys
 $XDG_CONFIG_HOME/noisesh/authorized.toml      keys allowed to log in as me
 $XDG_DATA_HOME/noisesh/keys/                  identity key files
 $XDG_RUNTIME_DIR/noisesh/                     agent and master sockets
-/etc/noisesh/noiseshd.toml, /etc/noisesh/protocols/, /etc/noisesh/host_key
+/etc/noisesh/noiseshd.toml, /etc/noisesh/<protocol>.toml, /etc/noisesh/host_key
 ```
 
 The matching-config problem you flagged is real and this is the proposed

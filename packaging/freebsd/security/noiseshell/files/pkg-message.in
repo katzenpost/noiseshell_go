@@ -9,7 +9,7 @@ Start the server like sshd:
   service noiseshd start
 
 The first start creates whatever is missing in %%ETCDIR%%: the
-host key, protocols/pq.toml and noiseshd.toml with one tcp listener on a
+host key, pq.toml (the protocol file) and noiseshd.toml with one tcp listener on a
 random high port (set noiseshd_kem and noiseshd_port in rc.conf
 beforehand to choose them). Existing files are never touched.
 

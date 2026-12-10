@@ -87,7 +87,7 @@ func TestServerDefaultsAndEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.HostKey != filepath.Join(SystemConfigDir, HostKeyFile) || s.Protocols != filepath.Join(SystemConfigDir, ProtocolsDir) {
+	if s.HostKey != filepath.Join(SystemConfigDir, HostKeyFile) || s.Protocols != SystemConfigDir {
 		t.Fatalf("defaults %+v", s)
 	}
 	if got := s.AcceptEnv; len(got) != 1 || got[0] != DefaultAcceptEnv[0] {

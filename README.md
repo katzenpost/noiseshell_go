@@ -41,12 +41,12 @@ make build
 export PATH=$PWD/bin:$PATH
 
 # Server: a host key, a protocol file, a config with one listener.
-mkdir -p /tmp/srv/protocols
+mkdir -p /tmp/srv
 noisesh-keygen key new --kind kem --scheme MLKEM768-X25519 --out /tmp/srv/host_key --no-passphrase
-noisesh-keygen protocol new --kind pqnoise --kem MLKEM768-X25519 --name pq --out /tmp/srv/protocols/pq.toml
+noisesh-keygen protocol new --kind pqnoise --kem MLKEM768-X25519 --name pq --out /tmp/srv/pq.toml
 cat > /tmp/srv/noiseshd.toml <<'EOT'
 host_key  = "/tmp/srv/host_key"
-protocols = "/tmp/srv/protocols"
+protocols = "/tmp/srv"
 # Sandbox policy (default sandbox = "required"): on FreeBSD the QUIC transport
 # is only partially confined and must be acknowledged; on macOS, which has no
 # sandbox mechanism, use sandbox = "best-effort" instead.
@@ -128,7 +128,7 @@ grep 'host line' /var/log/messages        # publish it; clients pin it
 ```
 
 Like sshd's host keys, the first start creates whatever is missing: the
-host key, `protocols/pq.toml` and `noiseshd.toml` with one tcp listener
+host key, `pq.toml` (the protocol file) and `noiseshd.toml` with one tcp listener
 on a random high port. Existing files are never touched.
 
 The rc.d knobs are `noiseshd_enable`, `noiseshd_config`, `noiseshd_flags`,

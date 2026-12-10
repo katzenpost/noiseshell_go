@@ -5,7 +5,7 @@
 # port. Pick a random high one (jot -r 1 20000 60000).
 
 host_key  = "%%ETCDIR%%/host_key"
-protocols = "%%ETCDIR%%/protocols"
+protocols = "%%ETCDIR%%"
 
 # Environment variables a client may set (sshd's AcceptEnv).
 # accept_env = ["GIT_PROTOCOL"]

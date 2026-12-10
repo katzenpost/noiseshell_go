@@ -201,7 +201,7 @@ func TestSystemConfigDirOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.HostKey != local+"/"+HostKeyFile || s.Protocols != local+"/"+ProtocolsDir {
+	if s.HostKey != local+"/"+HostKeyFile || s.Protocols != local {
 		t.Fatalf("defaults %q %q", s.HostKey, s.Protocols)
 	}
 	p, err := SystemAuthorizedPath("alice")

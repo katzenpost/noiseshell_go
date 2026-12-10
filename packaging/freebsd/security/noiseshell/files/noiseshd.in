@@ -15,7 +15,7 @@
 #				stderr; daemon(8) sends it to syslog.
 #
 # First start, like sshd's host key generation: whatever is missing of
-# %%ETCDIR%%/host_key, %%ETCDIR%%/protocols/pq.toml and
+# %%ETCDIR%%/host_key, %%ETCDIR%%/pq.toml (the protocol file) and
 # %%ETCDIR%%/noiseshd.toml (the sample plus one tcp listener; tcp because
 # Capsicum confines its transport role fully) is created. Existing files
 # are never touched.
@@ -108,11 +108,10 @@ noiseshd_firstrun()
 		    --out "${_noiseshd_etc}/host_key" --no-passphrase >/dev/null || return 1
 	fi
 	umask 022
-	if [ ! -f "${_noiseshd_etc}/protocols/pq.toml" ]; then
+	if [ ! -f "${_noiseshd_etc}/pq.toml" ]; then
 		echo "Generating ${name} protocol file pq."
-		mkdir -p "${_noiseshd_etc}/protocols"
 		${_noiseshd_keygen} protocol new --kind pqnoise --kem "${noiseshd_kem}" \
-		    --name pq --out "${_noiseshd_etc}/protocols/pq.toml" >/dev/null || return 1
+		    --name pq --out "${_noiseshd_etc}/pq.toml" >/dev/null || return 1
 	fi
 	# pkg's @sample installs the sample as the config: an unedited copy
 	# counts as missing.

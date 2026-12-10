@@ -49,7 +49,7 @@ GID_FILES=	${PORTSDIR}/GIDs ${.CURDIR}/../../GIDs
 _BINS=		noisesh noisesh-agent noisesh-keygen noiseshd
 
 post-install:
-	${MKDIR} ${STAGEDIR}${ETCDIR}/protocols ${STAGEDIR}${ETCDIR}/authorized.d
+	${MKDIR} ${STAGEDIR}${ETCDIR}/authorized.d
 	${INSTALL_DATA} ${WRKDIR}/noiseshd.toml.sample ${STAGEDIR}${ETCDIR}/noiseshd.toml.sample
 	${MKDIR} ${STAGEDIR}${PREFIX}/share/bash-completion/completions \
 		${STAGEDIR}${PREFIX}/share/zsh/site-functions \
