@@ -37,3 +37,6 @@ const (
 	// for the glitch triggers while some are outstanding.
 	TickInterval = 50 * time.Millisecond
 )
+
+// wideWidth is the number of cells a wide character covers.
+const wideWidth = 2

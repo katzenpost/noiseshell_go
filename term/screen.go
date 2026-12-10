@@ -799,3 +799,24 @@ func writeColor(b *strings.Builder, c Color, base, bright, ext int) {
 		b.WriteString(";" + strconv.Itoa(ext) + ";2;" + strconv.Itoa(int(c.Value>>16&0xff)) + ";" + strconv.Itoa(int(c.Value>>8&0xff)) + ";" + strconv.Itoa(int(c.Value&0xff)))
 	}
 }
+
+// ScreenModes is the screen state beyond cells, cursor and pen that decides
+// where and how a write lands: the size, which screen is shown, the
+// scroll region, the insert, origin and autowrap modes and the character
+// sets. The predict package voids its predictions when it changes.
+type ScreenModes struct {
+	Cols, Rows                     int
+	Alt                            bool
+	Top, Bottom                    int
+	Insert, Origin, NoAutowrap     bool
+	G0Special, G1Special, ShiftOut bool
+}
+
+// Modes returns the current screen modes.
+func (s *Screen) Modes() ScreenModes {
+	return ScreenModes{
+		Cols: s.cols, Rows: s.rows, Alt: s.alt, Top: s.top, Bottom: s.bottom,
+		Insert: s.insert, Origin: s.origin, NoAutowrap: s.noAutowrap,
+		G0Special: s.g0Special, G1Special: s.g1Special, ShiftOut: s.shiftOut,
+	}
+}

@@ -453,7 +453,10 @@ printable characters, backspace and left/right arrows in epochs that are
 shown only once one prediction in them is confirmed by an `echo_ack`,
 and draws them over the terminal between output writes, restoring the
 cells before the next output so the byte stream (and scrollback) is
-untouched. Its round-trip estimate comes from `ping` every 3 s.
+untouched. Output that changes the screen size, switches to or from the
+alternate screen, sets a scroll region or changes autowrap, insert,
+origin or the character sets drops every prediction. Its round-trip
+estimate comes from `ping` every 3 s.
 
 **Output pacing (PLAN 3.4, phase 5a).** The server never buffers a
 session's output beyond the channel's flow control: when the credit

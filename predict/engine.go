@@ -602,3 +602,8 @@ func (e *Engine) Overlay(s *term.Screen) (cells []Shown, row, col int, moved boo
 	}
 	return cells, row, col, moved
 }
+
+// Reset drops every prediction and starts a tentative epoch: what was
+// predicted was predicted on a screen that has changed under it (the
+// alternate screen, a scroll region, the character sets, the size).
+func (e *Engine) Reset() { e.reset() }

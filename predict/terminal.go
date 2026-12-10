@@ -46,7 +46,19 @@ func (t *Terminal) Output(p []byte, ack uint64) error {
 	var b strings.Builder
 	t.undraw(&b)
 	b.Write(p)
+	modes := t.screen.Modes()
 	t.screen.Write(p)
+	if t.screen.Modes() != modes {
+		// undraw restores cells, cursor and pen, which is all a
+		// prediction changes; it is only right in the modes the
+		// predictions were drawn in, and they were made for that
+		// screen. Rather than put back the alternate screen, scroll
+		// region, autowrap, insert and charset state, a change of any
+		// of them drops the predictions, as mosh drops its overlays on
+		// an incorrect prediction and makes keys that may change the
+		// echo state tentative (research/04 part 1).
+		t.engine.Reset()
+	}
 	if ack > 0 {
 		t.engine.SetLateAck(ack)
 	}
@@ -98,10 +110,14 @@ func (t *Terminal) Resize(cols, rows int) error {
 	if t.mode == Never {
 		return nil
 	}
+	// The real terminal has already resized: restore the drawn cells
+	// that are still on it at the new size (an absolute move to one past
+	// the edge would land on the edge), and drop the predictions, which
+	// were made for the old geometry.
 	var b strings.Builder
-	t.undraw(&b)
 	t.screen.Resize(cols, rows)
-	t.engine.Cull(t.screen)
+	t.undraw(&b)
+	t.engine.Reset()
 	_, err := io.WriteString(t.out, b.String())
 	return err
 }
@@ -148,8 +164,12 @@ func (t *Terminal) undraw(b *strings.Builder) {
 	if len(t.drawn) == 0 && !t.cursorDrawn {
 		return
 	}
+	cols, rows := t.screen.Size()
 	for pos := range t.drawn {
 		row, col := pos[0], pos[1]
+		if row >= rows || col >= cols {
+			continue // gone with a resize
+		}
 		c := t.screen.Cell(row, col)
 		if c.Width == 0 && col > 0 {
 			col--
@@ -161,11 +181,16 @@ func (t *Terminal) undraw(b *strings.Builder) {
 	clear(t.drawn)
 	t.cursorDrawn = false
 	row, col := t.screen.Cursor()
-	cols, _ := t.screen.Size()
 	if t.screen.WrapPending() {
-		// Printing in the last column leaves the wrap pending again.
-		cup(b, row, cols-1)
-		writeCell(b, t.screen.Cell(row, cols-1))
+		// Printing in the last column leaves the wrap pending again;
+		// when that column is a wide character's right half, the whole
+		// character is printed, from the column before.
+		last := cols - 1
+		if t.screen.Cell(row, last).Width == 0 && last > 0 {
+			last--
+		}
+		cup(b, row, last)
+		writeCell(b, t.screen.Cell(row, last))
 	} else {
 		cup(b, row, col)
 	}
@@ -181,10 +206,24 @@ func (t *Terminal) draw(b *strings.Builder) {
 	if len(cells) == 0 && !moved {
 		return
 	}
+	cols, _ := t.screen.Size()
 	for _, s := range cells {
+		// A wide character's right half is drawn by its left half (a
+		// blank written there would break it), and a wide character
+		// that does not fit before the edge is not drawn; both cells a
+		// wide character covers are restored by undraw.
+		t.drawn[[2]int{s.Row, s.Col}] = true
+		switch {
+		case s.Cell.Width == 0:
+			continue
+		case s.Cell.Width == wideWidth:
+			if s.Col+1 >= cols {
+				continue
+			}
+			t.drawn[[2]int{s.Row, s.Col + 1}] = true
+		}
 		cup(b, s.Row, s.Col)
 		writeCell(b, s.Cell)
-		t.drawn[[2]int{s.Row, s.Col}] = true
 	}
 	if !moved {
 		row, col = t.screen.Cursor()
