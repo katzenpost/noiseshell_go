@@ -13,6 +13,7 @@ import (
 
 	kemschemes "github.com/katzenpost/hpqc/kem/schemes"
 	nikeschemes "github.com/katzenpost/hpqc/nike/schemes"
+	"golang.org/x/crypto/chacha20poly1305"
 )
 
 var update = flag.Bool("update", false, "rewrite testdata/vectors.json")
@@ -446,91 +447,219 @@ func TestKDFMemoryBelowEightP(t *testing.T) {
 	}
 }
 
-// TestKDFParamsMatrix: partial parameters are defaulted field by field and
-// the result checked against the one rule (caps, m_kib >= 8*p), the same
-// way by Validate and Encrypt; a header is checked literally, a zero field
-// there being malformed rather than a default. Accepted combinations whose
-// Argon2 run would be slow are checked through Validate and the header
-// check only.
-func TestKDFParamsMatrix(t *testing.T) {
+// TestKDFParamsResolve: caller parameters have each zero field replaced by
+// its default, then the result must be within the caps and have
+// m_kib >= 8*p. Validate reports the same verdict as resolve (which is
+// what Encrypt uses).
+func TestKDFParamsResolve(t *testing.T) {
 	const (
 		dt, dm, dp = DefaultArgon2Time, DefaultArgon2MemoryKiB, DefaultArgon2Threads
 		mt, mm, mp = MaxArgon2Time, MaxArgon2MemoryKiB, MaxArgon2Threads
 	)
-	type P = KDFParams
-	for _, tc := range []struct {
-		in       P
-		resolved P    // what Encrypt writes; zero if refused
-		header   bool // whether a header with in's literal values passes
+	tests := []struct {
+		name    string
+		in      KDFParams
+		want    KDFParams // the resolved parameters when accepted
+		wantErr string    // substring of the error when rejected
 	}{
-		{P{}, P{dt, dm, dp}, false},
-		{P{0, 1024, 1}, P{dt, 1024, 1}, false},
-		{P{1, 0, 1}, P{1, dm, 1}, false},
-		{P{1, 1024, 0}, P{1, 1024, dp}, false},
-		{P{0, 0, 1}, P{dt, dm, 1}, false},
-		{P{0, 1024, 0}, P{dt, 1024, dp}, false},
-		{P{1, 0, 0}, P{1, dm, dp}, false},
-		// Explicitly small memory with defaulted threads: 8*4 = 32 KiB.
-		{P{1, 16, 0}, P{}, false},
-		{P{0, 16, 0}, P{}, false},
-		{P{1, 31, 0}, P{}, false},
-		{P{1, 32, 0}, P{1, 32, dp}, false},
-		{P{1, 16, 2}, P{1, 16, 2}, true},
-		{P{1, 15, 2}, P{}, false},
-		{P{1, 8, 1}, P{1, 8, 1}, true},
-		{P{1, 7, 1}, P{}, false},
-		// Explicit threads with defaulted memory.
-		{P{1, 0, mp}, P{1, dm, mp}, false},
-		{P{1, 0, mp + 1}, P{}, false},
-		{P{0, 0, mp}, P{dt, dm, mp}, false},
-		// Caps.
-		{P{mt, mm, mp}, P{mt, mm, mp}, true},
-		{P{mt + 1, 1024, 1}, P{}, false},
-		{P{1, mm + 1, 1}, P{}, false},
-		{P{1, 1024, mp + 1}, P{}, false},
-		{P{mt + 1, 0, 0}, P{}, false},
-		{P{0, mm + 1, 0}, P{}, false},
-		{P{0, 0, mp + 1}, P{}, false},
-		{P{0, mm, 0}, P{dt, mm, dp}, false},
-		{P{1, 8 * mp, mp}, P{1, 8 * mp, mp}, true},
-		{P{1, 8*mp - 1, mp}, P{}, false},
-	} {
-		ok := tc.resolved != P{}
-		cheap := uint64(tc.resolved.Time)*uint64(tc.resolved.MemoryKiB) <= dt*dm
-		hdrCheap := uint64(tc.in.Time)*uint64(tc.in.MemoryKiB) <= dt*dm
+		{"all defaults", KDFParams{}, KDFParams{dt, dm, dp}, ""},
+		{"default t", KDFParams{0, 1024, 1}, KDFParams{dt, 1024, 1}, ""},
+		{"default m", KDFParams{1, 0, 1}, KDFParams{1, dm, 1}, ""},
+		{"default p", KDFParams{1, 1024, 0}, KDFParams{1, 1024, dp}, ""},
+		{"default t and m", KDFParams{0, 0, 1}, KDFParams{dt, dm, 1}, ""},
+		{"default t and p", KDFParams{0, 1024, 0}, KDFParams{dt, 1024, dp}, ""},
+		{"default m and p", KDFParams{1, 0, 0}, KDFParams{1, dm, dp}, ""},
+		{"max p, default m", KDFParams{1, 0, mp}, KDFParams{1, dm, mp}, ""},
+		{"max p, default t and m", KDFParams{0, 0, mp}, KDFParams{dt, dm, mp}, ""},
+		{"max m, default t and p", KDFParams{0, mm, 0}, KDFParams{dt, mm, dp}, ""},
+		{"all at caps", KDFParams{mt, mm, mp}, KDFParams{mt, mm, mp}, ""},
+		{"m = 8*p, p=1", KDFParams{1, 8, 1}, KDFParams{1, 8, 1}, ""},
+		{"m = 8*p, p=2", KDFParams{1, 16, 2}, KDFParams{1, 16, 2}, ""},
+		{"m = 8*p, default p", KDFParams{1, 8 * dp, 0}, KDFParams{1, 8 * dp, dp}, ""},
+		{"m = 8*p, max p", KDFParams{1, 8 * mp, mp}, KDFParams{1, 8 * mp, mp}, ""},
 
-		if err := tc.in.Validate(); (err == nil) != ok {
-			t.Errorf("Validate %+v: err %v, want accepted=%v", tc.in, err, ok)
-		} else if err != nil && !errors.Is(err, ErrFormat) {
-			t.Errorf("Validate %+v: %v is not ErrFormat", tc.in, err)
-		}
-
-		key := genKeyT(t, KindNIKE, "x25519")
-		if !ok || cheap {
-			f, err := Encrypt(key, []byte("p"), tc.in, nil)
-			switch {
-			case ok && err != nil:
-				t.Errorf("Encrypt %+v: %v", tc.in, err)
-			case ok && (P{f.KDF.T, f.KDF.MKiB, f.KDF.P}) != tc.resolved:
-				t.Errorf("Encrypt %+v wrote %+v, want %+v", tc.in, f.KDF, tc.resolved)
-			case !ok && !errors.Is(err, ErrFormat):
-				t.Errorf("Encrypt %+v: want ErrFormat, got %v", tc.in, err)
+		{"m < 8*p, p=1", KDFParams{1, 7, 1}, KDFParams{}, "8*p"},
+		{"m < 8*p, p=2", KDFParams{1, 15, 2}, KDFParams{}, "8*p"},
+		{"m < 8*p, default p", KDFParams{1, 8*dp - 1, 0}, KDFParams{}, "8*p"},
+		{"m < 8*p, default t and p", KDFParams{0, 16, 0}, KDFParams{}, "8*p"},
+		{"m < 8*p, max p", KDFParams{1, 8*mp - 1, mp}, KDFParams{}, "8*p"},
+		{"t over cap", KDFParams{mt + 1, 1024, 1}, KDFParams{}, "t="},
+		{"m over cap", KDFParams{1, mm + 1, 1}, KDFParams{}, "m_kib="},
+		{"p over cap", KDFParams{1, 1024, mp + 1}, KDFParams{}, "p="},
+		{"t over cap, rest default", KDFParams{mt + 1, 0, 0}, KDFParams{}, "t="},
+		{"m over cap, rest default", KDFParams{0, mm + 1, 0}, KDFParams{}, "m_kib="},
+		{"p over cap, rest default", KDFParams{0, 0, mp + 1}, KDFParams{}, "p="},
+		{"p over cap, default m", KDFParams{1, 0, mp + 1}, KDFParams{}, "p="},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.in.resolve()
+			verr := tc.in.Validate()
+			if (err == nil) != (verr == nil) {
+				t.Fatalf("resolve err %v, Validate err %v: must agree", err, verr)
 			}
-		}
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("resolve(%+v): %v", tc.in, err)
+				}
+				if got != tc.want {
+					t.Fatalf("resolve(%+v) = %+v, want %+v", tc.in, got, tc.want)
+				}
+				return
+			}
+			if !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("resolve(%+v): want ErrFormat containing %q, got %v", tc.in, tc.wantErr, err)
+			}
+		})
+	}
+}
 
-		if tc.header && !hdrCheap {
-			continue
+// countKDFRuns replaces the Argon2 function for the rest of the test and
+// returns a pointer to the number of times it has been called.
+func countKDFRuns(t *testing.T) *int {
+	t.Helper()
+	n := new(int)
+	orig := argon2IDKey
+	argon2IDKey = func(pass, salt []byte, time, memory uint32, threads uint8, keyLen uint32) []byte {
+		*n++
+		return orig(pass, salt, time, memory, threads, keyLen)
+	}
+	t.Cleanup(func() { argon2IDKey = orig })
+	return n
+}
+
+// withHeaderKDF returns a copy of f (encrypting plaintext) whose header
+// carries the literal KDF parameters p, with the ciphertext re-sealed under
+// aeadKey and the AAD of the edited header. The result is authentic: only
+// the KDF field differs from what Encrypt would write.
+func withHeaderKDF(t *testing.T, f *File, plaintext []byte, p KDFParams, aeadKey []byte) *File {
+	t.Helper()
+	g := *f
+	g.KDF.T, g.KDF.MKiB, g.KDF.P = p.Time, p.MemoryKiB, p.Threads
+	aad, err := encMode.Marshal(g.Header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aead, err := chacha20poly1305.NewX(aeadKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.CT = aead.Seal(nil, g.Nonce, plaintext, aad)
+	return &g
+}
+
+// TestDecryptRejectsBadKDFHeader: a header's KDF parameters are checked
+// literally (a zero is malformed, not a default) and an invalid one is
+// refused as ErrFormat before Argon2 runs. Each file is otherwise well
+// formed and authenticated under its own header. No passphrase can derive
+// the key for invalid parameters, so the file is sealed under the key
+// fastKDF derives; Decrypt must never get as far as trying it.
+func TestDecryptRejectsBadKDFHeader(t *testing.T) {
+	const mt, mm, mp = MaxArgon2Time, MaxArgon2MemoryKiB, MaxArgon2Threads
+	tests := []struct {
+		name    string
+		kdf     KDFParams
+		wantErr string
+	}{
+		{"zero t", KDFParams{0, 1024, 1}, "t="},
+		{"zero m", KDFParams{1, 0, 1}, "m_kib="},
+		{"zero p", KDFParams{1, 1024, 0}, "p="},
+		{"all zero", KDFParams{0, 0, 0}, "t="},
+		{"t over cap", KDFParams{mt + 1, 1024, 1}, "t="},
+		{"m over cap", KDFParams{1, mm + 1, 1}, "m_kib="},
+		{"p over cap", KDFParams{1, 1024, mp + 1}, "p="},
+		{"m < 8*p, p=1", KDFParams{1, 7, 1}, "8*p"},
+		{"m < 8*p, p=2", KDFParams{1, 15, 2}, "8*p"},
+		{"m < 8*p, max p", KDFParams{1, 8*mp - 1, mp}, "8*p"},
+	}
+	pass := []byte("p")
+	key := genKeyT(t, KindNIKE, "x25519")
+	f, err := Encrypt(key, pass, fastKDF, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aeadKey := deriveKey(pass, f.KDF)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g := withHeaderKDF(t, f, key.Private, tc.kdf, aeadKey)
+			runs := countKDFRuns(t)
+			_, err := Decrypt(g, pass)
+			if !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("want ErrFormat containing %q, got %v", tc.wantErr, err)
+			}
+			if *runs != 0 {
+				t.Fatalf("Argon2 ran %d times; the header must be refused first", *runs)
+			}
+		})
+	}
+}
+
+// TestDecryptAcceptsValidKDFHeader: a file whose header has valid KDF
+// parameters (small ones, including m_kib exactly 8*p) decrypts with the
+// right passphrase, and with a wrong one fails as ErrPassphrase, not as a
+// format error.
+func TestDecryptAcceptsValidKDFHeader(t *testing.T) {
+	tests := []struct {
+		name string
+		kdf  KDFParams
+	}{
+		{"minimum", KDFParams{1, 8, 1}},
+		{"m = 8*p, p=2", KDFParams{1, 16, 2}},
+		{"m = 8*p, p=4", KDFParams{1, 32, 4}},
+		{"t=2", KDFParams{2, 64, 1}},
+		{"fastKDF", fastKDF},
+	}
+	pass := []byte("right")
+	key := genKeyT(t, KindNIKE, "x25519")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := Encrypt(key, pass, tc.kdf, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := (KDFParams{f.KDF.T, f.KDF.MKiB, f.KDF.P}); got != tc.kdf {
+				t.Fatalf("header has %+v, want %+v", got, tc.kdf)
+			}
+			runs := countKDFRuns(t)
+			dec, err := Decrypt(f, pass)
+			if err != nil {
+				t.Fatalf("right passphrase: %v", err)
+			}
+			if *runs != 1 {
+				t.Fatalf("Argon2 ran %d times, want 1", *runs)
+			}
+			if !bytes.Equal(dec.Private, key.Private) {
+				t.Fatal("decrypted key differs")
+			}
+			if _, err := Decrypt(f, []byte("wrong")); !errors.Is(err, ErrPassphrase) {
+				t.Fatalf("wrong passphrase: want ErrPassphrase, got %v", err)
+			}
+		})
+	}
+}
+
+// TestDecryptHeaderIsAuthenticated: the whole cleartext header is the
+// AEAD associated data, so changing the KDF parameters to other valid
+// values without re-sealing fails authentication (ErrPassphrase) with the
+// right passphrase.
+func TestDecryptHeaderIsAuthenticated(t *testing.T) {
+	pass := []byte("p")
+	key := genKeyT(t, KindNIKE, "x25519")
+	f, err := Encrypt(key, pass, KDFParams{1, 16, 2}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []KDFParams{{2, 16, 2}, {1, 32, 2}, {1, 16, 1}} {
+		g := *f
+		g.KDF.T, g.KDF.MKiB, g.KDF.P = p.Time, p.MemoryKiB, p.Threads
+		if _, err := Decrypt(&g, pass); !errors.Is(err, ErrPassphrase) {
+			t.Errorf("header kdf %+v, not re-sealed: want ErrPassphrase, got %v", p, err)
 		}
-		f, err := Encrypt(key, []byte("p"), fastKDF, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.KDF.T, f.KDF.MKiB, f.KDF.P = tc.in.Time, tc.in.MemoryKiB, tc.in.Threads
-		_, err = Decrypt(f, []byte("p"))
-		// A header that passes the check derives a key the AEAD (which
-		// authenticates the edited header) then refuses.
-		if want := map[bool]error{true: ErrPassphrase, false: ErrFormat}[tc.header]; !errors.Is(err, want) {
-			t.Errorf("Decrypt header %+v: want %v, got %v", tc.in, want, err)
+		// The same edit re-sealed under the edited header (and the key
+		// its parameters derive) opens: what fails above is the AAD.
+		resealed := withHeaderKDF(t, f, key.Private, p, deriveKey(pass, g.KDF))
+		if _, err := Decrypt(resealed, pass); err != nil {
+			t.Errorf("header kdf %+v, re-sealed: %v", p, err)
 		}
 	}
 }
