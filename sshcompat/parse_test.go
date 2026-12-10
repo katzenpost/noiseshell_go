@@ -221,3 +221,17 @@ func TestForwardFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestPredict(t *testing.T) {
+	inv, err := Parse([]string{"--predict", "always", "-t", "host"})
+	if err != nil || inv.Predict != "always" || inv.Host != "host" || inv.ForceTTY != 1 {
+		t.Fatalf("%+v %v", inv, err)
+	}
+	inv, err = Parse([]string{"--predict=never", "host", "--predict=x"})
+	if err != nil || inv.Predict != "never" || inv.Command != "--predict=x" {
+		t.Fatalf("%+v %v", inv, err)
+	}
+	if _, err := Parse([]string{"--predict"}); err == nil {
+		t.Fatal("--predict without a mode accepted")
+	}
+}

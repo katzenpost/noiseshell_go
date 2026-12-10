@@ -130,10 +130,16 @@ type Ping struct{}
 // Pong answers a Ping.
 type Pong struct{}
 
-// EchoAck tells the client that input up to InputSeq reached the PTY.
+// EchoAck tells the client that input up to InputSeq reached the PTY and
+// that the first Out bytes of the channel's data (the sender's count of
+// data bytes it had queued on the channel when it queued this frame)
+// show its effect. The receiver places the marker at Out; on an ordered
+// stream that is exactly the data received before it (phase 5b, spec
+// 5.1).
 type EchoAck struct {
 	Ch       uint32 `cbor:"0,keyasint"`
 	InputSeq uint64 `cbor:"1,keyasint"`
+	Out      uint64 `cbor:"2,keyasint"`
 }
 
 // Refused is the server's only post-handshake message to a client it does

@@ -54,7 +54,14 @@ func static(t *testing.T) noise.StaticKey {
 // goroutine that serves every session open with opts.
 func pair(t *testing.T, opts ServerOptions) mux.Mux {
 	t.Helper()
-	a, b := net.Pipe()
+	return pairWrapped(t, opts, func(c net.Conn) net.Conn { return c })
+}
+
+// pairWrapped is pair with each side's conn wrapped (a slow transport).
+func pairWrapped(t *testing.T, opts ServerOptions, wrap func(net.Conn) net.Conn) mux.Mux {
+	t.Helper()
+	pa, pb := net.Pipe()
+	a, b := wrap(pa), wrap(pb)
 	ini, _ := noise.Initiator(xxInst, static(t), nil, nil)
 	res, _ := noise.Responder(xxInst, static(t), nil)
 	done := make(chan *noise.Session, 1)

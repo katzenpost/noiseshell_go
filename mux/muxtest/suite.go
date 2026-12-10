@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
+	mrand "math/rand/v2"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -38,6 +40,9 @@ func Suite(t *testing.T, f Factory) {
 	t.Run("CloseFailsEverything", func(t *testing.T) { testCloseFailsEverything(t, f) })
 	t.Run("FramesAfterLocalClose", func(t *testing.T) { testFramesAfterLocalClose(t, f) })
 	t.Run("OpenAbandoned", func(t *testing.T) { testOpenAbandoned(t, f) })
+	t.Run("EchoAckInStreamOrder", func(t *testing.T) { testEchoAck(t, f) })
+	t.Run("EchoAckPositionSerialized", func(t *testing.T) { testEchoAckStress(t, f, true) })
+	t.Run("EchoAckPositionConcurrent", func(t *testing.T) { testEchoAckStress(t, f, false) })
 }
 
 // Ctx returns a context bounded by Timeout.
@@ -529,4 +534,210 @@ func testGlobalRequest(t *testing.T, f Factory) {
 	if _, _, err := ma.Global(Ctx(t), "x", nil); err == nil {
 		t.Fatal("Global after Close succeeded")
 	}
+}
+
+// testEchoAck: echo_ack markers reach ReadEchoAck at their place in the
+// data stream, one with no data after it included, and plain Read skips
+// them (phase 5b).
+func testEchoAck(t *testing.T, f Factory) {
+	ma, mb := f(t)
+	a, b := OpenPair(t, ma, mb, "session")
+	a.Write([]byte("ab"))
+	a.EchoAck(5)
+	a.Write([]byte("cd"))
+	a.EchoAck(7)
+	ma.Flush()
+	buf := make([]byte, 64)
+	type step struct {
+		data string
+		ack  uint64
+	}
+	var got []step
+	for total := 0; total < 4 || len(got) == 0 || got[len(got)-1].ack != 7; {
+		n, ack, err := b.ReadEchoAck(buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		total += n
+		got = append(got, step{string(buf[:n]), ack})
+	}
+	// Reads may split the data further, but never across a marker.
+	var data string
+	var acks []uint64
+	for _, s := range got {
+		data += s.data
+		if s.ack != 0 {
+			acks = append(acks, s.ack)
+			if (s.ack == 5 && data != "ab") || (s.ack == 7 && data != "abcd") {
+				t.Fatalf("ack %d after %q: %v", s.ack, data, got)
+			}
+		}
+	}
+	if data != "abcd" || len(acks) != 2 {
+		t.Fatalf("%q %v", data, acks)
+	}
+	a.Write([]byte("e"))
+	a.EchoAck(9)
+	a.Write([]byte("f"))
+	ma.Flush()
+	if _, err := io.ReadFull(b, buf[:2]); err != nil || string(buf[:2]) != "ef" {
+		t.Fatalf("%q %v", buf[:2], err)
+	}
+}
+
+// Echo stress parameters: writes of up to EchoStressMaxWrite bytes (more
+// than a frame, so one Write is several frames) and an ack after every
+// few writes, EchoStressWrites in all.
+const (
+	EchoStressWrites   = 300
+	EchoStressMaxWrite = frame.MaxPayload + frame.MaxPayload/2
+	EchoStressMaxRead  = 3 * frame.MaxPayload
+	echoStressYield    = 4 // 1 in this many steps yields the processor
+)
+
+// testEchoAckStress: an echo_ack is positioned in the data stream exactly
+// after the data written before it (review item 1 on PR #16). A writer
+// and an acker run concurrently with random sizes and yields, and the
+// reader checks each acknowledgement it sees against the sender's count
+// of bytes written when it was sent. serialized is the session server's
+// discipline (writes and acks under one lock): the position must be
+// exact. Without it an ack may fall inside a Write in progress, and its
+// position must lie between the bytes whose Write had returned when
+// EchoAck began and those whose Write had begun when it returned.
+func testEchoAckStress(t *testing.T, f Factory, serialized bool) {
+	ma, mb := f(t)
+	a, b := OpenPair(t, ma, mb, "session")
+	type bounds struct{ lo, hi uint64 }
+	var (
+		mu               sync.Mutex // serialised mode: writes and acks
+		cmu              sync.Mutex // the counters and pos
+		begun, completed uint64
+		pos              = map[uint64]bounds{}
+		writing          = make(chan struct{})
+	)
+	seed := uint64(time.Now().UnixNano())
+	t.Logf("seed %d", seed)
+	r := mrand.New(mrand.NewPCG(seed, 1))
+	sizes := make([]int, EchoStressWrites)
+	var total uint64
+	for i := range sizes {
+		sizes[i] = 1 + r.IntN(EchoStressMaxWrite)
+		total += uint64(sizes[i])
+	}
+	errc := make(chan error, 2)
+	go func() { // the writer
+		defer close(writing)
+		buf := make([]byte, EchoStressMaxWrite)
+		wr := mrand.New(mrand.NewPCG(seed, 2))
+		for _, n := range sizes {
+			if serialized {
+				mu.Lock()
+			}
+			cmu.Lock()
+			begun += uint64(n)
+			cmu.Unlock()
+			_, err := a.Write(buf[:n])
+			cmu.Lock()
+			completed += uint64(n)
+			cmu.Unlock()
+			if serialized {
+				mu.Unlock()
+			}
+			if err != nil {
+				errc <- err
+				return
+			}
+			if wr.IntN(echoStressYield) == 0 {
+				runtime.Gosched()
+			}
+		}
+		errc <- nil
+	}()
+	var lastSeq uint64
+	go func() { // the acker
+		ar := mrand.New(mrand.NewPCG(seed, 3))
+		for seq := uint64(1); ; seq++ {
+			select {
+			case <-writing:
+				// A last one after everything.
+				cmu.Lock()
+				pos[seq] = bounds{completed, completed}
+				lastSeq = seq
+				cmu.Unlock()
+				errc <- a.EchoAck(seq)
+				ma.Flush()
+				return
+			default:
+			}
+			if serialized {
+				mu.Lock()
+			}
+			cmu.Lock()
+			lo := completed
+			cmu.Unlock()
+			err := a.EchoAck(seq)
+			cmu.Lock()
+			pos[seq] = bounds{lo, begun}
+			cmu.Unlock()
+			if serialized {
+				mu.Unlock()
+			}
+			if err != nil {
+				errc <- err
+				return
+			}
+			if ar.IntN(echoStressYield) != 0 {
+				runtime.Gosched()
+			} else {
+				time.Sleep(time.Duration(ar.IntN(int(time.Millisecond))))
+			}
+		}
+	}()
+	rr := mrand.New(mrand.NewPCG(seed, 4))
+	buf := make([]byte, EchoStressMaxRead)
+	var read, last uint64
+	acks := 0
+	for read < total || last == 0 || func() bool { cmu.Lock(); defer cmu.Unlock(); return lastSeq == 0 || last != lastSeq }() {
+		n, ack, err := b.ReadEchoAck(buf[:1+rr.IntN(EchoStressMaxRead)])
+		if err != nil {
+			t.Fatalf("read at %d: %v", read, err)
+		}
+		read += uint64(n)
+		if ack == 0 {
+			continue
+		}
+		acks++
+		if ack <= last {
+			t.Fatalf("ack %d after %d", ack, last)
+		}
+		last = ack
+		cmu.Lock()
+		p, ok := pos[ack]
+		cmu.Unlock()
+		if !ok {
+			// The acker records pos just after EchoAck returns; the
+			// reader can be faster.
+			for !ok {
+				runtime.Gosched()
+				cmu.Lock()
+				p, ok = pos[ack]
+				cmu.Unlock()
+			}
+		}
+		if serialized && p.lo != p.hi {
+			t.Fatalf("serialised ack %d with bounds %v", ack, p)
+		}
+		if read < p.lo || read > p.hi {
+			t.Fatalf("ack %d reported after %d bytes, sent between %d and %d", ack, read, p.lo, p.hi)
+		}
+	}
+	for range 2 {
+		if err := <-errc; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if read != total {
+		t.Fatalf("read %d of %d", read, total)
+	}
+	t.Logf("%d acks seen", acks)
 }

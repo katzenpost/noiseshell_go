@@ -18,6 +18,9 @@ const (
 	// LongPassphraseFD is the hidden noisesh-only option that reads the
 	// identity passphrase from a file descriptor (tests and scripts).
 	LongPassphraseFD = "--passphrase-fd"
+	// LongPredict is the noisesh-only option that picks predictive local
+	// echo, mosh's --predict: adaptive, always, never or experimental.
+	LongPredict = "--predict"
 	// NoFD is Invocation.PassphraseFD when the option is absent.
 	NoFD = -1
 

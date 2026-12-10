@@ -33,7 +33,7 @@ import (
 
 const (
 	name  = "noisesh"
-	use   = "noisesh [-46GNnqsTtVv] [-E log_file] [-F configfile] [-i identity] [-J destination] [-l login_name] [-o option] [-p port] [-W host:port] [user@]host [command ...]\n  noisesh file <ls|get|put|rm|mkdir|stat> [-r] [flags] [user@]host[:path] [path ...]"
+	use   = "noisesh [-46GNnqsTtVv] [-E log_file] [-F configfile] [-i identity] [-J destination] [-l login_name] [-o option] [-p port] [-W host:port] [--predict=adaptive|always|never|experimental] [user@]host [command ...]\n  noisesh file <ls|get|put|rm|mkdir|stat> [-r] [flags] [user@]host[:path] [path ...]"
 	short = "remote shell over a Noise or PQ Noise handshake, ssh-compatible flags"
 	long  = `noisesh connects to a noiseshd and runs a shell or a command, with the ssh(1)
 flag subset that rsync, git, scp and sftp rely on. Flags are getopt-style:
@@ -44,6 +44,11 @@ The destination names a [[host]] entry of $XDG_CONFIG_HOME/noisesh/config.toml
 or is a literal host[:port]; -p replaces the port. Acted on: -l -p -i -o
 SendEnv= -o StrictHostKeyChecking= -T -q -v -G -N -n -F. Other ssh flags
 are accepted and ignored with a warning under -v.
+
+--predict picks predictive local echo on a terminal, as mosh: adaptive
+(the default) shows typed characters before the server echoes them when
+the round trip is long, always whenever confident, never not at all,
+experimental at once.
 
 "noisesh file" is file mode (noisesh file --help): a host literally named
 "file" must be written user@file or file:port.`
@@ -141,6 +146,10 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 	if wantTTY(inv, stdinIsTTY) {
 		ptyReq = ptyRequest(stdinFile)
 	}
+	predicted, err := predictMode(inv, ptyReq, stdout)
+	if err != nil {
+		return sshcompat.ExitConnectionError, err
+	}
 	// Thin client: a master already holds the connection. Forwards need
 	// their own connection (the master does not take them), as -N does.
 	if !inv.NoCommand && !fwd.any() && stdinFile != nil {
@@ -153,7 +162,7 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 				if ptyReq != nil {
 					restore, resize = terminalSession(mctx, stdinFile)
 				}
-				code, err := mc.Run(mctx, master.Request{Command: inv.Command, Env: sendEnv(inv), PTY: ptyReq}, stdinFile, outFile, errFile, resize)
+				code, err := mc.Run(mctx, master.Request{Command: inv.Command, Env: sendEnv(inv), PTY: ptyReq, Predict: modeName(predicted)}, stdinFile, outFile, errFile, resize)
 				restore()
 				mcancel()
 				switch {
@@ -190,7 +199,8 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 				return c.Mux.Open(ctx, channel.TypeFile, nil)
 			}
 			go ms.Serve(ctx, func(ctx context.Context, req master.Request, stdio session.Stdio, resize <-chan channel.Winch) (int, error) {
-				return session.Run(ctx, c.Mux, session.Request{Command: req.Command, Env: req.Env, PTY: req.PTY, Resize: resize}, stdio, log)
+				mode, _ := parseMode(req.Predict)
+				return session.Run(ctx, c.Mux, session.Request{Command: req.Command, Env: req.Env, PTY: req.PTY, Resize: resize, Predict: mode}, stdio, log)
 			})
 			defer ms.Close()
 		}
@@ -214,7 +224,7 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 		<-ctx.Done()
 		return 0, nil
 	}
-	req := session.Request{Command: inv.Command, Env: sendEnv(inv), PTY: ptyReq}
+	req := session.Request{Command: inv.Command, Env: sendEnv(inv), PTY: ptyReq, Predict: predicted}
 	restore := restoreNone
 	if ptyReq != nil {
 		restore, req.Resize = terminalSession(ctx, stdinFile)

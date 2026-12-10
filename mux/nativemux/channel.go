@@ -34,6 +34,8 @@ type channel struct {
 	opened  chan error // Open waits here; one slot, one OpenDone
 	reqs    chan *mux.Request
 	waiters map[uint32]chan *frame.Reply
+	marks   mux.EchoMarks // echo_ack positions in rbuf
+	queued  uint64        // data bytes queued to send: the next echo_ack's position
 	outbox  []outItem
 	writing bool // a writer goroutine is draining the outbox
 }
@@ -136,6 +138,7 @@ func (ch *channel) deliverLocked(eff chanfsm.Effect, payload frame.Frame) error 
 	switch f := payload.(type) {
 	case *frame.Data:
 		ch.rbuf.Write(f.Bytes)
+		ch.marks.Data(len(f.Bytes))
 		ch.cond.Broadcast()
 	case *frame.Stderr:
 		ch.ebuf.Write(f.Bytes)
@@ -163,7 +166,12 @@ func (ch *channel) deliverLocked(eff chanfsm.Effect, payload frame.Frame) error 
 }
 
 // enqueue adds a stream effect to the outbox and makes sure a writer runs.
+// The outbox is the channel's one ordered queue, so an echo_ack queued
+// after data leaves after it; queued counts the data bytes in it so far.
 func (ch *channel) enqueue(it outItem) {
+	if d, ok := it.f.(*frame.Data); ok {
+		ch.queued += uint64(len(d.Bytes))
+	}
 	ch.outbox = append(ch.outbox, it)
 	if !ch.writing {
 		ch.writing = true
@@ -278,6 +286,22 @@ func (ch *channel) readLoop() {
 				ch.m.fail(fmt.Errorf("%w: unexpected frame %T on channel %d", mux.ErrProtocol, f, ch.id))
 				return
 			}
+			if ea, isAck := f.(*frame.EchoAck); isAck {
+				// Placed in the data stream for ReadEchoAck (phase 5b);
+				// it has no part in the channel's lifecycle.
+				var err error
+				ch.mu.Lock()
+				if ch.st.Readable() {
+					err = ch.marks.Arrived(ea.Out, ea.InputSeq)
+					ch.cond.Broadcast()
+				}
+				ch.mu.Unlock()
+				if err != nil {
+					ch.m.fail(fmt.Errorf("%w (channel %d)", err, ch.id))
+					return
+				}
+				continue
+			}
 			if e.Kind == 0 {
 				continue
 			}
@@ -325,24 +349,55 @@ func event(f frame.Frame) (chanfsm.Event, bool) {
 	return chanfsm.Event{}, false
 }
 
-func (ch *channel) read(buf *bytes.Buffer, p []byte) (int, error) {
+// read takes buffered bytes from buf; on the data buffer it honours the
+// echo_ack markers (stopping at one not yet reported when marked) and
+// returns the newest marker passed.
+func (ch *channel) read(buf *bytes.Buffer, p []byte, marked bool) (int, uint64, error) {
 	ch.mu.Lock()
 	defer ch.mu.Unlock()
-	for buf.Len() == 0 {
+	for buf.Len() == 0 && !(marked && ch.marks.Ready()) {
 		switch {
 		case ch.m.isClosed():
-			return 0, ch.m.closeErr
+			return 0, 0, ch.m.closeErr
 		case !ch.st.Readable():
-			return 0, io.EOF
+			return 0, 0, io.EOF
 		}
 		ch.cond.Wait()
 	}
+	if marked {
+		p = p[:ch.marks.Limit(len(p))]
+	}
 	n, _ := buf.Read(p)
+	var ack uint64
+	if buf == &ch.rbuf {
+		ack = ch.marks.Consumed(n)
+	}
 	ch.cond.Broadcast()
-	return n, nil
+	return n, ack, nil
 }
 
-func (ch *channel) Read(p []byte) (int, error) { return ch.read(&ch.rbuf, p) }
+func (ch *channel) Read(p []byte) (int, error) {
+	n, _, err := ch.read(&ch.rbuf, p, false)
+	return n, err
+}
+
+// ReadEchoAck implements mux.Channel.
+func (ch *channel) ReadEchoAck(p []byte) (int, uint64, error) { return ch.read(&ch.rbuf, p, true) }
+
+// EchoAck implements mux.Channel: the marker goes to the outbox behind
+// the data written so far.
+func (ch *channel) EchoAck(seq uint64) error {
+	if ch.m.isClosed() {
+		return ch.m.closeErr
+	}
+	ch.mu.Lock()
+	defer ch.mu.Unlock()
+	if err := ch.st.Writable(); err != nil {
+		return err
+	}
+	ch.enqueue(outItem{kind: chanfsm.SendFrame, f: &frame.EchoAck{Ch: ch.id, InputSeq: seq, Out: ch.queued}})
+	return nil
+}
 
 func (ch *channel) write(k frame.Kind, p []byte) (int, error) {
 	written := 0
@@ -368,7 +423,11 @@ func (ch *channel) Write(p []byte) (int, error) { return ch.write(frame.KindData
 // stderr is the extended-data view of a channel.
 type stderr struct{ ch *channel }
 
-func (s stderr) Read(p []byte) (int, error)  { return s.ch.read(&s.ch.ebuf, p) }
+func (s stderr) Read(p []byte) (int, error) {
+	n, _, err := s.ch.read(&s.ch.ebuf, p, false)
+	return n, err
+}
+
 func (s stderr) Write(p []byte) (int, error) { return s.ch.write(frame.KindStderr, p) }
 
 func (ch *channel) Stderr() io.ReadWriter { return stderr{ch} }
@@ -390,6 +449,7 @@ func (ch *channel) CloseRead() error {
 	_, rej, vio := ch.stepLocked(chanfsm.Event{Kind: chanfsm.LocalEOR}, nil, nil)
 	if !ch.st.Readable() {
 		ch.rbuf.Reset()
+		ch.marks.Reset()
 		ch.ebuf.Reset()
 	}
 	ch.mu.Unlock()

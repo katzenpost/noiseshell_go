@@ -40,6 +40,8 @@ type vecFrame struct {
 	ID     uint32 `json:"id"`
 	Req    string `json:"req"`
 	OK     bool   `json:"ok"`
+	Seq    uint64 `json:"input_seq"`
+	Off    uint64 `json:"output_offset"`
 }
 
 type vecStep struct {
@@ -55,6 +57,7 @@ type vecStep struct {
 	Req    string    `json:"req"`
 	Params string    `json:"params"`
 	OK     bool      `json:"ok"`
+	Seq    uint64    `json:"input_seq"`
 }
 
 type vector struct {
@@ -100,6 +103,8 @@ func (v *vecFrame) frame(t *testing.T) frame.Frame {
 		return &frame.Request{Ch: v.Ch, ID: v.ID, Kind_: v.Req, Params: p}
 	case "reply":
 		return &frame.Reply{Ch: v.Ch, ID: v.ID, OK: v.OK, Params: p}
+	case "echo_ack":
+		return &frame.EchoAck{Ch: v.Ch, InputSeq: v.Seq, Out: v.Off}
 	}
 	t.Fatalf("vector frame kind %q", v.Kind)
 	return nil
@@ -300,6 +305,10 @@ func replay(t *testing.T, v vector) {
 						t.Fatalf("%s: write: %v, want peer stopped reading", where, err)
 					}
 				}
+			case "echo_ack":
+				if err := ch.EchoAck(s.Seq); err != nil {
+					t.Fatalf("%s: echo_ack: %v", where, err)
+				}
 			case "close_write":
 				ch.CloseWrite()
 			case "close_read":
@@ -345,6 +354,24 @@ func replay(t *testing.T, v vector) {
 				got := make([]byte, len(want))
 				if _, err := io.ReadFull(ch, got); err != nil || !bytes.Equal(got, want) {
 					t.Fatalf("%s: read %q %v", where, got, err)
+				}
+			case "read_echo":
+				// The data, then the marker at exactly that position.
+				want := unhex(t, s.Data)
+				var got []byte
+				buf := make([]byte, len(want)+1)
+				for {
+					n, ack, err := ch.ReadEchoAck(buf)
+					if err != nil {
+						t.Fatalf("%s: read_echo: %v", where, err)
+					}
+					got = append(got, buf[:n]...)
+					if ack != 0 {
+						if ack != s.Seq || !bytes.Equal(got, want) {
+							t.Fatalf("%s: echo_ack %d after %x, want %d after %x", where, ack, got, s.Seq, want)
+						}
+						break
+					}
 				}
 			case "read_eof":
 				if b, err := io.ReadAll(ch); err != nil || len(b) != 0 {

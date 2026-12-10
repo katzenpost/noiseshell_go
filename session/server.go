@@ -405,6 +405,10 @@ func (s *server) startPTY(cmd *exec.Cmd, command string) error {
 	s.outputs = []*os.File{ptmx}
 	s.watch(cmd)
 	s.beginIO = func() {
+		if s.pty.EchoAck {
+			s.beginEchoIO(ptmx)
+			return
+		}
 		s.tasks.Add(2)
 		go func() {
 			// Client data to the terminal.
@@ -498,4 +502,23 @@ func (s *server) reportExit(x sessionfsm.Exit) {
 // signalName is the wire spelling of a signal: Go's name without SIG.
 func signalName(sig syscall.Signal) string {
 	return strings.TrimPrefix(unix.SignalName(sig), signalPrefix)
+}
+
+// beginEchoIO is the pty copying with echo_ack markers (phase 5b).
+func (s *server) beginEchoIO(ptmx *os.File) {
+	a := newEchoAcker(s.ch)
+	s.tasks.Add(3)
+	go func() {
+		defer s.tasks.Done()
+		a.copyInput(ptmx)
+	}()
+	go func() {
+		defer s.tasks.Done()
+		a.run()
+	}()
+	go func() {
+		defer s.tasks.Done()
+		s.drain(a, ptmx)
+		s.events <- sessionfsm.Event{Kind: sessionfsm.OutputDrained}
+	}()
 }

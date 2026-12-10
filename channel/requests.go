@@ -26,6 +26,9 @@ type PTY struct {
 	XPixels uint32           `cbor:"3,keyasint,omitempty"`
 	YPixels uint32           `cbor:"4,keyasint,omitempty"`
 	Modes   map[uint8]uint32 `cbor:"5,keyasint,omitempty"`
+	// EchoAck asks for echo_ack markers in the output (phase 5b, for
+	// predictive local echo); the server sends none otherwise.
+	EchoAck bool `cbor:"6,keyasint,omitempty"`
 }
 
 // Env sets one environment variable for the session.
