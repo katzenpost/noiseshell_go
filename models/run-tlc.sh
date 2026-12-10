@@ -48,7 +48,7 @@ for cfg in $(find "$here/tla_plus" -name '*.cfg' | sort); do
 	log="$out/$name.log"
 	echo "=== $rel ($mod.tla), expect: $expect"
 	start=$(date +%s)
-	{ (cd "$dir" && timeout "$limit" java -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
+	{ (cd "$dir" && timeout "$limit" java -XX:+UseParallelGC -cp "$jar" tlc2.TLC ${TLC_FLAGS:-} \
 		-workers auto -cleanup -metadir "$out/states-$name" \
 		-config "$name.cfg" "$mod.tla") 2>&1; echo $? >"$log.code"; } | tee "$log"
 	code=$(cat "$log.code")
