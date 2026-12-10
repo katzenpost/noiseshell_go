@@ -81,7 +81,7 @@ func ConfigHostLines(cfg *config.Server) ([]string, error) {
 	}
 	var lines []string
 	for _, lc := range cfg.Listeners {
-		p, err := config.LoadProtocolNamed(cfg.Protocols, lc.Protocol)
+		p, err := config.LoadProtocolFile(lc.Protocol)
 		if err != nil {
 			return nil, err
 		}

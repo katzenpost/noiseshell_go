@@ -1274,7 +1274,7 @@ voucher_file = "~/.config/noisesh/hidden.voucher"          # the code the operat
 [[listener]]
 transport = "pigeonhole"
 listen    = "main"
-protocol  = "pq-default"
+protocol  = "/etc/noisesh/pq-default.toml"
 daemon    = "/var/run/kpclientd.sock"
 state_dir = "/var/db/noisesh/pigeonhole"
 ```

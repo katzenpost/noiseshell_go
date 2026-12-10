@@ -93,7 +93,7 @@ func (s *Supervisor) Bind(ctx context.Context) error {
 		if name == "" {
 			name = transport.DefaultName
 		}
-		p, err := config.LoadProtocolNamed(s.cfg.Protocols, lc.Protocol)
+		p, err := config.LoadProtocolFile(lc.Protocol)
 		if err != nil {
 			s.closeListeners()
 			return err

@@ -106,6 +106,7 @@ noiseshd_firstrun()
 		echo "Generating ${name} ${noiseshd_kem} host key."
 		${_noiseshd_keygen} key new --kind kem --scheme "${noiseshd_kem}" \
 		    --out "${_noiseshd_etc}/host_key" --no-passphrase >/dev/null || return 1
+		chmod 644 "${_noiseshd_etc}/host_key.pub"
 	fi
 	umask 022
 	if [ ! -f "${_noiseshd_etc}/pq.toml" ]; then
@@ -121,7 +122,7 @@ noiseshd_firstrun()
 		echo "Generating ${noiseshd_config} with a tcp listener on port ${port}."
 		{
 			cat "${_noiseshd_etc}/noiseshd.toml.sample"
-			printf '\n[[listener]]\ntransport = "tcp"\nlisten    = "tcp:0.0.0.0:%s"\nprotocol  = "pq"\n' "${port}"
+			printf '\n[[listener]]\ntransport = "tcp"\nlisten    = "tcp:0.0.0.0:%s"\nprotocol  = "%s"\n' "${port}" "${_noiseshd_etc}/pq.toml"
 		} > "${noiseshd_config}.new" &&
 		    mv "${noiseshd_config}.new" "${noiseshd_config}" || return 1
 	fi

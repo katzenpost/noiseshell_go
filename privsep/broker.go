@@ -82,7 +82,7 @@ func NewBroker(cfg *config.Server, reg transport.Registry, log *slog.Logger) (*B
 		if _, ok := b.protocols[l.Protocol]; ok {
 			continue
 		}
-		p, err := config.LoadProtocolNamed(cfg.Protocols, l.Protocol)
+		p, err := config.LoadProtocolFile(l.Protocol)
 		if err != nil {
 			return nil, err
 		}

@@ -46,7 +46,7 @@ noisesh-keygen key new --kind kem --scheme MLKEM768-X25519 --out /tmp/srv/host_k
 noisesh-keygen protocol new --kind pqnoise --kem MLKEM768-X25519 --name pq --out /tmp/srv/pq.toml
 cat > /tmp/srv/noiseshd.toml <<'EOT'
 host_key  = "/tmp/srv/host_key"
-protocols = "/tmp/srv"
+
 # Sandbox policy (default sandbox = "required"): on FreeBSD the QUIC transport
 # is only partially confined and must be acknowledged; on macOS, which has no
 # sandbox mechanism, use sandbox = "best-effort" instead.
@@ -54,7 +54,7 @@ sandbox_allow_partial = ["transport-quic"]
 [[listener]]
 transport = "quic"
 listen    = "127.0.0.1:7447"
-protocol  = "pq"
+protocol  = "/tmp/srv/pq.toml"   # the protocol file (relative: from this file's directory)
 EOT
 noiseshd --config /tmp/srv/noiseshd.toml &   # privilege-separated (--no-privsep, one process, needs sandbox = "best-effort")
 # prints:  host line: noisesh://127.0.0.1:7447/#key=...&proto=Noise_pqXX_...

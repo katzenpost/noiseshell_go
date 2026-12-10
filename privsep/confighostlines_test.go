@@ -32,7 +32,7 @@ func writeHostLineFixture(t *testing.T, protoKEM string) *config.Server {
 	if err := os.WriteFile(filepath.Join(dir, "pq.toml"), []byte(proto), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := config.DecodeServer(strings.NewReader("host_key = '" + filepath.Join(dir, "host_key") + "'\nprotocols = '" + dir + "'\n[[listener]]\ntransport = 'tcp'\nlisten = 'tcp:127.0.0.1:7447'\nprotocol = 'pq'\n"))
+	cfg, err := config.DecodeServer(strings.NewReader("host_key = '" + filepath.Join(dir, "host_key") + "'\n[[listener]]\ntransport = 'tcp'\nlisten = 'tcp:127.0.0.1:7447'\nprotocol = '" + filepath.Join(dir, "pq.toml") + "'\n"))
 	if err != nil {
 		t.Fatal(err)
 	}

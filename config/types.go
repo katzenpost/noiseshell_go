@@ -51,9 +51,6 @@ type Server struct {
 	// HostKey is the static private key file (unencrypted: an empty
 	// passphrase); default /etc/noisesh/host_key.
 	HostKey string `toml:"host_key,omitempty"`
-	// Protocols is the directory holding the protocol files (<name>.toml);
-	// default the system configuration directory, beside noiseshd.toml.
-	Protocols string `toml:"protocols,omitempty"`
 	// AcceptEnv lists the environment variables an env request may set
 	// (sshd's AcceptEnv); default DefaultAcceptEnv.
 	AcceptEnv []string `toml:"accept_env,omitempty"`
@@ -142,7 +139,9 @@ type Listener struct {
 	Transport string `toml:"transport"`
 	// Listen is "tcp:host:port", "unix:/path", for quic "host:port", for
 	// pigeonhole a label naming the listener's persisted state.
-	Listen   string `toml:"listen"`
+	Listen string `toml:"listen"`
+	// Protocol is the path of the listener's protocol file; LoadServer
+	// takes a relative path from the directory of the config file.
 	Protocol string `toml:"protocol"`
 	// Daemon and StateDir are the pigeonhole transport's kpclientd socket
 	// and state directory.
@@ -179,16 +178,21 @@ var ErrNoListener = errors.New("config: no [[listener]] with a listen address; r
 // ErrFileRoot is a [file] root that is neither "~", "~/..." nor absolute.
 var ErrFileRoot = errors.New("config: [file] root must be \"~\", \"~/<dir>\" or an absolute path")
 
+// ErrListenerProtocol is a [[listener]] without a protocol file.
+var ErrListenerProtocol = errors.New("config: listener needs protocol, the path of its protocol file")
+
 // ErrSandboxPolicy is an unknown "sandbox" value.
 var ErrSandboxPolicy = errors.New("config: unknown sandbox policy")
 
 // Validate enforces D5 and fills the defaults.
 func (s *Server) Validate() error {
+	for i, l := range s.Listeners {
+		if l.Protocol == "" {
+			return fmt.Errorf("%w: listener %d", ErrListenerProtocol, i+1)
+		}
+	}
 	if s.HostKey == "" {
 		s.HostKey = filepath.Join(SystemConfigDir, HostKeyFile)
-	}
-	if s.Protocols == "" {
-		s.Protocols = SystemConfigDir
 	}
 	if s.AcceptEnv == nil {
 		s.AcceptEnv = append([]string(nil), DefaultAcceptEnv...)
