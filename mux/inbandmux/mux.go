@@ -49,6 +49,9 @@ type Mux struct {
 	rekeyRecv      bool         // a rekey frame was seen in the record being processed
 	pingWaiters    []chan struct{}
 	trace          atomic.Pointer[func(ch uint32, f frame.Frame)] // test tap, SetTrace
+	recordTap      atomic.Pointer[func(items [][]byte)]           // test tap: each record built, before it is sent
+	queuedTap      atomic.Pointer[func(pendBytes int)]            // test tap: the queued bytes after each enqueue, under mu
+	clock          clock                                          // the send clock's time source
 	globals        chan *mux.Request
 	globalWaiters  map[uint32]chan *frame.GlobalReply
 	nextGlobal     uint32
@@ -82,6 +85,7 @@ func New(conn transport.Conn, sess *noise.Session) *Mux {
 		maxData:         frame.MaxPayload,
 		rekeyInterval:   RekeyInterval,
 		lastRekey:       time.Now(),
+		clock:           newClock(),
 	}
 	if hint := conn.Caps().RecordSizeHint; hint > 0 && hint < MaxRecordSize {
 		if p := hint - noise.LengthPrefixSize - aeadOverhead; p > 0 && p < m.recordPlaintext {
@@ -145,6 +149,9 @@ func (m *Mux) enqueueChannelLocked(ch *channel, f frame.Frame) error {
 // queuedLocked accounts a queued frame and wakes the coalescer.
 func (m *Mux) queuedLocked(k frame.Kind, n int) {
 	m.pendBytes += n
+	if tap := m.queuedTap.Load(); tap != nil {
+		(*tap)(m.pendBytes)
+	}
 	if mux.FlushesNow(k) {
 		m.urgent = true
 	}
@@ -316,13 +323,13 @@ func (m *Mux) sendLoop() {
 	defer m.loops.Done()
 	var (
 		lastFlush time.Time
-		timer     *time.Timer
 		timerC    <-chan time.Time
+		stop      func() bool // stops the armed timer; nil when none
 	)
 	stopTimer := func() {
-		if timer != nil {
-			timer.Stop()
-			timer, timerC = nil, nil
+		if stop != nil {
+			stop()
+			stop, timerC = nil, nil
 		}
 	}
 	for {
@@ -342,7 +349,7 @@ func (m *Mux) sendLoop() {
 					m.fail(err)
 					return
 				}
-				lastFlush = time.Now()
+				lastFlush = m.clock.Now()
 			}
 			// Whatever is still pending (the remainder after full records,
 			// or frames enqueued while flushing, whose kick coalesced into
@@ -353,25 +360,25 @@ func (m *Mux) sendLoop() {
 			m.mu.Lock()
 			have := m.pendBytes > 0
 			m.mu.Unlock()
-			if have && timer == nil {
-				next := time.Now().Add(m.collectionDelay)
+			if have && stop == nil {
+				now := m.clock.Now()
+				next := now.Add(m.collectionDelay)
 				if earliest := lastFlush.Add(m.interval); earliest.After(next) {
 					next = earliest
 				}
-				timer = time.NewTimer(time.Until(next))
-				timerC = timer.C
+				timerC, stop = m.clock.NewTimer(next.Sub(now))
 			}
 		case <-timerC:
-			timer, timerC = nil, nil
+			stop, timerC = nil, nil
 			if err := m.flushRecords(true); err != nil {
 				m.fail(err)
 				return
 			}
-			lastFlush = time.Now()
+			lastFlush = m.clock.Now()
 		case done := <-m.flushReq:
 			stopTimer()
 			err := m.flushRecords(true)
-			lastFlush = time.Now()
+			lastFlush = m.clock.Now()
 			done <- err
 			if err != nil {
 				m.fail(err)
@@ -412,6 +419,9 @@ func (m *Mux) flushRecords(all bool) error {
 		m.mu.Unlock()
 		if len(items) == 0 {
 			return nil
+		}
+		if tap := m.recordTap.Load(); tap != nil {
+			(*tap)(items)
 		}
 		ct, err := m.sess.Send.Encrypt(nil, nil, encodeBatch(items))
 		if err != nil {

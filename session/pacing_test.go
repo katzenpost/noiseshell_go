@@ -19,21 +19,27 @@ import (
 	"github.com/katzenpost/noiseshell_go/transport/tcp"
 )
 
-// Output pacing test parameters (PLAN 3.4, phase 5a).
+// Output pacing test parameters (PLAN 3.4, phase 5a). The test decides
+// nothing by elapsed time: the flood is a number of chunks, the reader's
+// pause between chunks only keeps it slower than yes, and the signal's
+// effect is measured in bytes, so a slow runner cannot fail it.
 const (
-	// pacingRate is the throttled reader's rate: 64 KiB/s, as a slow link.
-	pacingRate = 64 << 10
-	// pacingChunk and pacingTick implement the rate: a chunk per tick.
-	pacingTick  = 50 * time.Millisecond
-	pacingChunk = pacingRate * int(pacingTick) / int(time.Second)
-	// pacingFlood is how long the flood runs before the signal.
-	pacingFlood = 3 * time.Second
+	// pacingChunk is what the throttled reader takes per pause.
+	pacingChunk = 3 << 10
+	// pacingPause keeps the reader far slower than yes (about 64 KiB/s); it
+	// shapes the load and is never asserted on.
+	pacingPause = 50 * time.Millisecond
+	// pacingFloodChunks is how many chunks the reader takes before the
+	// signal (about three seconds of flood at that rate).
+	pacingFloodChunks = 60
 	// pacingHeapBound is the most the heap may grow during the flood: an
 	// unpaced yes would add hundreds of megabytes.
 	pacingHeapBound = 48 << 20
-	// pacingSignalBound is how long after the signal request the command
-	// must be gone and its remaining output drained, on a loopback.
-	pacingSignalBound = 5 * time.Second
+	// pacingRemainderBound is the most output that may still arrive after
+	// the signal: the channel window plus what the transport, the pty and
+	// the program hold (a few MiB). Output buffered instead of paced
+	// during the flood would be far beyond it.
+	pacingRemainderBound = 4*mux.InitialWindow + 4<<20
 )
 
 // transportPair connects two transport.Conns of the named transport over
@@ -140,10 +146,10 @@ func heapInUse() uint64 {
 	return ms.HeapAlloc
 }
 
-// TestOutputPacing floods a 64 KiB/s reader with yes over tcp (inbandmux)
+// TestOutputPacing floods a slow reader with yes over tcp (inbandmux)
 // and quic (nativemux). The server must block the program rather than
 // buffer its output (the heap stays flat), and a signal request must still
-// end it promptly, with the bounded remainder draining at once.
+// end it with only a bounded remainder (in bytes) left to drain.
 func TestOutputPacing(t *testing.T) {
 	for _, name := range []string{transport.NameTCP, transport.NameQUIC} {
 		t.Run(name, func(t *testing.T) {
@@ -163,22 +169,20 @@ func TestOutputPacing(t *testing.T) {
 			before := heapInUse()
 			buf := make([]byte, pacingChunk)
 			var read int
-			deadline := time.Now().Add(pacingFlood)
-			for time.Now().Before(deadline) {
+			for range pacingFloodChunks {
 				n, err := ch.Read(buf)
 				if err != nil {
 					t.Fatalf("flood ended early: %v", err)
 				}
 				read += n
-				time.Sleep(pacingTick)
+				time.Sleep(pacingPause)
 			}
 			if grew := int64(heapInUse()) - int64(before); grew > pacingHeapBound {
-				t.Fatalf("heap grew %d bytes during a %v flood read at %d B/s: output is buffered, not paced", grew, pacingFlood, pacingRate)
+				t.Fatalf("heap grew %d bytes while a slow reader took %d bytes: output is buffered, not paced", grew, read)
 			}
 			// Ctrl-C's equivalent: the signal request. The command dies,
 			// the bounded remainder drains at full speed and the exit
 			// request follows.
-			start := time.Now()
 			p, _ = channel.EncodeRequest(&channel.Signal{Name: "INT"})
 			go ch.Request(c, channel.RequestSignal, p) // its reply queues behind the remaining output
 			exit := make(chan string, 1)
@@ -203,16 +207,16 @@ func TestOutputPacing(t *testing.T) {
 				if kind != channel.RequestExitSignal {
 					t.Fatalf("exit %s, want exit_signal (stderr:\n%s)", kind, logBuf.String())
 				}
-			case <-time.After(pacingSignalBound):
-				t.Fatalf("no exit %v after the signal; %d bytes drained", pacingSignalBound, remaining)
+			case <-c.Done():
+				t.Fatalf("no exit after the signal; %d bytes drained", remaining)
 			}
-			if d := time.Since(start); d > pacingSignalBound {
-				t.Fatalf("signal took %v to end the command", d)
+			if remaining > pacingRemainderBound {
+				t.Fatalf("%d bytes arrived after the signal, bound %d: output was buffered, not paced", remaining, pacingRemainderBound)
 			}
 			if !strings.Contains(logBuf.String(), "exited") {
 				t.Fatalf("server never logged the exit:\n%s", logBuf.String())
 			}
-			t.Logf("%s: read %d bytes in %v; %d bytes drained after the signal", name, read, pacingFlood, remaining)
+			t.Logf("%s: read %d bytes during the flood; %d bytes drained after the signal", name, read, remaining)
 		})
 	}
 }
