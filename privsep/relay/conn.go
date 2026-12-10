@@ -32,6 +32,7 @@ type framedConn struct {
 	closed   chan struct{}
 	once     sync.Once
 	closeErr error
+	dead     bool // fail has failed every stream; no stream is registered after
 
 	// Session side: opens awaiting the transport's reply, by token.
 	opens     map[uint64]chan *stream
@@ -73,7 +74,7 @@ func (c *framedConn) readLoop() {
 		case flagOpen:
 			c.mu.Lock()
 			s, ok := c.streams[id]
-			if !ok {
+			if !ok && !c.dead {
 				s = newStream(id, c.fw)
 				c.streams[id] = s
 				c.mu.Unlock()
@@ -110,16 +111,27 @@ func (c *framedConn) readLoop() {
 			w, ok := c.opens[id]
 			delete(c.opens, id)
 			var s *stream
-			if ok && len(payload) == openReplySize {
+			var orphan uint64
+			hasOrphan := false
+			if len(payload) == openReplySize {
 				real := binary.BigEndian.Uint64(payload)
-				if _, dup := c.streams[real]; !dup {
+				_, dup := c.streams[real]
+				switch {
+				case ok && !dup && !c.dead:
 					s = newStream(real, c.fw)
 					c.streams[real] = s
+				case !ok && !dup:
+					// The open was cancelled before its reply came: the
+					// transport's stream is nobody's, so reset it.
+					orphan, hasOrphan = real, true
 				}
 			}
 			c.mu.Unlock()
 			if ok {
 				w <- s
+			}
+			if hasOrphan {
+				c.fw.write(orphan, flagReset, nil)
 			}
 		}
 	}
@@ -135,13 +147,11 @@ func (c *framedConn) lookup(id uint64) *stream {
 // peer. Bridge uses it for each real stream it accepts.
 func (c *framedConn) openWithID(id uint64) (*stream, error) {
 	c.mu.Lock()
-	if _, ok := c.streams[id]; ok {
-		c.mu.Unlock()
-		return nil, errors.New("relay: stream id already open")
-	}
-	s := newStream(id, c.fw)
-	c.streams[id] = s
+	s, err := c.addStreamLocked(id)
 	c.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 	if err := c.fw.write(id, flagOpen, nil); err != nil {
 		return nil, err
 	}
@@ -153,6 +163,7 @@ func (c *framedConn) fail(err error) {
 		c.closeErr = err
 		close(c.closed)
 		c.mu.Lock()
+		c.dead = true
 		for _, s := range c.streams {
 			s.fail()
 		}
@@ -210,8 +221,20 @@ func (c *framedConn) OpenStream(ctx context.Context) (transport.Stream, error) {
 		return nil, c.closeErr
 	case <-ctx.Done():
 		c.mu.Lock()
+		_, waiting := c.opens[token]
 		delete(c.opens, token)
 		c.mu.Unlock()
+		if !waiting {
+			// The read loop took the reply: its stream is on the way to w,
+			// and nobody else will close it.
+			select {
+			case s := <-w:
+				if s != nil {
+					s.Close()
+				}
+			case <-c.closed:
+			}
+		}
 		return nil, ctx.Err()
 	}
 }
@@ -221,6 +244,17 @@ func (c *framedConn) OpenStream(ctx context.Context) (transport.Stream, error) {
 func (c *framedConn) registerStream(id uint64) (*stream, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.addStreamLocked(id)
+}
+
+// addStreamLocked registers a new stream, unless fail has run: a stream
+// registered after fail's loop would never be failed, and a splice
+// reading it would block for ever (models/tla_plus/relay). Caller holds
+// mu.
+func (c *framedConn) addStreamLocked(id uint64) (*stream, error) {
+	if c.dead {
+		return nil, c.closeErr
+	}
 	if _, ok := c.streams[id]; ok {
 		return nil, errors.New("relay: stream id already open")
 	}
