@@ -266,7 +266,9 @@ global_reply = {0: id, 1: bool, ? 2: params}              ; kind 13
 rekey        = {}                                         ; kind 14
 ping         = {}                                         ; kind 15
 pong         = {}                                         ; kind 16
-echo_ack     = {0: ch, 1: uint .size 8}                   ; kind 17; input sequence number
+echo_ack     = {0: ch, 1: input_seq, 2: output_offset}    ; kind 17
+input_seq     = uint .size 8   ; data bytes the client has sent on the channel
+output_offset = uint .size 8   ; data bytes the sender queued on the channel before this frame
 refused      = {}                                         ; kind 18; server to client, once, then close
 
 window  = uint .size 4
@@ -343,7 +345,8 @@ exit_signal = {0: signal: tstr, ? 1: core_dumped: bool, ? 2: message: tstr}
 ```
 
 Reference: `frame`, `mux/inbandmux`, `channel`.
-Vectors: `ping` encodes as `a2000f01a0`; `exec{"ls"}` params as
+Vectors: `ping` encodes as `a2000f01a0`; `echo_ack{ch 9, input_seq 5,
+output_offset 2}` as `a2001101a3000901050202`; `exec{"ls"}` params as
 `a100626c73`; `exit_status{0}` as `a10000`.
 
 ### 4.2 nativemux
@@ -424,15 +427,24 @@ predicts local echo sets `echo_ack: true` in its `pty` request; without
 it the server sends no `echo_ack` and the stream is unchanged. The
 input sequence number is a byte offset: the number of `data` bytes the
 client has sent on the channel. When input bytes up to offset N have
-been written to the pseudo-terminal for 50 ms (mosh's `ECHO_TIMEOUT`),
-the server sends `echo_ack` with `1: N` on the channel, after every
-`data` frame carrying output it read from the terminal before then and
-before any it reads after; it acknowledges only offsets that grew, and
-coalesces several into the newest. The frame waits for the send clock
-like `data` (4.1). It means: the output before this point shows the
-effect of the input before N, if it has one. The receiver places the
-marker at its position in the data stream; it carries no lifecycle and
-is ignored on a channel no longer readable.
+been written to the pseudo-terminal (every write of them has returned,
+so a blocking or partial write delays the clock) for 50 ms (mosh's
+`ECHO_TIMEOUT`), the server sends `echo_ack` with `1: N` and `2: M` on
+the channel, where M is the number of `data` bytes it has queued on the
+channel so far: the frame follows every `data` frame carrying output it
+read from the terminal before then and precedes any it reads after. It
+acknowledges only offsets that grew, and coalesces several into the
+newest. The frame waits for the send clock like `data` (4.1). It means:
+the first M bytes of output show the effect of the input before N, if
+it has one. `2: M` is the frame's position in the data stream, and since
+a channel's frames are ordered it equals the number of `data` bytes the
+receiver has had on the channel when the frame arrives; any other value
+is a protocol violation. The receiver drops an `echo_ack` whose input
+sequence number is not above the newest it accepted (a duplicate or a
+decrease), reports the marker when its reader reaches position M, and
+lets a newer marker supersede older ones at or after its position; the
+frame carries no lifecycle and is ignored on a channel no longer
+readable.
 
 The client's use of it is not part of the protocol; `noisesh` follows
 mosh's prediction engine (`--predict=adaptive|always|never|experimental`,

@@ -35,6 +35,7 @@ type channel struct {
 	reqs    chan *mux.Request
 	waiters map[uint32]chan *frame.Reply
 	marks   mux.EchoMarks // echo_ack positions in rbuf
+	queued  uint64        // data bytes queued to send: the next echo_ack's position
 	outbox  []outItem
 	writing bool // a writer goroutine is draining the outbox
 }
@@ -165,7 +166,12 @@ func (ch *channel) deliverLocked(eff chanfsm.Effect, payload frame.Frame) error 
 }
 
 // enqueue adds a stream effect to the outbox and makes sure a writer runs.
+// The outbox is the channel's one ordered queue, so an echo_ack queued
+// after data leaves after it; queued counts the data bytes in it so far.
 func (ch *channel) enqueue(it outItem) {
+	if d, ok := it.f.(*frame.Data); ok {
+		ch.queued += uint64(len(d.Bytes))
+	}
 	ch.outbox = append(ch.outbox, it)
 	if !ch.writing {
 		ch.writing = true
@@ -283,12 +289,17 @@ func (ch *channel) readLoop() {
 			if ea, isAck := f.(*frame.EchoAck); isAck {
 				// Placed in the data stream for ReadEchoAck (phase 5b);
 				// it has no part in the channel's lifecycle.
+				var err error
 				ch.mu.Lock()
 				if ch.st.Readable() {
-					ch.marks.Mark(ea.InputSeq)
+					err = ch.marks.Arrived(ea.Out, ea.InputSeq)
 					ch.cond.Broadcast()
 				}
 				ch.mu.Unlock()
+				if err != nil {
+					ch.m.fail(fmt.Errorf("%w (channel %d)", err, ch.id))
+					return
+				}
 				continue
 			}
 			if e.Kind == 0 {
@@ -384,7 +395,7 @@ func (ch *channel) EchoAck(seq uint64) error {
 	if err := ch.st.Writable(); err != nil {
 		return err
 	}
-	ch.enqueue(outItem{kind: chanfsm.SendFrame, f: &frame.EchoAck{Ch: ch.id, InputSeq: seq}})
+	ch.enqueue(outItem{kind: chanfsm.SendFrame, f: &frame.EchoAck{Ch: ch.id, InputSeq: seq, Out: ch.queued}})
 	return nil
 }
 

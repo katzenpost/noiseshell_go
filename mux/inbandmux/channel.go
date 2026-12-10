@@ -40,6 +40,7 @@ type channel struct {
 	listed bool
 
 	marks   mux.EchoMarks // echo_ack positions in the data read buffer
+	queued  uint64        // data bytes queued to send: the next echo_ack's position
 	reqs    chan *mux.Request
 	waiters map[uint32]chan *frame.Reply
 }
@@ -232,7 +233,7 @@ func (ch *channel) EchoAck(seq uint64) error {
 	if err := ch.st.Writable(); err != nil {
 		return err
 	}
-	return m.enqueueChannelLocked(ch, &frame.EchoAck{Ch: ch.peerID, InputSeq: seq})
+	return m.enqueueChannelLocked(ch, &frame.EchoAck{Ch: ch.peerID, InputSeq: seq, Out: ch.queued})
 }
 
 func (ch *channel) write(k frame.Kind, p []byte) (int, error) {

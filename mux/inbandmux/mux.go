@@ -134,6 +134,9 @@ func (m *Mux) enqueueChannelLocked(ch *channel, f frame.Frame) error {
 		return err
 	}
 	ch.outq = append(ch.outq, b)
+	if d, ok := f.(*frame.Data); ok {
+		ch.queued += uint64(len(d.Bytes)) // an echo_ack queued next follows these
+	}
 	if !ch.listed {
 		ch.listed = true
 		if ch.typ == mux.PriorityType {
@@ -623,9 +626,12 @@ func (m *Mux) dispatchLocked(f frame.Frame) error {
 		if err != nil {
 			return err
 		}
-		if ch.st.Readable() {
-			ch.marks.Mark(f.InputSeq)
-			ch.cond.Broadcast()
+		if !ch.st.Readable() {
+			return nil
+		}
+		ch.cond.Broadcast()
+		if err := ch.marks.Arrived(f.Out, f.InputSeq); err != nil {
+			return fmt.Errorf("%w (channel %d)", err, ch.id)
 		}
 		return nil
 	case *frame.Refused:

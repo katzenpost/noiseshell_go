@@ -27,7 +27,7 @@ func allFrames() []Frame {
 		&Rekey{},
 		&Ping{},
 		&Pong{},
-		&EchoAck{Ch: 1, InputSeq: 1 << 40},
+		&EchoAck{Ch: 1, InputSeq: 1 << 40, Out: 1 << 33},
 		&Refused{},
 	}
 }
@@ -156,5 +156,18 @@ func TestSizeLimits(t *testing.T) {
 	}
 	if _, err := Unmarshal(b); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEchoAckVector(t *testing.T) {
+	// {0: 17, 1: {0: 9, 1: 5, 2: 2}}: echo_ack on channel 9 for input up
+	// to 5, following the first 2 data bytes.
+	want := "a2001101a3000901050202"
+	b, err := Marshal(&EchoAck{Ch: 9, InputSeq: 5, Out: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hex.EncodeToString(b) != want {
+		t.Fatalf("echo_ack vector %x want %s", b, want)
 	}
 }
