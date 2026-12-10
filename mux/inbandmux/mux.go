@@ -33,6 +33,7 @@ type Mux struct {
 	hot, bulk      []*channel
 	pendBytes      int
 	urgent         bool
+	bulkOwed       bool // the last record carried no bulk frame although some were queued
 	channels       map[uint32]*channel
 	nextID         uint32
 	incoming       chan *incoming
@@ -434,14 +435,30 @@ func (m *Mux) flushRecords(all bool) error {
 // buildRecordLocked takes the frames of one record off the queues: the
 // control queue first, then the interactive channels, then the rest, so a
 // credit, a keystroke and a chunk of file data leave together (PLAN 3.3a)
-// with the keystroke never behind the chunk. Caller holds mu.
+// with the keystroke never behind the chunk.
+//
+// Strict priority alone would starve the bulk channels while a session
+// channel keeps a record's worth queued (a yes, a cat), so the bulk list
+// is owed a frame after a record that carried none of its frames although
+// it had some queued: the next record then leaves room (bytes and a
+// frame slot) for the head bulk channel's first frame before the control
+// and interactive frames take the rest, and they fill whatever bulk does
+// not use afterwards. A bulk frame is therefore never more than one
+// record late, the interactive frames still lead every record, and each
+// channel's frames keep their order. Caller holds mu.
 func (m *Mux) buildRecordLocked() (items [][]byte, size int) {
 	size = arrayHeaderMax
-	// take moves the leading frames of q that fit into the record and
-	// returns how many.
+	byteLimit, frameLimit := m.recordPlaintext, MaxFramesPerRecord
+	owed := m.bulkOwed && len(m.bulk) > 0
+	if owed {
+		byteLimit -= len(m.bulk[0].outq[0])
+		frameLimit--
+	}
+	// take moves the leading frames of q that fit within the limits into
+	// the record and returns how many.
 	take := func(q [][]byte) int {
 		n := 0
-		for n < len(q) && len(items) < MaxFramesPerRecord && size+len(q[n]) <= m.recordPlaintext {
+		for n < len(q) && len(items) < frameLimit && size+len(q[n]) <= byteLimit {
 			items = append(items, q[n])
 			size += len(q[n])
 			m.pendBytes -= len(q[n])
@@ -449,12 +466,24 @@ func (m *Mux) buildRecordLocked() (items [][]byte, size int) {
 		}
 		return n
 	}
-	m.ctrl = m.ctrl[take(m.ctrl):]
-	if len(m.ctrl) == 0 {
-		m.ctrl = nil
+	takeCtrl := func() {
+		m.ctrl = m.ctrl[take(m.ctrl):]
+		if len(m.ctrl) == 0 {
+			m.ctrl = nil
+		}
 	}
+	takeCtrl()
 	m.hot = drainChannels(m.hot, take)
+	byteLimit, frameLimit = m.recordPlaintext, MaxFramesPerRecord
+	before := len(items)
 	m.bulk = drainChannels(m.bulk, take)
+	tookBulk := len(items) > before
+	if owed {
+		// Top up with what the reservation held back.
+		takeCtrl()
+		m.hot = drainChannels(m.hot, take)
+	}
+	m.bulkOwed = len(m.bulk) > 0 && !tookBulk
 	return items, size
 }
 
