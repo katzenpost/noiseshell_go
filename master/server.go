@@ -113,7 +113,7 @@ func (s *Server) done() {
 // none, stops counting new ones; then it closes the listener. A client
 // connected but not yet counted is hung up on before its request is read
 // and, having no KindAccepted, connects directly (ErrNotAccepted). It
-// also returns when ctx ends. Model: models/tla/master (MasterIdle).
+// also returns when ctx ends. Model: models/tla_plus/master (MasterIdle).
 func (s *Server) Drain(ctx context.Context) {
 	for {
 		s.mu.Lock()

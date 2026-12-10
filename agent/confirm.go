@@ -53,7 +53,7 @@ func (t ttyFile) DiscardInput() error { return discardInput(int(t.Fd())) }
 // The prompt is bound to its request's ctx (Store.ask's timeout): a
 // request whose ctx ends while it waits for its turn is never shown, the
 // input typed before the prompt appears is discarded, and the read ends
-// when ctx does. Models: models/tla/agent (AgentConfirm, Fixed = TRUE).
+// when ctx does. Models: models/tla_plus/agent (AgentConfirm, Fixed = TRUE).
 func ttyConfirmer(open func() (terminal, error)) Confirmer {
 	turn := make(chan struct{}, 1)
 	return func(ctx context.Context, dest, fingerprint, op string) (bool, error) {

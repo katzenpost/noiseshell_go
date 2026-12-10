@@ -53,7 +53,7 @@ func wantNotAccepted(t *testing.T, res <-chan error) {
 }
 
 // TestDrainRefusesQueuedClient replays TLC's counterexample to
-// NoSpuriousFailure (models/tla/master): a thin client connects while the
+// NoSpuriousFailure (models/tla_plus/master): a thin client connects while the
 // primary's session ends, before the master accepts it; the master drains
 // (nothing counted) and closes. The client must learn that its request
 // was never taken, so it can connect directly, rather than fail with

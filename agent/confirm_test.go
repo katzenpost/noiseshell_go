@@ -120,7 +120,7 @@ func confirmStore(t *testing.T, tty *fakeTTY, timeout time.Duration) (*Store, st
 }
 
 // TestConfirmLateAnswerNotReused is the counterexample TLC found for
-// ConsentForThisRequest (models/tla/agent): a prompt times out, the user
+// ConsentForThisRequest (models/tla_plus/agent): a prompt times out, the user
 // then types "yes" to the prompt still on screen, and the line waits in
 // the terminal's input queue. The next request's prompt must not take it
 // as its answer.
