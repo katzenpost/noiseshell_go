@@ -836,6 +836,12 @@ Comparison, published as a table in `docs/` and kept current by CI:
   gone); the wire protocol is pinned to katzenpost v0.0.113 and checked
   against the upstream test vectors, and the pin moves only with a
   tested daemon.
+  Decision (2026-12-10): the transport is optional and experimental,
+  built only with `-tags pigeonhole` (default builds neither include nor
+  link it nor `thinclient`), and clients reach a server with Contact
+  Vouchers minted per client by the operator, replacing the rendezvous
+  address, whose write capability let any client read others' connect
+  boxes and write into their streams (spec section 13).
 - Package ecosystem risk: Go modules (checksum database, proxy, minimal
   version selection, no install scripts), Cargo (crates.io, build scripts and
   proc macros run at build time, `cargo vet` and `cargo audit`), Lake and
