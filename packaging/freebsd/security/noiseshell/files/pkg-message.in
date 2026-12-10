@@ -13,10 +13,10 @@ host key, pq.toml (the protocol file) and noiseshd.toml with one tcp listener on
 random high port (set noiseshd_kem and noiseshd_port in rc.conf
 beforehand to choose them). Existing files are never touched.
 
-Publish the host line it logs; clients pin it with
-noisesh-keygen host add:
+Publish the host line; clients pin it with noisesh-keygen host add.
 
-  grep 'host line' /var/log/messages
+  noiseshd host-line                  # or, from a client:
+  ssh root@server noiseshd host-line | noisesh-keygen host add - --name pq
 
 Open the port in your firewall. Authorize client keys per account in
 %%ETCDIR%%/authorized.d/<user>.toml, or let users keep their own in

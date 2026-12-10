@@ -124,7 +124,7 @@ build). Build it in place or with poudriere as
 pkg add noiseshell-*.pkg
 sysrc noiseshd_enable=YES
 service noiseshd start                    # first start: host key, protocol, config
-grep 'host line' /var/log/messages        # publish it; clients pin it
+noiseshd host-line                        # publish it; clients pin it (host add -)
 ```
 
 Like sshd's host keys, the first start creates whatever is missing: the
