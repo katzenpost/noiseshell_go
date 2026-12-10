@@ -70,7 +70,7 @@ func main() {
 			Forwarding: forward.Policy{AllowLocal: fwdLocal, AllowRemote: fwdRemote, GatewayPorts: fwdGateway},
 		})
 	}
-	root.AddCommand(pigeonholeCommand(&configPath))
+	root.AddCommand(pigeonholeCommand(&configPath), hostLineCommand())
 	if err := root.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
 		os.Exit(cli.ExitFailure)
