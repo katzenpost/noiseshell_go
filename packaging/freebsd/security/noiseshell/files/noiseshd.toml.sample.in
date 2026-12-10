@@ -1,0 +1,29 @@
+# noiseshd configuration. See the specification, section 9 and 11:
+# https://github.com/katzenpost/noiseshell_go/blob/main/docs/spec/README.md
+#
+# noiseshd refuses to start without a [[listener]]: there is no default
+# port. Pick a random high one (jot -r 1 20000 60000).
+
+host_key  = "%%ETCDIR%%/host_key"
+protocols = "%%ETCDIR%%/protocols"
+
+# Environment variables a client may set (sshd's AcceptEnv).
+# accept_env = ["GIT_PROTOCOL"]
+
+# [[listener]]
+# transport = "tcp"
+# listen    = "tcp:0.0.0.0:PORT"
+# protocol  = "pq"
+#
+# [[listener]]
+# transport = "quic"
+# listen    = "0.0.0.0:PORT"
+# protocol  = "pq"
+#
+# On FreeBSD the transport role enters Capsicum capability mode for tcp
+# listeners only: a quic listener needs sendto to arbitrary client
+# addresses, which capability mode forbids, so that transport is only
+# partially confined (descriptor rights). Run noiseshd in a jail
+# (noiseshd_jail_enable in rc.conf) when you serve quic. With the sandbox
+# policy (sandbox = "required", the default), quic must be acknowledged:
+# sandbox_allow_partial = ["transport-quic"]

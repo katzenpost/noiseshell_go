@@ -1,0 +1,105 @@
+#!/bin/sh
+
+# PROVIDE: noiseshd
+# REQUIRE: LOGIN NETWORKING
+# KEYWORD: shutdown
+#
+# Add these lines to /etc/rc.conf to enable noiseshd:
+#
+# noiseshd_enable (bool):	Set to "NO" by default.
+#				Set to "YES" to enable noiseshd.
+# noiseshd_config (path):	Default "%%ETCDIR%%/noiseshd.toml".
+# noiseshd_flags (str):		Extra noiseshd flags, e.g. "-v". Default "".
+# noiseshd_pidfile (path):	Default "/var/run/noiseshd.pid".
+# noiseshd_syslog_tag (str):	Default "noiseshd". noiseshd logs to
+#				stderr; daemon(8) sends it to syslog.
+#
+# Optional jail (default off; recommended, especially with a quic
+# listener, whose transport role Capsicum confines only partially). The
+# daemon then runs in a fresh, non-persistent jail created at start and
+# removed at stop (jail -r kills every process in it):
+#
+# noiseshd_jail_enable (bool):	Default "NO".
+# noiseshd_jail_name (str):	Default "noiseshd".
+# noiseshd_jail_path (path):	Default "/". The jail's root. With "/" the
+#				jail shares the host's files (accounts, homes,
+#				shells, %%PREFIX%%) but not its processes,
+#				kernel state or raw sockets, and jail root is
+#				not host root. Another path must hold noiseshd,
+#				its config and everything sessions need.
+# noiseshd_jail_hostname (str):	Default: the host's hostname.
+# noiseshd_jail_ip4 (str):	Default "inherit"; or an address list for
+#				ip4.addr (it must be configured on the host).
+# noiseshd_jail_ip6 (str):	Default "inherit"; likewise for ip6.addr.
+# noiseshd_jail_params (str):	Extra jail(8) parameters. Default "".
+
+. /etc/rc.subr
+
+name=noiseshd
+rcvar=noiseshd_enable
+desc="noisesh remote shell server"
+
+load_rc_config $name
+
+: ${noiseshd_enable:="NO"}
+: ${noiseshd_config:="%%ETCDIR%%/noiseshd.toml"}
+: ${noiseshd_flags:=""}
+: ${noiseshd_pidfile:="/var/run/noiseshd.pid"}
+: ${noiseshd_syslog_tag:="noiseshd"}
+: ${noiseshd_jail_enable:="NO"}
+: ${noiseshd_jail_name:="noiseshd"}
+: ${noiseshd_jail_path:="/"}
+: ${noiseshd_jail_hostname:="$(/bin/hostname)"}
+: ${noiseshd_jail_ip4:="inherit"}
+: ${noiseshd_jail_ip6:="inherit"}
+: ${noiseshd_jail_params:=""}
+
+pidfile="${noiseshd_pidfile}"
+required_files="${noiseshd_config}"
+_noiseshd_bin="%%PREFIX%%/sbin/noiseshd"
+command="/usr/sbin/daemon"
+start_precmd="noiseshd_prestart"
+
+# daemon(8) writes noiseshd's pid (-p) and sends its stderr to syslog (-S);
+# noiseshd does not daemonize itself. rc.subr matches the pid to procname.
+if checkyesno noiseshd_jail_enable; then
+	procname="/usr/sbin/jail"
+	command_args="-S -T ${noiseshd_syslog_tag} -p ${pidfile} \
+	    /usr/sbin/jail -c name=${noiseshd_jail_name} \
+	    path=${noiseshd_jail_path} host.hostname=${noiseshd_jail_hostname} \
+	    ip4=${noiseshd_jail_ip4} ip6=${noiseshd_jail_ip6} \
+	    ${noiseshd_jail_params} \
+	    command=${_noiseshd_bin} --config ${noiseshd_config} ${noiseshd_flags}"
+	stop_cmd="noiseshd_jail_stop"
+	# The jail(8) command line carries the flags; keep rc.subr from
+	# appending them to daemon(8)'s.
+	flags=" "
+else
+	procname="${_noiseshd_bin}"
+	command_args="-S -T ${noiseshd_syslog_tag} -p ${pidfile} \
+	    ${_noiseshd_bin} --config ${noiseshd_config} ${noiseshd_flags}"
+	flags=" "
+fi
+
+noiseshd_prestart()
+{
+	# The listener must be chosen by the operator: noiseshd refuses to
+	# start without one, and an unedited sample has none.
+	if ! grep -q '^[[:space:]]*\[\[listener\]\]' "${noiseshd_config}"; then
+		warn "${noiseshd_config} has no [[listener]]; see pkg info -D noiseshell"
+		return 1
+	fi
+}
+
+noiseshd_jail_stop()
+{
+	if ! jls -j "${noiseshd_jail_name}" jid >/dev/null 2>&1; then
+		echo "${name} not running? (no jail ${noiseshd_jail_name})"
+		return 1
+	fi
+	echo "Stopping ${name} (removing jail ${noiseshd_jail_name})."
+	jail -r "${noiseshd_jail_name}"
+	rm -f "${pidfile}"
+}
+
+run_rc_command "$1"

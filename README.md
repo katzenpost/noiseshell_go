@@ -105,6 +105,29 @@ prompts on the agent's terminal, which a daemonised agent does not have:
 run `noisesh-agent -D` in a terminal for confirm keys. The agent serves only
 its own uid (checked on every connection) and at most 32 connections at once.
 
+## FreeBSD package
+
+`packaging/freebsd/security/noiseshell/` is a ports-tree-style port
+(`USES=go:modules`, cgo on): it installs the four binaries (`noiseshd` in
+`sbin`), the shell completions, a `noisesh` service account and a
+`noiseshd` rc.d script, with the server's configuration under
+`/usr/local/etc/noisesh` instead of `/etc/noisesh` (the build sets
+`config.SystemConfigDir`; `make SYSCONFDIR=...` does the same for a plain
+build). Build it in place or with poudriere as
+[packaging/freebsd/README.md](packaging/freebsd/README.md) describes, then:
+
+```sh
+pkg add noiseshell-*.pkg && pkg info -D noiseshell   # first-run steps
+sysrc noiseshd_enable=YES                            # after adding a [[listener]]
+sysrc noiseshd_jail_enable=YES                       # optional, recommended with quic
+service noiseshd start
+```
+
+The rc.d knobs are `noiseshd_enable`, `noiseshd_config`, `noiseshd_flags`,
+`noiseshd_pidfile` and `noiseshd_jail_*` (run the daemon in a throwaway
+jail; off by default). Upstreaming the port to the FreeBSD ports tree is a
+later step, after a release tag.
+
 ## Map
 
 - `cmd/noisesh` — client: `[user@]host [command]`, `-l -p -i -o SendEnv= -o StrictHostKeyChecking= -o ControlMaster= -t -tt -T -q -v -G -N -n -F -L -R -D`, hidden `--passphrase-fd`; raw mode and winch on a tty; connection master or thin client. `noisesh file <ls|get|put|rm|mkdir|stat> [-r] [user@]host[:path] ...` is file mode (a host literally named `file` is written `user@file` or `file:port`).
@@ -133,6 +156,7 @@ its own uid (checked on every connection) and at most 32 connections at once.
 - `internal/cli`, `internal/version` — shared cobra root and version string.
 - `docs/PLAN.md` — the design; `docs/research/` — the research behind it; `docs/spec/` — the wire and on-disk specification with CDDL and vectors.
 - `completions/` — generated bash, zsh and fish completions (`make completions`).
+- `packaging/freebsd/` — FreeBSD port (`security/noiseshell`) and rc.d script.
 
 ## Documentation
 

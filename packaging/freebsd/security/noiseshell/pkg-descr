@@ -1,0 +1,10 @@
+noisesh is a remote shell and file transfer suite whose only security
+layer is a Noise or PQ Noise handshake (for example ML-KEM-768 with X25519)
+built from hpqc primitives named in a config file, carried over QUIC, TCP
+or SOCKS. The server, noiseshd, is privilege-separated like sshd (a
+broker, a key holder, a transport and one session process per
+connection) and confines the key and transport roles with Capsicum. The
+client takes the ssh flag subset rsync and git use, so both run over it.
+
+It does not implement the SSH protocol, is pre-alpha and has had no
+security review.

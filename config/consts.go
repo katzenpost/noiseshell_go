@@ -17,8 +17,9 @@ const (
 	// KeysDir is under the data directory.
 	KeysDir = "keys"
 
-	// System-wide server locations.
-	SystemConfigDir  = "/etc/noisesh"
+	// DefaultSystemConfigDir is SystemConfigDir unless the build overrides it.
+	DefaultSystemConfigDir = "/etc/noisesh"
+	// System-wide server file names under SystemConfigDir.
 	ServerConfigFile = "noiseshd.toml"
 	HostKeyFile      = "host_key"
 
@@ -63,3 +64,14 @@ const (
 // DefaultAcceptEnv is the env allowlist when accept_env is absent:
 // GIT_PROTOCOL, which git sends with -o SendEnv=GIT_PROTOCOL.
 var DefaultAcceptEnv = []string{"GIT_PROTOCOL"}
+
+// SystemConfigDir is the system-wide server directory: noiseshd's default
+// --config, host key and protocols live here, and the operator's
+// authorized.d. It is a variable so a packager can set it at link time
+// for a platform whose local configuration is elsewhere (FreeBSD ports:
+// /usr/local/etc/noisesh):
+//
+//	go build -ldflags "-X github.com/katzenpost/noiseshell_go/config.SystemConfigDir=/usr/local/etc/noisesh"
+//
+// The Makefile's SYSCONFDIR does that.
+var SystemConfigDir = DefaultSystemConfigDir
