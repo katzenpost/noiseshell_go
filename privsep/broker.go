@@ -2,12 +2,9 @@ package privsep
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
-	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -19,7 +16,6 @@ import (
 	"github.com/katzenpost/noiseshell_go/conn"
 	"github.com/katzenpost/noiseshell_go/protocol"
 	"github.com/katzenpost/noiseshell_go/transport"
-	"github.com/katzenpost/noiseshell_go/transport/tcp"
 )
 
 // Broker is noiseshd's own role: it parses the config, opens the key and
@@ -86,7 +82,7 @@ func NewBroker(cfg *config.Server, reg transport.Registry, log *slog.Logger) (*B
 		if _, ok := b.protocols[l.Protocol]; ok {
 			continue
 		}
-		p, err := config.LoadProtocolNamed(cfg.Protocols, l.Protocol)
+		p, err := config.LoadProtocolFile(l.Protocol)
 		if err != nil {
 			return nil, err
 		}
@@ -143,29 +139,12 @@ func (b *Broker) closeAll() {
 	b.endpoints = nil
 }
 
-// HostLine is the URL an operator publishes for this endpoint (PLAN
-// section 6), or "" for a unix socket, which has no host:port to dial.
-func (b *Broker) HostLine(e *Endpoint) string {
-	addr := e.Addr
-	if strings.HasPrefix(addr, tcp.SchemeUnix) {
-		return ""
-	}
-	addr = strings.TrimPrefix(addr, tcp.SchemeTCP)
-	if host, port, err := net.SplitHostPort(addr); err == nil {
-		if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
-			if h, err := os.Hostname(); err == nil {
-				host = h
-			}
-		}
-		addr = net.JoinHostPort(host, port)
-	}
+// HostLines are the URLs an operator publishes for this endpoint (PLAN
+// section 6): one per address a client can dial when it listens on a
+// wildcard address, none for a unix socket.
+func (b *Broker) HostLines(e *Endpoint) []string {
 	s, _ := e.Protocol.String()
-	q := url.Values{}
-	q.Set(HostLineProto, s)
-	q.Set(HostLineKey, base64.StdEncoding.EncodeToString(b.Key.Public()))
-	// Built by hand: url.URL.String would re-escape the already
-	// query-encoded fragment.
-	return HostLineScheme + "://" + addr + "/#" + q.Encode()
+	return systemHostLines(e.Addr, s, b.Key.Public())
 }
 
 // Serve accepts on every endpoint until ctx ends, running Transport and

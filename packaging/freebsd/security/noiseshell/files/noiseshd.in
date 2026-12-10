@@ -14,6 +14,17 @@
 # noiseshd_syslog_tag (str):	Default "noiseshd". noiseshd logs to
 #				stderr; daemon(8) sends it to syslog.
 #
+# First start, like sshd's host key generation: whatever is missing of
+# %%ETCDIR%%/host_key, %%ETCDIR%%/pq.toml (the protocol file) and
+# %%ETCDIR%%/noiseshd.toml (the sample plus one tcp listener; tcp because
+# Capsicum confines its transport role fully) is created. Existing files
+# are never touched.
+#
+# noiseshd_kem (str):		KEM of the generated host key and protocol
+#				file. Default "X448-CTIDH1024-sntrup761-HQC-256".
+# noiseshd_port (int):		Port of the generated tcp listener.
+#				Default: random in 20000-60000.
+#
 # Optional jail (default off; recommended, especially with a quic
 # listener, whose transport role Capsicum confines only partially). The
 # daemon then runs in a fresh, non-persistent jail created at start and
@@ -46,6 +57,8 @@ load_rc_config $name
 : ${noiseshd_flags:=""}
 : ${noiseshd_pidfile:="/var/run/noiseshd.pid"}
 : ${noiseshd_syslog_tag:="noiseshd"}
+: ${noiseshd_kem:="X448-CTIDH1024-sntrup761-HQC-256"}
+: ${noiseshd_port:=""}
 : ${noiseshd_jail_enable:="NO"}
 : ${noiseshd_jail_name:="noiseshd"}
 : ${noiseshd_jail_path:="/"}
@@ -55,8 +68,11 @@ load_rc_config $name
 : ${noiseshd_jail_params:=""}
 
 pidfile="${noiseshd_pidfile}"
-required_files="${noiseshd_config}"
 _noiseshd_bin="%%PREFIX%%/sbin/noiseshd"
+_noiseshd_keygen="%%PREFIX%%/bin/noisesh-keygen"
+_noiseshd_etc="%%ETCDIR%%"
+_noiseshd_port_min=20000
+_noiseshd_port_max=60000
 command="/usr/sbin/daemon"
 start_precmd="noiseshd_prestart"
 
@@ -81,8 +97,40 @@ else
 	flags=" "
 fi
 
+noiseshd_firstrun()
+{
+	local port
+
+	umask 077
+	if [ ! -f "${_noiseshd_etc}/host_key" ]; then
+		echo "Generating ${name} ${noiseshd_kem} host key."
+		${_noiseshd_keygen} key new --kind kem --scheme "${noiseshd_kem}" \
+		    --out "${_noiseshd_etc}/host_key" --no-passphrase >/dev/null || return 1
+		chmod 644 "${_noiseshd_etc}/host_key.pub"
+	fi
+	umask 022
+	if [ ! -f "${_noiseshd_etc}/pq.toml" ]; then
+		echo "Generating ${name} protocol file pq."
+		${_noiseshd_keygen} protocol new --kind pqnoise --kem "${noiseshd_kem}" \
+		    --name pq --out "${_noiseshd_etc}/pq.toml" >/dev/null || return 1
+	fi
+	# pkg's @sample installs the sample as the config: an unedited copy
+	# counts as missing.
+	if [ ! -f "${noiseshd_config}" ] ||
+	    cmp -s "${noiseshd_config}" "${_noiseshd_etc}/noiseshd.toml.sample"; then
+		port=${noiseshd_port:-$(jot -r 1 ${_noiseshd_port_min} ${_noiseshd_port_max})}
+		echo "Generating ${noiseshd_config} with a tcp listener on port ${port}."
+		{
+			cat "${_noiseshd_etc}/noiseshd.toml.sample"
+			printf '\n[[listener]]\ntransport = "tcp"\nlisten    = "tcp:0.0.0.0:%s"\nprotocol  = "%s"\n' "${port}" "${_noiseshd_etc}/pq.toml"
+		} > "${noiseshd_config}.new" &&
+		    mv "${noiseshd_config}.new" "${noiseshd_config}" || return 1
+	fi
+}
+
 noiseshd_prestart()
 {
+	noiseshd_firstrun || return 1
 	# The listener must be chosen by the operator: noiseshd refuses to
 	# start without one, and an unedited sample has none.
 	if ! grep -q '^[[:space:]]*\[\[listener\]\]' "${noiseshd_config}"; then

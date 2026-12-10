@@ -2,11 +2,9 @@ package privsep
 
 import (
 	"context"
-	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
-	"net"
-	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
@@ -15,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/katzenpost/noiseshell_go/config"
 	"github.com/katzenpost/noiseshell_go/conn"
@@ -23,7 +22,6 @@ import (
 	"github.com/katzenpost/noiseshell_go/protocol"
 	"github.com/katzenpost/noiseshell_go/transport"
 	"github.com/katzenpost/noiseshell_go/transport/all"
-	"github.com/katzenpost/noiseshell_go/transport/tcp"
 )
 
 // Supervisor is the broker process: it parses the config, opens the host
@@ -95,7 +93,7 @@ func (s *Supervisor) Bind(ctx context.Context) error {
 		if name == "" {
 			name = transport.DefaultName
 		}
-		p, err := config.LoadProtocolNamed(s.cfg.Protocols, lc.Protocol)
+		p, err := config.LoadProtocolFile(lc.Protocol)
 		if err != nil {
 			s.closeListeners()
 			return err
@@ -161,7 +159,7 @@ func (s *Supervisor) Addrs() []string {
 	var out []string
 	for _, l := range s.listeners {
 		out = append(out, fmt.Sprintf("%s %s protocol=%s", l.spec.Transport, l.addr, l.protocol.Name))
-		if line := s.hostLine(l); line != "" {
+		for _, line := range s.hostLines(l) {
 			out = append(out, "host line: "+line)
 		}
 	}
@@ -229,9 +227,9 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	}
 
 	// A role exiting is fatal: tear everything down.
-	exits := make(chan string, 2)
-	go func() { keyCmd.Wait(); exits <- RoleKey }()
-	go func() { transCmd.Wait(); exits <- RoleTransport }()
+	exits := make(chan error, 2)
+	go func() { exits <- roleExit(RoleKey, keyCmd.Wait()) }()
+	go func() { exits <- roleExit(RoleTransport, transCmd.Wait()) }()
 
 	serveErr := make(chan error, 1)
 	go func() {
@@ -247,9 +245,16 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	var err2 error
 	select {
 	case <-ctx.Done():
-	case role := <-exits:
-		err2 = fmt.Errorf("privsep: %s role exited", role)
+	case err2 = <-exits:
 	case err2 = <-serveErr:
+		if err2 == nil {
+			err2 = ErrBrokerClosed
+		}
+		// A role that dies closes the broker socket first: name it.
+		select {
+		case err2 = <-exits:
+		case <-time.After(RoleExitGrace):
+		}
 	}
 	brokerConn.Close()
 	// A policy refusal also surfaces as an IPC violation; report the
@@ -454,27 +459,26 @@ func credentialFor(u *user.User) (*syscall.Credential, error) {
 	return &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: groups}, nil
 }
 
-// hostLine is the URL an operator publishes for a listener (PLAN section
-// 6), or "" for a unix socket.
-func (s *Supervisor) hostLine(l boundListener) string {
-	addr := l.addr
-	if strings.HasPrefix(addr, tcp.SchemeUnix) {
-		return ""
-	}
-	addr = strings.TrimPrefix(addr, tcp.SchemeTCP)
-	if host, port, err := net.SplitHostPort(addr); err == nil {
-		if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
-			if h, err := os.Hostname(); err == nil {
-				host = h
-			}
-		}
-		addr = net.JoinHostPort(host, port)
-	}
+// hostLines are the URLs an operator publishes for a listener.
+func (s *Supervisor) hostLines(l boundListener) []string {
 	str, _ := l.protocol.String()
-	q := url.Values{}
-	q.Set(HostLineProto, str)
-	q.Set(HostLineKey, base64.StdEncoding.EncodeToString(s.public))
-	return HostLineScheme + "://" + addr + "/#" + q.Encode()
+	return systemHostLines(l.addr, str, s.public)
 }
 
 func framedTransport(name string) bool { return name == transport.NameQUIC }
+
+// ErrRoleExited is a role process ending while the daemon runs; every
+// role exit is fatal.
+var ErrRoleExited = errors.New("privsep: role exited")
+
+// ErrBrokerClosed is the broker socket closing with no role exit seen.
+var ErrBrokerClosed = errors.New("privsep: broker connection closed")
+
+// roleExit describes how a role process ended (exit status or signal).
+func roleExit(role string, waitErr error) error {
+	how := "exit status 0"
+	if waitErr != nil {
+		how = waitErr.Error()
+	}
+	return fmt.Errorf("%w: %s role exited: %s", ErrRoleExited, role, how)
+}

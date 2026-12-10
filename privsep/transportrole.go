@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"runtime"
 	"sync"
 
 	"github.com/katzenpost/noiseshell_go/agent"
@@ -58,6 +59,10 @@ func RunTransport(ctx context.Context, log *slog.Logger) error {
 	socks := []uintptr{brokerFD, keyFD}
 	datagram := false
 	var listeners []transport.Listener
+	// The socks entries are bare descriptor numbers: keep their files
+	// reachable until the sandbox has limited them, or a GC (the priming
+	// below allocates heavily for some schemes) finalizes and closes them.
+	var socketFiles []*os.File
 	for _, ls := range cfg.Listeners {
 		lis, lf, err := t.listen(ctx, ls)
 		if err != nil {
@@ -72,10 +77,17 @@ func RunTransport(ctx context.Context, log *slog.Logger) error {
 			datagram = true
 		case lf != nil:
 			socks = append(socks, lf.Fd())
+			socketFiles = append(socketFiles, lf)
 		}
 		listeners = append(listeners, lis)
 	}
+	for _, ls := range cfg.Listeners {
+		if err := primeScheme(ls.Protocol); err != nil {
+			return err
+		}
+	}
 	st, err := applyTransportSandbox(socks, datagram, log)
+	runtime.KeepAlive(socketFiles)
 	if err != nil {
 		return err
 	}

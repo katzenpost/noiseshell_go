@@ -5,7 +5,6 @@
 # port. Pick a random high one (jot -r 1 20000 60000).
 
 host_key  = "%%ETCDIR%%/host_key"
-protocols = "%%ETCDIR%%/protocols"
 
 # Environment variables a client may set (sshd's AcceptEnv).
 # accept_env = ["GIT_PROTOCOL"]
@@ -13,12 +12,12 @@ protocols = "%%ETCDIR%%/protocols"
 # [[listener]]
 # transport = "tcp"
 # listen    = "tcp:0.0.0.0:PORT"
-# protocol  = "pq"
+# protocol  = "%%ETCDIR%%/pq.toml"     # the listener's protocol file
 #
 # [[listener]]
 # transport = "quic"
 # listen    = "0.0.0.0:PORT"
-# protocol  = "pq"
+# protocol  = "%%ETCDIR%%/pq.toml"     # the listener's protocol file
 #
 # On FreeBSD the transport role enters Capsicum capability mode for tcp
 # listeners only: a quic listener needs sendto to arbitrary client

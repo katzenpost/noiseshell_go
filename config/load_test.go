@@ -39,7 +39,7 @@ const exampleServer = `
 [[listener]]
 transport = "tcp"
 listen    = "unix:/var/run/noisesh/onion.sock"   # or "tcp:127.0.0.1:7447"
-protocol  = "pq-default"
+protocol  = "/etc/noisesh/pq-default.toml"
 `
 
 const exampleProtocol = `
@@ -201,8 +201,8 @@ func TestSystemConfigDirOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.HostKey != local+"/"+HostKeyFile || s.Protocols != local+"/"+ProtocolsDir {
-		t.Fatalf("defaults %q %q", s.HostKey, s.Protocols)
+	if s.HostKey != local+"/"+HostKeyFile {
+		t.Fatalf("default host key %q", s.HostKey)
 	}
 	p, err := SystemAuthorizedPath("alice")
 	if err != nil || p != local+"/"+AuthorizedDir+"/alice.toml" {

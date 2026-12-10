@@ -228,13 +228,13 @@ func setupServer(t *testing.T, o startOptions, extraToml string) (*fixture, stri
 		t.Fatal(err)
 	}
 	serverDir := filepath.Join(f.serverCfg, config.AppDir)
-	if err := os.MkdirAll(filepath.Join(serverDir, config.ProtocolsDir), 0o700); err != nil {
+	if err := os.MkdirAll(serverDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	// Host key and protocol file.
 	hostKey := filepath.Join(serverDir, config.HostKeyFile)
 	keygen(t, f.serverCfg, root, append([]string{"key", "new", "--kind", proto.keyKind, "--scheme", proto.scheme, "--out", hostKey, "--no-passphrase"}, fastKDF...)...)
-	protoArgs := []string{"protocol", "new", "--kind", proto.kind, "--name", protoName, "--out", filepath.Join(serverDir, config.ProtocolsDir, protoName+".toml")}
+	protoArgs := []string{"protocol", "new", "--kind", proto.kind, "--name", protoName, "--out", filepath.Join(serverDir, protoName+config.ProtocolFileSuffix)}
 	if proto.kind == "noise" {
 		protoArgs = append(protoArgs, "--nike", proto.scheme)
 	} else {
@@ -260,8 +260,8 @@ func setupServer(t *testing.T, o startOptions, extraToml string) (*fixture, stri
 		f.proxy = px
 		t.Cleanup(func() { px.Close() })
 	}
-	serverToml := extraToml + fmt.Sprintf("host_key = %q\nprotocols = %q\n\n[[listener]]\ntransport = %q\nlisten = %q\nprotocol = %q\n\n[file]\nroot = %q\n%s",
-		hostKey, filepath.Join(serverDir, config.ProtocolsDir), listenTransport, listen, protoName, f.fileRoot, o.fileToml)
+	serverToml := extraToml + fmt.Sprintf("host_key = %q\n\n[[listener]]\ntransport = %q\nlisten = %q\nprotocol = %q\n\n[file]\nroot = %q\n%s",
+		hostKey, listenTransport, listen, protoName+config.ProtocolFileSuffix, f.fileRoot, o.fileToml)
 	cfgPath := filepath.Join(serverDir, config.ServerConfigFile)
 	if err := os.WriteFile(cfgPath, []byte(serverToml), 0o600); err != nil {
 		t.Fatal(err)

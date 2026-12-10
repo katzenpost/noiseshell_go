@@ -70,7 +70,7 @@ func main() {
 			Forwarding: forward.Policy{AllowLocal: fwdLocal, AllowRemote: fwdRemote, GatewayPorts: fwdGateway},
 		})
 	}
-	root.AddCommand(pigeonholeCommand(&configPath))
+	root.AddCommand(pigeonholeCommand(&configPath), hostLineCommand())
 	if err := root.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
 		os.Exit(cli.ExitFailure)
@@ -161,7 +161,7 @@ func runInProcess(ctx context.Context, cfg *config.Server, log *slog.Logger) err
 	}
 	for _, e := range endpoints {
 		fmt.Fprintf(os.Stderr, "listening: %s %s protocol=%s\n", e.Config.Transport, e.Addr, e.Config.Protocol)
-		if line := broker.HostLine(e); line != "" {
+		for _, line := range broker.HostLines(e) {
 			fmt.Fprintf(os.Stderr, "host line: %s\n", line)
 		}
 	}

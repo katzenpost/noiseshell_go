@@ -87,17 +87,17 @@ func TestServerDefaultsAndEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.HostKey != filepath.Join(SystemConfigDir, HostKeyFile) || s.Protocols != filepath.Join(SystemConfigDir, ProtocolsDir) {
+	if s.HostKey != filepath.Join(SystemConfigDir, HostKeyFile) {
 		t.Fatalf("defaults %+v", s)
 	}
 	if got := s.AcceptEnv; len(got) != 1 || got[0] != DefaultAcceptEnv[0] {
 		t.Fatalf("accept_env default %v", got)
 	}
-	s, err = DecodeServer(strings.NewReader("host_key = \"/k\"\nprotocols = \"/p\"\naccept_env = [\"LANG\", \"GIT_PROTOCOL\"]\n" + exampleServer))
+	s, err = DecodeServer(strings.NewReader("host_key = \"/k\"\naccept_env = [\"LANG\", \"GIT_PROTOCOL\"]\n" + exampleServer))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.HostKey != "/k" || s.Protocols != "/p" || len(s.AcceptEnv) != 2 || !s.EnvAccepted("LANG") || s.EnvAccepted("PATH") {
+	if s.HostKey != "/k" || len(s.AcceptEnv) != 2 || !s.EnvAccepted("LANG") || s.EnvAccepted("PATH") {
 		t.Fatalf("%+v", s)
 	}
 }

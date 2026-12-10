@@ -65,3 +65,22 @@ func (c *Client) Resolve(name string, port int) Host {
 	}
 	return out
 }
+
+// LoadProtocolFile reads the protocol file at path (a [[listener]]'s
+// protocol). The instance's Name is the file's base name without
+// ProtocolFileSuffix when the file leaves it empty.
+func LoadProtocolFile(path string) (*ProtocolFile, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("config: protocol file: %w", err)
+	}
+	defer f.Close()
+	p, err := DecodeProtocol(f)
+	if err != nil {
+		return nil, fmt.Errorf("config: protocol file %s: %w", path, err)
+	}
+	if p.Protocol.Name == "" {
+		p.Protocol.Name = strings.TrimSuffix(filepath.Base(path), ProtocolFileSuffix)
+	}
+	return p, nil
+}

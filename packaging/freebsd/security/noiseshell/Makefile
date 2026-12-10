@@ -1,5 +1,6 @@
 PORTNAME=	noiseshell
 PORTVERSION=	0.0.0.20261210
+PORTREVISION=	1
 CATEGORIES=	security net
 
 MAINTAINER=	ports@FreeBSD.org
@@ -16,7 +17,7 @@ USE_RC_SUBR=	noiseshd
 # pseudo-version (go list -m github.com/katzenpost/noiseshell_go@<commit>).
 # At the first tag, set DISTVERSIONPREFIX=v, DISTVERSION=<tag> and drop the
 # @version below.
-GO_MODULE=	github.com/katzenpost/noiseshell_go@v0.0.0-20261210000542-6d4e1a3c02f5
+GO_MODULE=	github.com/katzenpost/noiseshell_go@v0.0.0-20261210202940-d427f4e439ef
 GO_TARGET=	./cmd/noisesh \
 		./cmd/noiseshd:${PREFIX}/sbin/noiseshd \
 		./cmd/noisesh-agent \
@@ -48,7 +49,7 @@ GID_FILES=	${PORTSDIR}/GIDs ${.CURDIR}/../../GIDs
 _BINS=		noisesh noisesh-agent noisesh-keygen noiseshd
 
 post-install:
-	${MKDIR} ${STAGEDIR}${ETCDIR}/protocols ${STAGEDIR}${ETCDIR}/authorized.d
+	${MKDIR} ${STAGEDIR}${ETCDIR}/authorized.d
 	${INSTALL_DATA} ${WRKDIR}/noiseshd.toml.sample ${STAGEDIR}${ETCDIR}/noiseshd.toml.sample
 	${MKDIR} ${STAGEDIR}${PREFIX}/share/bash-completion/completions \
 		${STAGEDIR}${PREFIX}/share/zsh/site-functions \

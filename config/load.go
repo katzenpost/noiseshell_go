@@ -68,7 +68,18 @@ func LoadServer(path string) (*Server, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return DecodeServer(f)
+	s, err := DecodeServer(f)
+	if err != nil {
+		return nil, err
+	}
+	// A relative protocol path is relative to this file, not to the
+	// working directory.
+	for i, l := range s.Listeners {
+		if !filepath.IsAbs(l.Protocol) {
+			s.Listeners[i].Protocol = filepath.Join(filepath.Dir(path), l.Protocol)
+		}
+	}
+	return s, nil
 }
 
 // LoadClient reads and decodes the file at path.

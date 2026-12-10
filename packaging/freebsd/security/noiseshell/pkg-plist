@@ -4,7 +4,6 @@ bin/noisesh-keygen
 sbin/noiseshd
 @sample %%ETCDIR%%/noiseshd.toml.sample
 @dir %%ETCDIR%%/authorized.d
-@dir %%ETCDIR%%/protocols
 share/bash-completion/completions/noisesh
 share/bash-completion/completions/noisesh-agent
 share/bash-completion/completions/noisesh-keygen

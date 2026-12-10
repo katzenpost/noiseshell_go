@@ -41,12 +41,12 @@ make build
 export PATH=$PWD/bin:$PATH
 
 # Server: a host key, a protocol file, a config with one listener.
-mkdir -p /tmp/srv/protocols
+mkdir -p /tmp/srv
 noisesh-keygen key new --kind kem --scheme MLKEM768-X25519 --out /tmp/srv/host_key --no-passphrase
-noisesh-keygen protocol new --kind pqnoise --kem MLKEM768-X25519 --name pq --out /tmp/srv/protocols/pq.toml
+noisesh-keygen protocol new --kind pqnoise --kem MLKEM768-X25519 --name pq --out /tmp/srv/pq.toml
 cat > /tmp/srv/noiseshd.toml <<'EOT'
 host_key  = "/tmp/srv/host_key"
-protocols = "/tmp/srv/protocols"
+
 # Sandbox policy (default sandbox = "required"): on FreeBSD the QUIC transport
 # is only partially confined and must be acknowledged; on macOS, which has no
 # sandbox mechanism, use sandbox = "best-effort" instead.
@@ -54,7 +54,7 @@ sandbox_allow_partial = ["transport-quic"]
 [[listener]]
 transport = "quic"
 listen    = "127.0.0.1:7447"
-protocol  = "pq"
+protocol  = "/tmp/srv/pq.toml"   # the protocol file (relative: from this file's directory)
 EOT
 noiseshd --config /tmp/srv/noiseshd.toml &   # privilege-separated (--no-privsep, one process, needs sandbox = "best-effort")
 # prints:  host line: noisesh://127.0.0.1:7447/#key=...&proto=Noise_pqXX_...
@@ -121,16 +121,21 @@ build). Build it in place or with poudriere as
 [packaging/freebsd/README.md](packaging/freebsd/README.md) describes, then:
 
 ```sh
-pkg add noiseshell-*.pkg && pkg info -D noiseshell   # first-run steps
-sysrc noiseshd_enable=YES                            # after adding a [[listener]]
-sysrc noiseshd_jail_enable=YES                       # optional, recommended with quic
-service noiseshd start
+pkg add noiseshell-*.pkg
+sysrc noiseshd_enable=YES
+service noiseshd start                    # first start: host key, protocol, config
+noiseshd host-line                        # publish it; clients pin it (host add -)
 ```
 
+Like sshd's host keys, the first start creates whatever is missing: the
+host key, `pq.toml` (the protocol file) and `noiseshd.toml` with one tcp listener
+on a random high port. Existing files are never touched.
+
 The rc.d knobs are `noiseshd_enable`, `noiseshd_config`, `noiseshd_flags`,
-`noiseshd_pidfile` and `noiseshd_jail_*` (run the daemon in a throwaway
-jail; off by default). Upstreaming the port to the FreeBSD ports tree is a
-later step, after a release tag.
+`noiseshd_pidfile`, `noiseshd_kem` and `noiseshd_port` (first start only)
+and `noiseshd_jail_*` (run the daemon in a throwaway jail; off by default,
+recommended with quic). Upstreaming the port to the FreeBSD ports tree is
+a later step, after a release tag.
 
 ## Sandbox
 
