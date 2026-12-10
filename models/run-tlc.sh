@@ -45,12 +45,11 @@ for cfg in $(find "$here/tla" -name '*.cfg' | sort); do
 	log="$out/$name.log"
 	echo "=== $rel ($mod.tla), expect: $expect"
 	start=$(date +%s)
-	(cd "$dir" && java -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
+	{ (cd "$dir" && java -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
 		-workers auto -cleanup -metadir "$out/states-$name" \
-		-config "$name.cfg" "$mod.tla") >"$log" 2>&1
-	code=$?
+		-config "$name.cfg" "$mod.tla") 2>&1; echo $? >"$log.code"; } | tee "$log"
+	code=$(cat "$log.code")
 	secs=$(( $(date +%s) - start ))
-	cat "$log"
 	states=$(grep -E 'distinct states found' "$log" | tail -n 1 | sed 's/^ *//')
 	ok=0
 	case "$expect" in
