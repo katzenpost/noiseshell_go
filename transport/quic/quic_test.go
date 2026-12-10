@@ -3,6 +3,7 @@ package quic
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/katzenpost/noiseshell_go/transport"
+	quicgo "github.com/quic-go/quic-go"
 )
 
 func pair(t *testing.T) (transport.Conn, transport.Conn) {
@@ -325,5 +327,89 @@ func TestBindAndListenFile(t *testing.T) {
 	tl.Close()
 	if _, err := tr.ListenFile(tf); !errors.Is(err, ErrNotUDP) {
 		t.Fatalf("tcp socket as quic: %v", err)
+	}
+}
+
+// Migrating between loopback sockets in the middle of a transfer: every
+// byte arrives, in order, and both sides see the new address.
+func TestMigrateMidTransfer(t *testing.T) {
+	c, s := pair(t)
+	cq, sq := c.(*Conn), s.(*Conn)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cs, err := cq.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const total, chunk = 8 << 20, 64 << 10
+	src := make([]byte, total)
+	rand.Read(src)
+	got := make(chan []byte, 1)
+	go func() {
+		ss, err := sq.AcceptStream(ctx)
+		if err != nil {
+			t.Error(err)
+			got <- nil
+			return
+		}
+		b, _ := io.ReadAll(ss)
+		got <- b
+	}()
+	before := cq.LocalAddr()
+	for off := 0; off < total; off += chunk {
+		if _, err := cs.Write(src[off : off+chunk]); err != nil {
+			t.Fatal(err)
+		}
+		if off == total/4 || off == total/2 {
+			if err := cq.Migrate(ctx, "127.0.0.1:0"); err != nil {
+				t.Fatalf("migrate at %d: %v", off, err)
+			}
+		}
+	}
+	cs.CloseWrite()
+	b := <-got
+	if !bytes.Equal(b, src) {
+		t.Fatalf("received %d of %d bytes intact", len(b), total)
+	}
+	if after := cq.LocalAddr(); after == before {
+		t.Fatalf("local address unchanged: %s", after)
+	}
+	if sq.RemoteAddr() != cq.LocalAddr() {
+		t.Fatalf("server sees %s, client is at %s", sq.RemoteAddr(), cq.LocalAddr())
+	}
+	if err := sq.Migrate(ctx, ""); !errors.Is(err, ErrNotClient) {
+		t.Fatalf("server migrate: %v", err)
+	}
+}
+
+// TestMigrateRacingClose: a Close between the path switch and Migrate
+// recording the path must not leak the new socket, and a Migrate after
+// Close opens none (concurrency-model review of PR #17).
+func TestMigrateRacingClose(t *testing.T) {
+	c, _ := pair(t)
+	cq := c.(*Conn)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var switched *quicgo.Transport
+	cq.afterSwitch = func(qt *quicgo.Transport) {
+		switched = qt
+		cq.Close()
+	}
+	if err := cq.Migrate(ctx, "127.0.0.1:0"); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("migrate racing close: %v", err)
+	}
+	cq.pathsMu.Lock()
+	n := len(cq.paths)
+	cq.pathsMu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d paths kept after close", n)
+	}
+	// The socket of the abandoned path is closed.
+	if _, err := switched.Conn.WriteTo([]byte{0}, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("socket of the abandoned path still open: %v", err)
+	}
+	cq.afterSwitch = nil
+	if err := cq.Migrate(ctx, "127.0.0.1:0"); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("migrate after close: %v", err)
 	}
 }

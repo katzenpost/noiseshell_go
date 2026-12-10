@@ -2,7 +2,10 @@ package predict
 
 import (
 	"bytes"
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/katzenpost/noiseshell_go/term"
 )
@@ -83,5 +86,49 @@ func TestTerminalNeverIsPassThrough(t *testing.T) {
 	tm.Tick()
 	if !bytes.Equal(out.Bytes(), want) {
 		t.Fatalf("%q", out.Bytes())
+	}
+}
+
+// With the server silent past ServerLateThreshold the top row shows the
+// banner, counting up; the first output takes it down and the terminal is
+// the server's again. Never draws it too.
+func TestTerminalBanner(t *testing.T) {
+	for _, mode := range []Mode{Adaptive, Never} {
+		var out bytes.Buffer
+		tm := NewTerminal(&out, 50, 4, mode)
+		now := tm.Engine().Now()
+		tm.Engine().Now = func() time.Time { return now }
+		real, server := term.NewScreen(50, 4), term.NewScreen(50, 4)
+		output := func(s string) {
+			server.Write([]byte(s))
+			tm.Output([]byte(s), 0)
+			real.Write(out.Bytes())
+			out.Reset()
+		}
+		output("top line\r\n$ ")
+		now = now.Add(ServerLateThreshold - time.Millisecond)
+		tm.Tick()
+		if out.Len() != 0 {
+			t.Fatalf("%v: banner early: %q", mode, out.Bytes())
+		}
+		now = now.Add(2 * time.Second)
+		tm.Tick()
+		real.Write(out.Bytes())
+		out.Reset()
+		want := fmt.Sprintf(BannerFormat, 8)
+		var got strings.Builder
+		for c := range len(want) {
+			got.WriteString(real.Cell(0, c).Content)
+		}
+		if got.String() != want || real.Cell(0, 0).Rend.Attrs&term.AttrInverse == 0 {
+			t.Fatalf("%v: top row %q", mode, got.String())
+		}
+		if r, c := real.Cursor(); r != 1 || c != 2 {
+			t.Fatalf("%v: cursor moved to %d,%d", mode, r, c)
+		}
+		output("x")
+		if !screensEqual(real, server) {
+			t.Fatalf("%v: banner not taken down", mode)
+		}
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"github.com/katzenpost/noiseshell_go/predict"
 	"github.com/katzenpost/noiseshell_go/sshcompat"
 	"github.com/katzenpost/noiseshell_go/term"
+	"github.com/katzenpost/noiseshell_go/transport"
+	"github.com/katzenpost/noiseshell_go/transport/quic"
 )
 
 // wantTTY applies ssh's rules: -T never; -tt always; -t when stdin is a
@@ -114,4 +116,15 @@ func parseMode(s string) (*predict.Mode, error) {
 		return nil, err
 	}
 	return &m, nil
+}
+
+// roamer is how a session moves the connection when the server goes
+// silent: QUIC connection migration to a fresh socket (phase 5c); other
+// transports cannot.
+func roamer(c transport.Conn) func(context.Context) error {
+	qc, ok := c.(*quic.Conn)
+	if !ok {
+		return nil
+	}
+	return func(ctx context.Context) error { return qc.Migrate(ctx, "") }
 }

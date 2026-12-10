@@ -33,8 +33,14 @@ type Request struct {
 	// Predict, with a PTY and a mode other than predict.Never, turns on
 	// predictive local echo (phase 5b): the PTY request asks for echo_ack
 	// markers and Stdout gets the server's output with the predictions
-	// drawn over it. Nil, or Never, passes output through untouched.
+	// drawn over it. Nil passes output through untouched; any mode,
+	// Never included, also runs the heartbeat: the "last contact" banner
+	// and Roam. Never draws nothing else.
 	Predict *predict.Mode
+	// Roam, when set, moves the connection to a new local socket (QUIC
+	// migration); a predicting session calls it when the server has been
+	// silent for PortHopInterval.
+	Roam func(context.Context) error
 }
 
 // Errors of Run.
@@ -80,9 +86,9 @@ func Run(ctx context.Context, m mux.Mux, req Request, stdio Stdio, log *slog.Log
 		}
 	}
 	var pt *predict.Terminal
-	if req.PTY != nil && req.Predict != nil && *req.Predict != predict.Never && stdio.Stdout != nil {
+	if req.PTY != nil && req.Predict != nil && stdio.Stdout != nil {
 		pty := *req.PTY
-		pty.EchoAck = true
+		pty.EchoAck = *req.Predict != predict.Never
 		req.PTY = &pty
 		pt = predict.NewTerminal(stdio.Stdout, int(pty.Cols), int(pty.Rows), *req.Predict)
 	}
@@ -171,7 +177,7 @@ func Run(ctx context.Context, m mux.Mux, req Request, stdio Stdio, log *slog.Log
 	if pt != nil {
 		stop := make(chan struct{})
 		defer close(stop)
-		go tickPredictions(ctx, m, pt, stop)
+		go heartbeat(ctx, m, pt, req.Roam, log, stop)
 		defer pt.Restore()
 	}
 	drained := make(chan struct{})

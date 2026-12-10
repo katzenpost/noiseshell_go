@@ -77,6 +77,13 @@ func transportPair(t *testing.T, tr transport.Transport, listen string) (transpo
 // nativemux.
 func pairOver(t *testing.T, name string, opts ServerOptions) mux.Mux {
 	t.Helper()
+	m, _ := pairOverConn(t, name, opts)
+	return m
+}
+
+// pairOverConn is pairOver that also returns the client's transport conn.
+func pairOverConn(t *testing.T, name string, opts ServerOptions) (mux.Mux, transport.Conn) {
+	t.Helper()
 	var ca, cb transport.Conn
 	switch name {
 	case transport.NameTCP:
@@ -135,7 +142,7 @@ func pairOver(t *testing.T, name string, opts ServerOptions) mux.Mux {
 			go Serve(c, in, opts)
 		}
 	}()
-	return mc
+	return mc, ca
 }
 
 // heapInUse is the live heap after a collection.

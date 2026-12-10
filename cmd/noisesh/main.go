@@ -200,7 +200,7 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 			}
 			go ms.Serve(ctx, func(ctx context.Context, req master.Request, stdio session.Stdio, resize <-chan channel.Winch) (int, error) {
 				mode, _ := parseMode(req.Predict)
-				return session.Run(ctx, c.Mux, session.Request{Command: req.Command, Env: req.Env, PTY: req.PTY, Resize: resize, Predict: mode}, stdio, log)
+				return session.Run(ctx, c.Mux, session.Request{Command: req.Command, Env: req.Env, PTY: req.PTY, Resize: resize, Predict: mode, Roam: roamer(c.Conn)}, stdio, log)
 			})
 			defer ms.Close()
 		}
@@ -224,7 +224,7 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 		<-ctx.Done()
 		return 0, nil
 	}
-	req := session.Request{Command: inv.Command, Env: sendEnv(inv), PTY: ptyReq, Predict: predicted}
+	req := session.Request{Command: inv.Command, Env: sendEnv(inv), PTY: ptyReq, Predict: predicted, Roam: roamer(c.Conn)}
 	restore := restoreNone
 	if ptyReq != nil {
 		restore, req.Resize = terminalSession(ctx, stdinFile)

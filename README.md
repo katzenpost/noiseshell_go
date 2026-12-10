@@ -196,7 +196,7 @@ specification, with CDDL and test vectors as they appear, is
 
 ## Status
 
-Pre-alpha, phase 5b of the plan in `docs/PLAN.md`: exec and pty sessions
+Pre-alpha, phase 5c of the plan in `docs/PLAN.md`: exec and pty sessions
 work end to end over `quic`, `tcp` and `socks` with rsync and git,
 concurrent invocations share a connection, the server is
 privilege-separated by default with per-platform sandboxes,
@@ -211,6 +211,11 @@ sections 4.1 and 5.1), and on a terminal `noisesh` predicts local echo
 the way mosh does (`--predict=adaptive|always|never|experimental`,
 adaptive by default; the server marks with `echo_ack` where its output
 covers the input) without touching the byte stream, so scrollback works.
+On `quic` an interactive session roams: after 10 s without hearing from
+the server the client migrates the connection to a fresh socket (QUIC
+connection migration, so a laptop that changed networks carries on), and
+after 6.5 s it says so on the top row ("Last contact N seconds ago"), as
+mosh does.
 Depends on hpqc v0.0.96, nyquist v0.0.13, quic-go v0.66.0, creack/pty
 v1.1.24, go-landlock v0.11.2, charmbracelet/x/ansi v0.11.6 and
 go-runewidth v0.0.23 (the client's screen model). No security review.

@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"io"
+	"log/slog"
 	"time"
 
 	"github.com/katzenpost/noiseshell_go/mux"
@@ -12,6 +13,11 @@ import (
 // PingInterval is how often a predicting client measures the round trip
 // with a ping (mosh's ACK_INTERVAL, its heartbeat).
 const PingInterval = 3 * time.Second
+
+// PortHopInterval: a client that has heard nothing from the server for
+// this long moves its connection to a new socket, and again after as long
+// (mosh's PORT_HOP_INTERVAL).
+const PortHopInterval = 10 * time.Second
 
 // copyPredicted writes the channel's output through pt, with the
 // echo_ack markers at their place in the stream.
@@ -48,10 +54,14 @@ func copyInput(pt *predict.Terminal, ch mux.Channel, in io.Reader) {
 	}
 }
 
-// tickPredictions re-checks pending predictions every
-// predict.TickInterval and feeds ping round trips into the estimate
-// every PingInterval, until stop.
-func tickPredictions(ctx context.Context, m mux.Mux, pt *predict.Terminal, stop <-chan struct{}) {
+// heartbeat is mosh's client timer loop (phase 5b/5c): it re-checks
+// pending predictions and the "last contact" banner every
+// predict.TickInterval, pings the server every PingInterval (the
+// round-trip estimate, and a sign of life when nothing else comes), and
+// when the server has been silent for PortHopInterval calls roam, at most
+// once per PortHopInterval, to move the connection to a fresh socket
+// (mosh hops ports the same way). It returns at stop.
+func heartbeat(ctx context.Context, m mux.Mux, pt *predict.Terminal, roam func(context.Context) error, log *slog.Logger, stop <-chan struct{}) {
 	tick := time.NewTicker(predict.TickInterval)
 	defer tick.Stop()
 	rtt := make(chan time.Duration, 1)
@@ -65,6 +75,8 @@ func tickPredictions(ctx context.Context, m mux.Mux, pt *predict.Terminal, stop 
 	}
 	go ping()
 	next := time.After(PingInterval)
+	var lastHop time.Time
+	hopping := make(chan struct{}, 1)
 	for {
 		select {
 		case <-stop:
@@ -73,7 +85,25 @@ func tickPredictions(ctx context.Context, m mux.Mux, pt *predict.Terminal, stop 
 			return
 		case <-tick.C:
 			pt.Tick()
+			if roam != nil && pt.Silence() >= PortHopInterval && time.Since(lastHop) >= PortHopInterval {
+				select {
+				case hopping <- struct{}{}:
+					lastHop = time.Now()
+					go func() {
+						defer func() { <-hopping }()
+						rctx, cancel := context.WithTimeout(ctx, PortHopInterval)
+						defer cancel()
+						if err := roam(rctx); err != nil {
+							log.Debug("migrating the connection failed", "err", err)
+						} else {
+							log.Debug("migrated the connection to a new socket")
+						}
+					}()
+				default:
+				}
+			}
 		case d := <-rtt:
+			pt.Heard()
 			pt.RTTSample(d)
 		case <-next:
 			next = time.After(PingInterval)
