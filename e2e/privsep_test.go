@@ -57,3 +57,37 @@ func TestPrivsepRefusalIsGeneric(t *testing.T) {
 		t.Fatalf("stderr %q", r.stderr)
 	}
 }
+
+// A role dying takes the daemon down with a non-zero exit that names the
+// role and how it died, not a silent exit 0.
+func TestRoleDeathIsReported(t *testing.T) {
+	if !privsepRunnable() {
+		t.Skip("needs the privilege-separated daemon (run unprivileged, or NOISESH_TEST_ROOT=1)")
+	}
+	f := start(t, transport.NameTCP, classical)
+	pid := f.transportPID()
+	if pid == 0 {
+		t.Fatal("no transport pid in the startup log")
+	}
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- f.daemon.Wait() }()
+	select {
+	case err := <-exited:
+		if err == nil {
+			t.Fatal("noiseshd exited 0 after its transport role was killed")
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("noiseshd kept running after its transport role was killed")
+	}
+	log := f.daemonLog()
+	if !strings.Contains(log, "transport role exited") || !strings.Contains(log, "killed") {
+		t.Fatalf("daemon log does not name the dead role and its signal:\n%s", log)
+	}
+}

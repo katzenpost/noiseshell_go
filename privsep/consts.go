@@ -75,6 +75,9 @@ const (
 	// ShutdownGrace is how long Serve waits for sessions after its context
 	// ends before returning.
 	ShutdownGrace = 2 * time.Second
+	// RoleExitGrace is how long Run waits, after the broker socket
+	// closes, for the role that closed it to exit so it can be named.
+	RoleExitGrace = 2 * time.Second
 )
 
 // Roles lists the valid role names.
