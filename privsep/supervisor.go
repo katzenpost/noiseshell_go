@@ -2,11 +2,8 @@ package privsep
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"log/slog"
-	"net"
-	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
@@ -23,7 +20,6 @@ import (
 	"github.com/katzenpost/noiseshell_go/protocol"
 	"github.com/katzenpost/noiseshell_go/transport"
 	"github.com/katzenpost/noiseshell_go/transport/all"
-	"github.com/katzenpost/noiseshell_go/transport/tcp"
 )
 
 // Supervisor is the broker process: it parses the config, opens the host
@@ -161,7 +157,7 @@ func (s *Supervisor) Addrs() []string {
 	var out []string
 	for _, l := range s.listeners {
 		out = append(out, fmt.Sprintf("%s %s protocol=%s", l.spec.Transport, l.addr, l.protocol.Name))
-		if line := s.hostLine(l); line != "" {
+		for _, line := range s.hostLines(l) {
 			out = append(out, "host line: "+line)
 		}
 	}
@@ -454,27 +450,10 @@ func credentialFor(u *user.User) (*syscall.Credential, error) {
 	return &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: groups}, nil
 }
 
-// hostLine is the URL an operator publishes for a listener (PLAN section
-// 6), or "" for a unix socket.
-func (s *Supervisor) hostLine(l boundListener) string {
-	addr := l.addr
-	if strings.HasPrefix(addr, tcp.SchemeUnix) {
-		return ""
-	}
-	addr = strings.TrimPrefix(addr, tcp.SchemeTCP)
-	if host, port, err := net.SplitHostPort(addr); err == nil {
-		if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
-			if h, err := os.Hostname(); err == nil {
-				host = h
-			}
-		}
-		addr = net.JoinHostPort(host, port)
-	}
+// hostLines are the URLs an operator publishes for a listener.
+func (s *Supervisor) hostLines(l boundListener) []string {
 	str, _ := l.protocol.String()
-	q := url.Values{}
-	q.Set(HostLineProto, str)
-	q.Set(HostLineKey, base64.StdEncoding.EncodeToString(s.public))
-	return HostLineScheme + "://" + addr + "/#" + q.Encode()
+	return systemHostLines(l.addr, str, s.public)
 }
 
 func framedTransport(name string) bool { return name == transport.NameQUIC }
