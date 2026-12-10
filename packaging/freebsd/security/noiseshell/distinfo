@@ -1,5 +1,5 @@
-TIMESTAMP = 1796925725
-SHA256 (go/security_noiseshell/noiseshell-0.0.0.20261210/v0.0.0-20261210134412-29e65a0e9105.mod) = f2ac6cee069aa241cc9812568e7082870dba2903fbc5ce7b30749d235c6cfe67
-SIZE (go/security_noiseshell/noiseshell-0.0.0.20261210/v0.0.0-20261210134412-29e65a0e9105.mod) = 1878
-SHA256 (go/security_noiseshell/noiseshell-0.0.0.20261210/v0.0.0-20261210134412-29e65a0e9105.zip) = fde7bf09af851f2aa38af9792886728099d7eeab6a98188f28aaa5d8d9830d1b
-SIZE (go/security_noiseshell/noiseshell-0.0.0.20261210/v0.0.0-20261210134412-29e65a0e9105.zip) = 914358
+TIMESTAMP = 1796927678
+SHA256 (go/security_noiseshell/noiseshell-0.0.0.20261210/v0.0.0-20261210183413-4a54cbee66b4.mod) = 784e34c65100995bea8a8113e0ca288ba22585c0cb5fc93071e4492b8799a4f5
+SIZE (go/security_noiseshell/noiseshell-0.0.0.20261210/v0.0.0-20261210183413-4a54cbee66b4.mod) = 1960
+SHA256 (go/security_noiseshell/noiseshell-0.0.0.20261210/v0.0.0-20261210183413-4a54cbee66b4.zip) = f23c3e64c932747fcf055c798ddfd5be1bfc09366f0b428ddd6449e30b1e246f
+SIZE (go/security_noiseshell/noiseshell-0.0.0.20261210/v0.0.0-20261210183413-4a54cbee66b4.zip) = 914999

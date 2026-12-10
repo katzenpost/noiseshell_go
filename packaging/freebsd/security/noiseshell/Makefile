@@ -17,7 +17,7 @@ USE_RC_SUBR=	noiseshd
 # pseudo-version (go list -m github.com/katzenpost/noiseshell_go@<commit>).
 # At the first tag, set DISTVERSIONPREFIX=v, DISTVERSION=<tag> and drop the
 # @version below.
-GO_MODULE=	github.com/katzenpost/noiseshell_go@v0.0.0-20261210134412-29e65a0e9105
+GO_MODULE=	github.com/katzenpost/noiseshell_go@v0.0.0-20261210183413-4a54cbee66b4
 GO_TARGET=	./cmd/noisesh \
 		./cmd/noiseshd:${PREFIX}/sbin/noiseshd \
 		./cmd/noisesh-agent \
