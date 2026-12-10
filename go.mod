@@ -6,7 +6,7 @@ require (
 	github.com/charmbracelet/x/ansi v0.11.6
 	github.com/creack/pty v1.1.24
 	github.com/fxamacker/cbor/v2 v2.9.1
-	github.com/katzenpost/hpqc v0.0.97-0.20261210183241-57e58769bafd
+	github.com/katzenpost/hpqc v0.0.97-0.20261210193246-7dd0a40eec1c
 	github.com/katzenpost/nyquist v0.0.13
 	github.com/landlock-lsm/go-landlock v0.11.2
 	github.com/mattn/go-runewidth v0.0.23

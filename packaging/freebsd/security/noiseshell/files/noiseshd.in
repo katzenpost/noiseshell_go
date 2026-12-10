@@ -21,7 +21,7 @@
 # are never touched.
 #
 # noiseshd_kem (str):		KEM of the generated host key and protocol
-#				file. Default "X448-CTIDH1024-sntrup761-HQC".
+#				file. Default "X448-CTIDH1024-sntrup761-HQC-256".
 # noiseshd_port (int):		Port of the generated tcp listener.
 #				Default: random in 20000-60000.
 #
@@ -57,7 +57,7 @@ load_rc_config $name
 : ${noiseshd_flags:=""}
 : ${noiseshd_pidfile:="/var/run/noiseshd.pid"}
 : ${noiseshd_syslog_tag:="noiseshd"}
-: ${noiseshd_kem:="X448-CTIDH1024-sntrup761-HQC"}
+: ${noiseshd_kem:="X448-CTIDH1024-sntrup761-HQC-256"}
 : ${noiseshd_port:=""}
 : ${noiseshd_jail_enable:="NO"}
 : ${noiseshd_jail_name:="noiseshd"}
