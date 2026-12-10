@@ -24,9 +24,13 @@ CONSTANTS
     FPs,     \* fingerprints (model values)
     Ops,     \* client operations, each one DH/Decapsulate call (model values)
     MaxGen,  \* how many times Add may replace a fingerprint's identity
+    Actors,  \* which of the store's mutators run, a subset of AllMutators
     None     \* model value
 
-Mutators == {"add", "remove", "reap", "close", "lock"}
+AllMutators == {"add", "remove", "reap", "close", "lock"}
+Mutators    == Actors
+
+ASSUME Actors \subseteq AllMutators
 Procs    == Ops \cup Mutators
 Objs     == FPs \X (0..MaxGen)
 

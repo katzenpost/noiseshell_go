@@ -16,10 +16,31 @@ env:
   TLA2TOOLS_SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 
 jobs:
-  tlc:
-    name: TLC
+  list:
+    name: List configurations
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    outputs:
+      configs: ${{ steps.list.outputs.configs }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: list
+        name: List every TLC configuration
+        run: |
+          cd models
+          echo "configs=$(find tla -name '*.cfg' | sort | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+
+  tlc:
+    name: ${{ matrix.config }}
+    needs: list
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        config: ${{ fromJSON(needs.list.outputs.configs) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -35,13 +56,7 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/tla2tools.jar" \
             "https://github.com/tlaplus/tlaplus/releases/download/$TLA2TOOLS_VERSION/tla2tools.jar"
           echo "$TLA2TOOLS_SHA256  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c -
-      - name: Run TLC on every model
+      - name: Run TLC
         env:
           TLC_OUT: ${{ runner.temp }}/tlc
-        run: models/run-tlc.sh "$RUNNER_TEMP/tla2tools.jar"
-      - name: Keep TLC output
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: tlc-output
-          path: ${{ runner.temp }}/tlc/*.log
+        run: models/run-tlc.sh "$RUNNER_TEMP/tla2tools.jar" "/${{ matrix.config }}"
