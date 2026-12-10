@@ -20,6 +20,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 jar=${1:-${TLA2TOOLS_JAR:-$here/tla2tools.jar}}
 filter=${2:-}
 out=${TLC_OUT:-$(mktemp -d)}
+mkdir -p "$out"
 fail=0
 summary=""
 
