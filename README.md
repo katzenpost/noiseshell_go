@@ -205,8 +205,9 @@ over it without the voucher. Read the caveats before using it:
 - **Privilege separation.** The transport role opens the listener before
   its sandbox, but it reads and writes `state_dir` after it, which the
   Capsicum and Landlock sandboxes forbid: run a pigeonhole listener with
-  `--no-privsep`, or with `NOISESH_NO_SANDBOX=1`, until the store works
-  through a directory descriptor.
+  `--no-privsep`, or with `NOISESH_NO_SANDBOX=1`, and `sandbox =
+  "best-effort"` in `noiseshd.toml` (under the default `required` both are
+  startup errors), until the store works through a directory descriptor.
 - **Dependency.** The daemon is reached through `thinclient`, a client of
   this repository that speaks kpclientd's wire protocol (length-prefixed
   CBOR request and response maps over the daemon socket) as of katzenpost
