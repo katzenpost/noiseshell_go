@@ -31,9 +31,9 @@ as a deadlock.
 | configuration | variant | result |
 |---|---|---|
 | CoalescerStrict | #14 before the fix (strict priority) | **violation BulkStreak** |
-| CoalescerOwed | #14 with bulkOwed, saturating hot, 2 bulk channels | see CI |
-| CoalescerUrgent | bulkOwed, no clock | see CI |
-| CoalescerStrictUrgent | strict, no clock | see CI |
+| CoalescerOwed | #14 with bulkOwed, saturating hot, 2 bulk channels | ok (34k states) |
+| CoalescerUrgent | bulkOwed, no clock | ok (8k states) |
+| CoalescerStrictUrgent | strict, no clock | ok (8k states) |
 
 **Finding (real, fixed on #14).** Under strict priority (ctrl, hot, bulk)
 a session channel that refills its queue before every record build

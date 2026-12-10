@@ -28,9 +28,9 @@ identity lock is released) under weak fairness.
 
 | configuration | actors | result |
 |---|---|---|
-| AgentStoreRemove | 2 ops, add, remove, lock; 1 fingerprint | ok |
-| AgentStoreReap | 2 ops, timer reap, reap inside admit; 2 fingerprints | ok |
-| AgentStoreClose | 1 op, add, remove, close; 1 fingerprint | ok |
+| AgentStoreRemove | 2 ops, add, remove, lock; 1 fingerprint | ok (503k states) |
+| AgentStoreReap | 2 ops, timer reap, reap inside admit; 2 fingerprints | ok (123k states) |
+| AgentStoreClose | 1 op, add, remove, close; 1 fingerprint | ok (87k states) |
 | AgentStoreExit | add racing close | **violation KeysWipedAtExit** (expected) |
 
 **Finding (minor).** `KeysWipedAtExit`: an `Add` from a connection still
@@ -84,7 +84,8 @@ backend call, and the keeper zeroes a key at the moment it is both out of
 the map and unleased. No RWMutex, no lock held across a wait, `Remove`
 returns at once, and after close `Add` is refused, so `KeysWipedAtExit`
 holds by construction. Checked: `NoUseAfterWipe`, `WipeIsPrompt` (a key is
-zeroed exactly when nothing can reach it), `KeysWipedAtExit`, termination.
+zeroed exactly when nothing can reach it), `KeysWipedAtExit`, termination:
+ok (155k states, 2 operations, 1 fingerprint).
 
 In Rust this is `HashMap<Fp, Arc<Identity>>` owned by one task (or behind
 one `Mutex` never held across an await): a lease is an `Arc` clone, the

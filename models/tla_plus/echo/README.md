@@ -26,5 +26,5 @@ reader drains every byte and every marker).
 
 | configuration | result |
 |---|---|
-| EchoAck | see CI |
-| EchoAckCloseRead | see CI |
+| EchoAck | ok (9k states): no counterexample to P1-P3 or lost wakeup |
+| EchoAckCloseRead | ok (9k states) |
