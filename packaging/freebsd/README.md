@@ -16,6 +16,26 @@ step: it needs a release tag (the port currently pins a pseudo-version of
 `main`), an official uid/gid in `/usr/ports/UIDs` and `GIDs`, and a
 maintainer.
 
+## Installing and first start
+
+Start the service the way sshd is started; it is off until enabled:
+
+```sh
+pkg add noiseshell-*.pkg
+sysrc noiseshd_enable=YES
+service noiseshd start                    # first start: host key, protocol, config
+noiseshd host-line                        # publish it; clients pin it (host add -)
+```
+
+Like sshd's host keys, the first start creates whatever is missing: the
+host key, `pq.toml` (the protocol file) and `noiseshd.toml` with one tcp listener
+on a random high port. Existing files are never touched.
+
+The rc.d knobs are `noiseshd_enable`, `noiseshd_config`, `noiseshd_flags`,
+`noiseshd_pidfile`, `noiseshd_kem` and `noiseshd_port` (first start only)
+and `noiseshd_jail_*` (run the daemon in a throwaway jail; off by default,
+recommended with quic).
+
 ## Updating the source and distinfo
 
 `GO_MODULE` names the module at a version proxy.golang.org serves. For a
