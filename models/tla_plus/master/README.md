@@ -21,7 +21,7 @@ the master happened to be exiting. `NoSessionCutOff`.
 | configuration | code | result |
 |---|---|---|
 | MasterIdle | main | **violation NoSpuriousFailure** |
-| MasterIdleFixed | proposed | ok |
+| MasterIdleFixed | PR #24 | ok |
 
 **Finding (real, narrow race).** A thin client that connects while the
 primary's session is ending fails with "master: connection lost" instead
@@ -34,7 +34,7 @@ ExitConnectionError — it never falls back to a direct connection. A
 second path: `AcceptUnix` returned but `active++` has not run yet when
 `WaitIdle` checks, and the mux is closed under that session.
 
-**Proposed fix** (`Fixed = TRUE`): (1) `WaitIdle` becomes `Drain`: under
+**Fix** (PR #24; `Fixed = TRUE`): (1) `WaitIdle` becomes `Drain`: under
 `Server.mu` it waits for `active == 0` and sets `closing` in the same
 critical section; (2) `Serve` checks `closing` under `mu` when counting a
 connection and hangs up without reading the request; (3) the master sends

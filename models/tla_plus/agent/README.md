@@ -30,7 +30,7 @@ identity lock is released) under weak fairness.
 |---|---|---|
 | AgentStoreRemove | 2 ops, add, remove, lock; 1 fingerprint | ok |
 | AgentStoreReap | 2 ops, timer reap, reap inside admit; 2 fingerprints | ok |
-| AgentStoreClose | 1 op, add, remove, close; 2 fingerprints | ok |
+| AgentStoreClose | 1 op, add, remove, close; 1 fingerprint | ok |
 | AgentStoreExit | add racing close | **violation KeysWipedAtExit** (expected) |
 
 **Finding (minor).** `KeysWipedAtExit`: an `Add` from a connection still
