@@ -112,8 +112,8 @@ func (r *Request) Reply(ok bool, params frame.Params) error {
 // FlushesNow reports whether a frame of kind k makes a coalescer send what
 // it holds at once instead of on the send clock (phase 5a). The control
 // frames do: each is a round trip some caller is waiting on, and on a
-// transport whose clock is seconds (pigeonhole) waiting for it would turn a
-// small exec into many clock ticks. data, stderr and credit wait for the
+// high-latency transport whose clock is seconds, waiting for it would turn
+// a small exec into many clock ticks. data, stderr and credit wait for the
 // clock, which is what batches keystrokes and bulk bytes into records.
 // The data queued before a control frame leaves with it.
 func FlushesNow(k frame.Kind) bool {
