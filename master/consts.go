@@ -10,7 +10,7 @@ const (
 	// SocketPrefix prefixes the socket file name; the rest is the tuple hash.
 	SocketPrefix = agent.MasterSocketPrefix
 	// HashLabel domain-separates the socket name hash.
-	HashLabel = "noisesh-master-v1"
+	HashLabel = "noisesh-master-v2"
 	// HashSize is the socket name hash length in bytes (hex in the name).
 	HashSize = 16
 
@@ -32,6 +32,11 @@ const (
 	// with it, and from the master's acknowledgement on the socket carries
 	// the file protocol (filemode) bytes in both directions.
 	KindFile uint8 = 4
+	// KindAccepted: master to client, first, once the master has counted
+	// the connection and so will run its request to the end. A client
+	// whose connection ends before it was refused by a master on its way
+	// out, and connects directly.
+	KindAccepted uint8 = 5
 
 	// MaxMessage bounds one record.
 	MaxMessage = 64 * 1024

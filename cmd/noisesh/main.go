@@ -148,16 +148,23 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 		errFile, okErr := stderr.(*os.File)
 		if okOut && okErr {
 			if mc := t.masterClient(); mc != nil {
+				mctx, mcancel := context.WithCancel(ctx)
 				restore, resize := restoreNone, (<-chan channel.Winch)(nil)
 				if ptyReq != nil {
-					restore, resize = terminalSession(ctx, stdinFile)
+					restore, resize = terminalSession(mctx, stdinFile)
 				}
-				defer restore()
-				code, err := mc.Run(ctx, master.Request{Command: inv.Command, Env: sendEnv(inv), PTY: ptyReq}, stdinFile, outFile, errFile, resize)
-				if err != nil {
+				code, err := mc.Run(mctx, master.Request{Command: inv.Command, Env: sendEnv(inv), PTY: ptyReq}, stdinFile, outFile, errFile, resize)
+				restore()
+				mcancel()
+				switch {
+				case errors.Is(err, master.ErrNotAccepted):
+					// The master was exiting and ran nothing: connect directly.
+					log.Debug("connection master did not accept; connecting directly", "err", err)
+				case err != nil:
 					return sshcompat.ExitConnectionError, err
+				default:
+					return code, nil
 				}
-				return code, nil
 			}
 		}
 	}
@@ -190,7 +197,7 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 	}
 	waitMaster := func() {
 		if ms != nil {
-			ms.WaitIdle(ctx)
+			ms.Drain(ctx)
 		}
 	}
 	if fwd.any() {

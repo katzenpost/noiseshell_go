@@ -19,6 +19,31 @@ import (
 // was removed); the caller dials directly.
 var ErrNoMaster = errors.New("master: no master is listening")
 
+// ErrNotAccepted: the master ended the connection before accepting the
+// request, as one that is exiting does; nothing ran, and the caller
+// connects directly.
+var ErrNotAccepted = errors.New("master: request not accepted")
+
+// awaitAccepted reads the master's KindAccepted. A connection that ends
+// first is ErrNotAccepted, unless ctx ended it.
+func (c *Client) awaitAccepted(ctx context.Context) error {
+	rec, err := readRecord(c.c)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%w: %v", ErrNotAccepted, err)
+	}
+	kind, _, err := decode(rec)
+	if err != nil {
+		return err
+	}
+	if kind != KindAccepted {
+		return fmt.Errorf("%w: expected accepted, got kind %d", ErrProtocol, kind)
+	}
+	return nil
+}
+
 // Client is a connection to a master.
 type Client struct {
 	c *net.UnixConn
@@ -59,10 +84,14 @@ func (c *Client) Run(ctx context.Context, req Request, stdin, stdout, stderr *os
 	}
 	rights := unix.UnixRights(int(stdin.Fd()), int(stdout.Fd()), int(stderr.Fd()))
 	if _, _, err := c.c.WriteMsgUnix(rec, rights, nil); err != nil {
-		return session.ExitNoStatus, err
+		// The master hung up without reading: nothing was passed.
+		return session.ExitNoStatus, fmt.Errorf("%w: %v", ErrNotAccepted, err)
 	}
 	stop := context.AfterFunc(ctx, func() { c.c.Close() })
 	defer stop()
+	if err := c.awaitAccepted(ctx); err != nil {
+		return session.ExitNoStatus, err
+	}
 	if resize != nil {
 		go func() {
 			for w := range resize {
@@ -109,11 +138,16 @@ func (c *Client) File(ctx context.Context) (io.ReadWriteCloser, error) {
 	}
 	if _, err := c.c.Write(rec); err != nil {
 		c.c.Close()
+		return nil, fmt.Errorf("%w: %v", ErrNotAccepted, err)
+	}
+	// The master answers KindAccepted, then one Exit record: an error, or
+	// code 0 after which the socket carries the file protocol.
+	stop := context.AfterFunc(ctx, func() { c.c.Close() })
+	if err := c.awaitAccepted(ctx); err != nil {
+		stop()
+		c.c.Close()
 		return nil, err
 	}
-	// The master answers with one Exit record: an error, or code 0 after
-	// which the socket carries the file protocol.
-	stop := context.AfterFunc(ctx, func() { c.c.Close() })
 	rec, err = readRecord(c.c)
 	if err != nil {
 		stop()

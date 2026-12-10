@@ -17,6 +17,7 @@ import (
 
 	"github.com/katzenpost/noiseshell_go/channel"
 	"github.com/katzenpost/noiseshell_go/filemode"
+	"github.com/katzenpost/noiseshell_go/master"
 	"github.com/katzenpost/noiseshell_go/sshcompat"
 )
 
@@ -212,10 +213,15 @@ func fileMain(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, er
 	// A running master lends its connection; otherwise dial our own.
 	var stream io.ReadWriteCloser
 	if mc := t.masterClient(); mc != nil {
-		if stream, err = mc.File(ctx); err != nil {
+		stream, err = mc.File(ctx)
+		if errors.Is(err, master.ErrNotAccepted) {
+			// The master was exiting: connect directly.
+			t.log.Debug("connection master did not accept; connecting directly", "err", err)
+		} else if err != nil {
 			return sshcompat.ExitConnectionError, err
 		}
-	} else {
+	}
+	if stream == nil {
 		c, err := t.dial(ctx)
 		if err != nil {
 			return sshcompat.ExitConnectionError, err

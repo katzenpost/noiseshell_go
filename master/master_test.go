@@ -99,9 +99,9 @@ func TestPassFDsAndExit(t *testing.T) {
 	// Idle once the session ended.
 	wctx, wcancel := context.WithTimeout(ctx, 5*time.Second)
 	defer wcancel()
-	srv.WaitIdle(wctx)
+	srv.Drain(wctx)
 	if wctx.Err() != nil {
-		t.Fatal("WaitIdle did not return")
+		t.Fatal("Drain did not return")
 	}
 	srv.Close()
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
@@ -167,13 +167,20 @@ func TestFileBridge(t *testing.T) {
 	if _, err := cl.File(ctx); err == nil || !strings.Contains(err.Error(), ErrNoFileChannel.Error()) {
 		t.Fatalf("no OpenFile: %v", err)
 	}
-	// With it, bytes flow both ways until the client closes.
+	// With it, bytes flow both ways until the client closes. (A second
+	// master: OpenFile is set before Serve.)
+	srv, err = Listen(filepath.Join(dir, SocketPrefix+"g"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
 	srv.OpenFile = func(ctx context.Context) (io.ReadWriteCloser, error) {
 		a, b := net.Pipe()
 		go io.Copy(b, b)
 		return echoStream{a}, nil
 	}
-	cl, err = Connect(path)
+	go srv.Serve(ctx, echoHandler)
+	cl, err = Connect(srv.Path())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +198,7 @@ func TestFileBridge(t *testing.T) {
 	s.Close()
 	wctx, wcancel := context.WithTimeout(ctx, 5*time.Second)
 	defer wcancel()
-	srv.WaitIdle(wctx)
+	srv.Drain(wctx)
 	if wctx.Err() != nil {
 		t.Fatal("bridge did not end with the client")
 	}

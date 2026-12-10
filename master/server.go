@@ -31,9 +31,14 @@ type Server struct {
 	// Serve.
 	OpenFile func(ctx context.Context) (io.ReadWriteCloser, error)
 
-	mu     sync.Mutex
-	active int
-	idle   chan struct{} // closed and replaced whenever active drops to 0
+	mu      sync.Mutex
+	active  int           // connections counted and being served
+	closing bool          // Drain found active at 0: no connection is counted again
+	idle    chan struct{} // closed and replaced whenever active drops to 0
+
+	// afterAccept, if set, runs between accepting a connection and
+	// counting it; tests use it to hold a connection in that window.
+	afterAccept func()
 }
 
 // Listen becomes the master for path through unixsock.Listen: it takes the
@@ -66,12 +71,24 @@ func (s *Server) Serve(ctx context.Context, handle Handler) error {
 	for {
 		c, err := s.l.AcceptUnix()
 		if err != nil {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || s.isClosing() {
 				return nil
 			}
 			return err
 		}
+		if s.afterAccept != nil {
+			s.afterAccept()
+		}
+		// Counting and the drain's idle check share mu, so a connection
+		// is either counted before Drain looks (and Drain waits for it)
+		// or refused after (and its client, never sent KindAccepted,
+		// connects directly).
 		s.mu.Lock()
+		if s.closing {
+			s.mu.Unlock()
+			c.Close()
+			continue
+		}
 		s.active++
 		s.mu.Unlock()
 		go func() {
@@ -91,20 +108,35 @@ func (s *Server) done() {
 	s.mu.Unlock()
 }
 
-// WaitIdle returns once no passed-in session is running (at once if none
-// is) or when ctx ends.
-func (s *Server) WaitIdle(ctx context.Context) {
-	s.mu.Lock()
-	if s.active == 0 {
+// Drain ends the master's service: it waits until no passed-in session or
+// file channel is running and, in the same critical section that sees
+// none, stops counting new ones; then it closes the listener. A client
+// connected but not yet counted is hung up on before its request is read
+// and, having no KindAccepted, connects directly (ErrNotAccepted). It
+// also returns when ctx ends. Model: models/tla/master (MasterIdle).
+func (s *Server) Drain(ctx context.Context) {
+	for {
+		s.mu.Lock()
+		if s.active == 0 {
+			s.closing = true
+			s.mu.Unlock()
+			s.l.Close()
+			return
+		}
+		idle := s.idle
 		s.mu.Unlock()
-		return
+		select {
+		case <-idle:
+		case <-ctx.Done():
+			return
+		}
 	}
-	idle := s.idle
-	s.mu.Unlock()
-	select {
-	case <-idle:
-	case <-ctx.Done():
-	}
+}
+
+func (s *Server) isClosing() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closing
 }
 
 // Close stops listening, removes the socket and the lock file, and then
@@ -120,6 +152,13 @@ func (s *Server) serveOne(ctx context.Context, c *net.UnixConn, handle Handler) 
 	defer c.Close()
 	if checkPeer(c) != nil {
 		return // only our own uid may pass a session in
+	}
+	// Counted: from here Drain waits for this connection, so the client
+	// may rely on the master to run its request.
+	if rec, err := encode(KindAccepted, struct{}{}); err != nil {
+		return
+	} else if _, err := c.Write(rec); err != nil {
+		return
 	}
 	req, files, rest, err := recvRequest(c)
 	if errors.Is(err, errFileRequest) {
