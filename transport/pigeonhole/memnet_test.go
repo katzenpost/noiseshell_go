@@ -1,3 +1,5 @@
+//go:build pigeonhole
+
 package pigeonhole
 
 import (
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"github.com/katzenpost/hpqc/bacap"
+	"github.com/katzenpost/hpqc/voucher"
 )
 
 // memNetMaxPlaintext is the box size the in-memory network uses.
@@ -32,11 +35,13 @@ type memNet struct {
 	// Latency, when set, delays every write and read by between half and
 	// one and a half times its value.
 	Latency time.Duration
+	// Max is the box size; newMemNet sets memNetMaxPlaintext.
+	Max int
 }
 
 var _ Pigeonhole = (*memNet)(nil)
 
-func newMemNet() *memNet { return &memNet{boxes: make(map[[32]byte]memBox)} }
+func newMemNet() *memNet { return &memNet{boxes: make(map[[32]byte]memBox), Max: memNetMaxPlaintext} }
 
 func (n *memNet) delay(ctx context.Context) error {
 	if n.Latency <= 0 {
@@ -64,7 +69,7 @@ func (n *memNet) Write(ctx context.Context, wc *bacap.WriteCap, idx *bacap.Messa
 	if err := n.delay(ctx); err != nil {
 		return nil, err
 	}
-	if len(plaintext) > memNetMaxPlaintext {
+	if len(plaintext) > n.Max {
 		return nil, errors.New("memnet: plaintext larger than a box")
 	}
 	id, err := wc.DeriveBoxID(idx)
@@ -74,7 +79,9 @@ func (n *memNet) Write(ctx context.Context, wc *bacap.WriteCap, idx *bacap.Messa
 	n.mu.Lock()
 	n.Writes++
 	k := boxKey(id.Bytes())
-	if _, ok := n.boxes[k]; !ok {
+	// As on the replicas (and katzenpost's phtest): the first data write
+	// wins, a tombstone replaces whatever is there.
+	if _, ok := n.boxes[k]; !ok || len(plaintext) == 0 {
 		n.boxes[k] = memBox{plaintext: bytes.Clone(plaintext), tombstone: len(plaintext) == 0}
 	}
 	n.mu.Unlock()
@@ -105,10 +112,92 @@ func (n *memNet) Read(ctx context.Context, rc *bacap.ReadCap, idx *bacap.Message
 	return bytes.Clone(b.plaintext), next, nil
 }
 
-func (n *memNet) MaxPlaintext() int { return memNetMaxPlaintext }
+func (n *memNet) MaxPlaintext() int { return n.Max }
 
 func boxKey(b []byte) [32]byte {
 	var k [32]byte
 	copy(k[:], b)
 	return k
+}
+
+func (n *memNet) Tombstone(ctx context.Context, wc *bacap.WriteCap, idx *bacap.MessageBoxIndex) error {
+	_, err := n.Write(ctx, wc, idx, nil)
+	return err
+}
+
+// The voucher operations are hpqc/voucher itself, as kpclientd serves them
+// (katzenpost client/voucher.go): real cryptography, fresh randomness.
+
+func (n *memNet) VoucherMint(_ context.Context, wc *bacap.WriteCap, displayName string) (*MintResult, error) {
+	b, err := wc.MarshalBinary()
+	if err != nil {
+		return nil, err
+	}
+	m, err := voucher.VoucherMint(b, displayName, nil)
+	if err != nil {
+		return nil, err
+	}
+	vwc, err := bacap.NewWriteCapFromBytes(m.VoucherWriteCap)
+	if err != nil {
+		return nil, err
+	}
+	return &MintResult{Voucher: m.Voucher, Payload: m.VoucherPayload, VoucherWriteCap: vwc, SecretKey: m.VoucherSecretKey}, nil
+}
+
+func (n *memNet) VoucherDeriveStream(_ context.Context, v []byte) (*bacap.WriteCap, *bacap.ReadCap, error) {
+	s, err := voucher.DeriveVoucherStream(v)
+	if err != nil {
+		return nil, nil, err
+	}
+	wc, err := bacap.NewWriteCapFromBytes(s.VoucherWriteCap)
+	if err != nil {
+		return nil, nil, err
+	}
+	rc, err := bacap.ReadCapFromBytes(s.VoucherReadCap)
+	if err != nil {
+		return nil, nil, err
+	}
+	return wc, rc, nil
+}
+
+func (n *memNet) VoucherInduct(_ context.Context, v, payload, whoReply []byte) (*InductResult, error) {
+	r, err := voucher.VoucherInduct(v, payload, whoReply, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	rc, err := bacap.ReadCapFromBytes(r.MutatedMessageReadCap)
+	if err != nil {
+		return nil, err
+	}
+	return &InductResult{MutatedReadCap: rc, SealedReply: r.SealedReply}, nil
+}
+
+func (n *memNet) VoucherOpen(_ context.Context, secretKey, sealed []byte, wc *bacap.WriteCap) (*OpenResult, error) {
+	b, err := wc.MarshalBinary()
+	if err != nil {
+		return nil, err
+	}
+	o, err := voucher.VoucherOpenReply(secretKey, sealed, b)
+	if err != nil {
+		return nil, err
+	}
+	mwc, err := bacap.NewWriteCapFromBytes(o.MutatedMessageWriteCap)
+	if err != nil {
+		return nil, err
+	}
+	return &OpenResult{WhoReply: o.WhoReply, MutatedWriteCap: mwc}, nil
+}
+
+// Plaintexts returns every non-tombstone box's content (tests that look
+// for capabilities where they should not be).
+func (n *memNet) Plaintexts() [][]byte {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var out [][]byte
+	for _, b := range n.boxes {
+		if !b.tombstone {
+			out = append(out, bytes.Clone(b.plaintext))
+		}
+	}
+	return out
 }

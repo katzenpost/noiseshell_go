@@ -1,3 +1,5 @@
+//go:build pigeonhole
+
 // Package thintest is an in-process fake kpclientd for tests of the
 // thinclient package and the pigeonhole transport. It speaks the daemon's
 // framing and handshake, answers the Pigeonhole requests thinclient
@@ -329,6 +331,14 @@ func (d *Daemon) handle(req *thinclient.Request) *thinclient.Response {
 		return &thinclient.Response{NextMessageBoxIndexReply: r}
 	case req.CreateCourierEnvelopesFromPayload != nil:
 		return &thinclient.Response{CreateCourierEnvelopesFromPayloadReply: d.createEnvelopes(req.CreateCourierEnvelopesFromPayload)}
+	case req.VoucherMint != nil:
+		return &thinclient.Response{VoucherMintReply: voucherMint(req.VoucherMint)}
+	case req.VoucherInduct != nil:
+		return &thinclient.Response{VoucherInductReply: voucherInduct(req.VoucherInduct)}
+	case req.VoucherOpen != nil:
+		return &thinclient.Response{VoucherOpenReply: voucherOpen(req.VoucherOpen)}
+	case req.VoucherDeriveStream != nil:
+		return &thinclient.Response{VoucherDeriveStreamReply: voucherDeriveStream(req.VoucherDeriveStream)}
 	}
 	return nil
 }
@@ -435,7 +445,9 @@ func (d *Daemon) resend(q *thinclient.StartResendingEncryptedMessage) *thinclien
 		switch {
 		case e.Write:
 			d.writes++
-			if ok && !s.tombstone {
+			// As on the replicas (and katzenpost's phtest): the first data
+			// write of a box wins, and a tombstone replaces whatever is there.
+			if ok && len(e.Plaintext) > 0 {
 				if q.NoIdempotentBoxAlreadyExists {
 					r.ErrorCode = thinclient.ReplicaErrorBoxAlreadyExists
 				}

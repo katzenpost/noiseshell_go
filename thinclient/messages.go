@@ -1,3 +1,5 @@
+//go:build pigeonhole
+
 package thinclient
 
 import (
@@ -31,6 +33,12 @@ type Request struct {
 	CancelResendingCopyCommand        *CancelResendingCopyCommand        `cbor:"cancel_resending_copy_command,omitempty"`
 	NextMessageBoxIndex               *NextMessageBoxIndex               `cbor:"next_message_box_index,omitempty"`
 	CreateCourierEnvelopesFromPayload *CreateCourierEnvelopesFromPayload `cbor:"create_courier_envelopes_from_payload,omitempty"`
+
+	// The Contact Voucher requests (voucher.go).
+	VoucherMint         *VoucherMint         `cbor:"voucher_mint,omitempty"`
+	VoucherInduct       *VoucherInduct       `cbor:"voucher_induct,omitempty"`
+	VoucherOpen         *VoucherOpen         `cbor:"voucher_open,omitempty"`
+	VoucherDeriveStream *VoucherDeriveStream `cbor:"voucher_derive_stream,omitempty"`
 }
 
 // Response is the daemon's message to the client: a map with one of these
@@ -51,6 +59,11 @@ type Response struct {
 	CancelResendingCopyCommandReply        *CancelResendingCopyCommandReply        `cbor:"cancel_resending_copy_command_reply"`
 	NextMessageBoxIndexReply               *NextMessageBoxIndexReply               `cbor:"next_message_box_index_reply"`
 	CreateCourierEnvelopesFromPayloadReply *CreateCourierEnvelopesFromPayloadReply `cbor:"create_courier_envelopes_from_payload_reply"`
+
+	VoucherMintReply         *VoucherMintReply         `cbor:"voucher_mint_reply"`
+	VoucherInductReply       *VoucherInductReply       `cbor:"voucher_induct_reply"`
+	VoucherOpenReply         *VoucherOpenReply         `cbor:"voucher_open_reply"`
+	VoucherDeriveStreamReply *VoucherDeriveStreamReply `cbor:"voucher_derive_stream_reply"`
 }
 
 // QueryID correlates a request with its reply.
@@ -78,6 +91,14 @@ func (r *Response) queryID() (*QueryID, bool) {
 		return r.NextMessageBoxIndexReply.QueryID, true
 	case r.CreateCourierEnvelopesFromPayloadReply != nil:
 		return r.CreateCourierEnvelopesFromPayloadReply.QueryID, true
+	case r.VoucherMintReply != nil:
+		return r.VoucherMintReply.QueryID, true
+	case r.VoucherInductReply != nil:
+		return r.VoucherInductReply.QueryID, true
+	case r.VoucherOpenReply != nil:
+		return r.VoucherOpenReply.QueryID, true
+	case r.VoucherDeriveStreamReply != nil:
+		return r.VoucherDeriveStreamReply.QueryID, true
 	}
 	return nil, false
 }

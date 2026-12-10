@@ -7,7 +7,7 @@ BINARIES = noisesh noiseshd noisesh-agent noisesh-keygen
 # internal/version when the tree is not a git checkout.
 VERSION_FLAG = -X $(MODULE)/internal/version.Version=$$(git describe --tags --always --dirty 2>/dev/null || echo 0.0.0-dev)
 
-.PHONY: all build test vet fmt-check lint completions clean
+.PHONY: all build test vet fmt-check lint completions clean build-pigeonhole test-pigeonhole vet-pigeonhole
 
 all: build
 
@@ -23,6 +23,23 @@ test:
 
 vet:
 	$(GO) vet ./...
+
+# The experimental pigeonhole transport and thinclient: built only with
+# this tag (docs/spec section 13).
+PIGEONHOLE_TAGS = -tags pigeonhole
+
+build-pigeonhole:
+	@mkdir -p $(BIN)
+	@for b in $(BINARIES); do \
+		echo "$(GO) build $(PIGEONHOLE_TAGS) -o $(BIN)/$$b ./cmd/$$b"; \
+		$(GO) build $(PIGEONHOLE_TAGS) -ldflags "$(VERSION_FLAG)" -o $(BIN)/$$b ./cmd/$$b || exit 1; \
+	done
+
+test-pigeonhole:
+	$(GO) test $(PIGEONHOLE_TAGS) ./...
+
+vet-pigeonhole:
+	$(GO) vet $(PIGEONHOLE_TAGS) ./...
 
 fmt-check:
 	@out=$$(gofmt -l . ); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi

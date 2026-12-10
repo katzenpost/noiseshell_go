@@ -1,8 +1,12 @@
+//go:build pigeonhole
+
 package pigeonhole
 
 import (
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -46,8 +50,8 @@ func TestNoiseOverPigeonhole(t *testing.T) {
 	}
 	net := newMemNet()
 	net.Latency = 20 * time.Millisecond
-	server := NewWith(net, &MemStore{}, 10*time.Millisecond)
-	client := NewWith(net, &MemStore{}, 10*time.Millisecond)
+	server := NewWith(net, &MemStore{}, testPoll)
+	client := NewWith(net, &MemStore{}, testPoll)
 	reg := transport.Registry{Name: func(transport.Options) (transport.Transport, error) { return client, nil }}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -57,6 +61,15 @@ func TestNoiseOverPigeonhole(t *testing.T) {
 	}
 	defer l.Close()
 	host := static(t)
+	v, err := server.MintVoucher(ctx, "", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "voucher")
+	if err := os.WriteFile(file, []byte(VoucherCode(v)), StateFileMode); err != nil {
+		t.Fatal(err)
+	}
+	client.SetVoucherFile(file)
 	type res struct {
 		s   *conn.Server
 		err error
@@ -73,7 +86,7 @@ func TestNoiseOverPigeonhole(t *testing.T) {
 	}()
 	cl, err := conn.Dial(ctx, conn.DialOptions{
 		Registry: reg,
-		Host:     config.Host{Address: l.Addr(), Transport: Name},
+		Host:     config.Host{Address: AddrScheme + "srv", Transport: Name, VoucherFile: file},
 		Protocol: xxInst,
 		Identity: static(t),
 		User:     "alice",

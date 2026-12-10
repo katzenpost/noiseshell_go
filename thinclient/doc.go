@@ -1,10 +1,14 @@
+//go:build pigeonhole
+
 // Package thinclient is a minimal client for kpclientd, the Katzenpost
 // client daemon, speaking the daemon's thin-client wire protocol over its
 // unix (or TCP) socket. It replaces an import of the katzenpost monorepo's
 // client/thin package, which brought a terminal UI toolkit, prometheus,
 // protobuf and websocket libraries into every noisesh binary (PLAN 13), and
 // implements only what the pigeonhole transport needs: the connection
-// handshake, request/response correlation, and the Pigeonhole primitives.
+// handshake, request/response correlation, the Pigeonhole primitives and
+// the Contact Voucher requests. Like the transport, it is built only with
+// -tags pigeonhole.
 //
 // # Wire protocol
 //
@@ -42,7 +46,9 @@
 // Requests: SessionToken, ThinClose, NewKeypair, EncryptRead, EncryptWrite,
 // StartResendingEncryptedMessage, CancelResendingEncryptedMessage,
 // StartResendingCopyCommand, CancelResendingCopyCommand,
-// NextMessageBoxIndex, CreateCourierEnvelopesFromPayload.
+// NextMessageBoxIndex, CreateCourierEnvelopesFromPayload, VoucherMint,
+// VoucherInduct, VoucherOpen, VoucherDeriveStream (voucher.go; the daemon
+// serves them from hpqc/voucher without mixnet traffic).
 //
 // Responses: SessionTokenReply, ShutdownEvent, ConnectionStatusEvent,
 // NewPKIDocumentEvent and the reply to each request above. Other fields of

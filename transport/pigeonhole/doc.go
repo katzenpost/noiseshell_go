@@ -1,32 +1,33 @@
-// Package pigeonhole is the transport over Katzenpost Pigeonhole channels
-// (PLAN sections 3.1 and 10, phase 4c; research/05 section 1), reached
-// through a local kpclientd by way of the thinclient package. It implements
-// transport.Conn as a byte stream (D9): the message framing of boxes is
-// hidden beneath it.
+//go:build pigeonhole
+
+// Package pigeonhole is the experimental transport over Katzenpost
+// Pigeonhole streams (PLAN sections 3.1 and 10, phase 4c; research/05
+// section 1; spec section 13), reached through a local kpclientd by way of
+// the thinclient package. It is built only with -tags pigeonhole. It
+// implements transport.Conn as a byte stream (D9): the boxes beneath are
+// hidden.
 //
-// A Pigeonhole stream is single-writer and append-only, so a connection is
-// two streams, one per direction. Addressing is a rendezvous stream the
-// listener reads: its address, "pigeonhole:<base64url>", carries that
-// stream's write capability and first index, so a dialer can append a
-// connect box to it. The dialer creates the connection's two streams and
-// writes a connect box naming the read capability of the one it writes and
-// the write capability of the one it reads; the listener's Accept polls the
-// rendezvous stream for connect boxes. Anyone holding an address can
-// therefore write connect boxes and read other dialers' (they carry only
-// capabilities to streams of Noise ciphertext); hand each client its own
-// listener address where that matters.
+// Clients reach a server with Contact Vouchers (hpqc/voucher), one per
+// client: the operator mints one (MintVoucher), noiseshd publishing its
+// payload in box 0 of the voucher's rendezvous stream, and hands its code
+// to the user out of band; the client's first Dial redeems it (induct:
+// read box 0, seal a reply naming the client's stream, write it from box
+// 1), and the listener, waiting on the reply, opens it. What both sides
+// then hold is a link, two streams that no third party can name: the
+// client's, whose read capability went sealed to the voucher's key, and
+// the server's, moved by a salt sealed the same way. The handshake is
+// ported from katzenpost pigeonservice/voucher_router handshake.go, with
+// the reply framing of hpqc/voucher and katzenqt1 (voucher.go).
 //
-// Bytes are packed into boxes of the network's MaxPlaintext: a u16be
-// length, the data, zero padding. Caps().RecordSizeHint is one box, so a
-// Noise record fills a box when the sender has that much; RTTHint is about
-// 30 s (one write and one read across the mixnet is nearer a minute, PLAN
-// 3.1), so handshake and idle timers stretch to minutes and an interactive
-// shell is unrealistic: exec and file mode are the use cases.
+// Connections run over a link one after another. Each box is a u32be
+// connection number, a u16be length, the data and zero padding; the
+// client numbers its connections, readers skip boxes of earlier ones, and
+// the listener takes a higher number as a new connection. Caps().
+// RecordSizeHint is one box of data; RTTHint is 30 s.
 //
-// Indices and capabilities persist through a StateStore (a directory of
-// files, or memory in tests) after every box, so a listener's address is
-// stable across restarts and a Conn can be rebuilt with Resume. The mixnet
-// behind the transport is the Pigeonhole interface (shaped like the
-// katzenpost pigeonservice seam): the thin client to kpclientd in
-// production, an in-memory network in tests.
+// Pending vouchers, links (capabilities, indices and the last connection
+// number, saved after every box) and revocation markers persist through a
+// StateStore: a directory tree of files, or memory in tests. The mixnet
+// behind the transport is the Pigeonhole interface: the thin client to
+// kpclientd in production, an in-memory network in tests.
 package pigeonhole

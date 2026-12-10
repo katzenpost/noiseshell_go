@@ -69,7 +69,8 @@ type Transport interface {
 }
 
 // Options are the transport settings a [[host]] or [[listener]] entry can
-// carry. socks uses Proxy; pigeonhole uses Daemon and StateDir.
+// carry. socks uses Proxy; pigeonhole uses Daemon, StateDir and, on a
+// client, VoucherFile.
 type Options struct {
 	// Proxy is a SOCKS5 proxy URL such as socks5://127.0.0.1:9050.
 	Proxy string
@@ -77,6 +78,9 @@ type Options struct {
 	Daemon string
 	// StateDir holds the transport's persisted indices and capabilities.
 	StateDir string
+	// VoucherFile is a file holding the voucher code a pigeonhole client
+	// redeems on its first dial of a host.
+	VoucherFile string
 }
 
 // Constructor builds a Transport from its options.

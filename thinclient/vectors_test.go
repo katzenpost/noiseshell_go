@@ -1,3 +1,5 @@
+//go:build pigeonhole
+
 package thinclient
 
 import (
@@ -291,5 +293,46 @@ func TestFrameLimits(t *testing.T) {
 	var req Request
 	if err := ReadFrame(&buf, &req); err != nil || req.NewKeypair == nil {
 		t.Fatalf("%v %+v", err, req)
+	}
+}
+
+// TestVoucherVectorValues checks the Contact Voucher vectors beyond their
+// round trip: the long form's form byte, a reply's error code.
+func TestVoucherVectorValues(t *testing.T) {
+	vs := loadVectors(t)
+	reqs := map[string]vector{}
+	for _, v := range vs.Requests {
+		reqs[v.Name] = v
+	}
+	var compact, long VoucherMint
+	if err := Unmarshal(unhex(t, reqs["voucher_mint"].Body), &compact); err != nil {
+		t.Fatal(err)
+	}
+	if err := Unmarshal(unhex(t, reqs["voucher_mint_long"].Body), &long); err != nil {
+		t.Fatal(err)
+	}
+	if compact.Form != VoucherFormDefault || long.Form != VoucherFormLong || compact.DisplayName == "" {
+		t.Fatalf("forms %d %d", compact.Form, long.Form)
+	}
+	resps := map[string]vector{}
+	for _, v := range vs.Responses {
+		resps[v.Name] = v
+	}
+	var r Response
+	if err := Unmarshal(unhex(t, resps["voucher_open_reply_err"].Frame), &r); err != nil {
+		t.Fatal(err)
+	}
+	if id, ok := r.queryID(); !ok || id == nil || r.VoucherOpenReply == nil {
+		t.Fatalf("voucher_open_reply_err: %+v", r)
+	}
+	if err := thinError(r.VoucherOpenReply.ErrorCode); err == nil {
+		t.Fatal("no error for an error reply")
+	}
+	var ok Response
+	if err := Unmarshal(unhex(t, resps["voucher_mint_reply"].Frame), &ok); err != nil {
+		t.Fatal(err)
+	}
+	if ok.VoucherMintReply == nil || len(ok.VoucherMintReply.Voucher) != 32 || ok.VoucherMintReply.ErrorCode != ThinClientSuccess {
+		t.Fatalf("voucher_mint_reply %+v", ok.VoucherMintReply)
 	}
 }

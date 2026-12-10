@@ -7,21 +7,12 @@ import (
 	"github.com/katzenpost/noiseshell_go/transport"
 )
 
+// mvp are the transports in every build.
+var mvp = []string{transport.NameQUIC, transport.NameSOCKS, transport.NameTCP}
+
 func TestRegistry(t *testing.T) {
 	r := Registry()
-	want := []string{transport.NamePigeonhole, transport.NameQUIC, transport.NameSOCKS, transport.NameTCP}
-	got := r.Names()
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("names %v want %v", got, want)
-	}
-	// pigeonhole needs a daemon socket and a state directory; the others
-	// construct from a proxy alone.
-	if c, _ := r.Lookup(transport.NamePigeonhole); c == nil {
-		t.Fatal("pigeonhole not registered")
-	} else if _, err := c(transport.Options{}); err == nil {
-		t.Fatal("pigeonhole constructed without a daemon")
-	}
-	for _, n := range want[1:] {
+	for _, n := range mvp {
 		c, err := r.Lookup(n)
 		if err != nil {
 			t.Fatal(err)
@@ -34,7 +25,8 @@ func TestRegistry(t *testing.T) {
 		t.Fatalf("default transport %q not registered", transport.DefaultName)
 	}
 	_, err := r.Lookup("carrier-pigeon")
-	if err == nil || !strings.Contains(err.Error(), "pigeonhole, quic, socks, tcp") {
+	if err == nil || !strings.Contains(err.Error(), strings.Join(r.Names(), ", ")) {
 		t.Fatalf("unknown name must list valid names, got %v", err)
 	}
+	checkOptional(t, r)
 }

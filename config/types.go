@@ -38,6 +38,11 @@ type Host struct {
 	// persisted indices, for the pigeonhole transport.
 	Daemon   string `toml:"daemon,omitempty"`
 	StateDir string `toml:"state_dir,omitempty"`
+	// VoucherFile is the file holding the voucher code the operator
+	// handed out, which the pigeonhole transport redeems on the first
+	// connection to this host (the code is a secret: keep it out of the
+	// command line and this file).
+	VoucherFile string `toml:"voucher_file,omitempty"`
 }
 
 // Server is noiseshd.toml.

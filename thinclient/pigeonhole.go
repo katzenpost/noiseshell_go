@@ -1,3 +1,5 @@
+//go:build pigeonhole
+
 package thinclient
 
 import (

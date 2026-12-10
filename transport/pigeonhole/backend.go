@@ -1,3 +1,5 @@
+//go:build pigeonhole
+
 package pigeonhole
 
 import (
@@ -25,8 +27,47 @@ type Pigeonhole interface {
 	// ErrBoxNotFound for a box nobody has written, or ErrTombstone with the
 	// index after it.
 	Read(ctx context.Context, readCap *bacap.ReadCap, idx *bacap.MessageBoxIndex) ([]byte, *bacap.MessageBoxIndex, error)
+	// Tombstone overwrites one box with a tombstone.
+	Tombstone(ctx context.Context, writeCap *bacap.WriteCap, idx *bacap.MessageBoxIndex) error
 	// MaxPlaintext is the largest plaintext one box holds.
 	MaxPlaintext() int
+
+	// The Contact Voucher operations: pure cryptography, which kpclientd
+	// serves from hpqc/voucher without mixnet traffic.
+
+	// VoucherMint mints a voucher for the stream messageWriteCap writes.
+	VoucherMint(ctx context.Context, messageWriteCap *bacap.WriteCap, displayName string) (*MintResult, error)
+	// VoucherDeriveStream derives a voucher's rendezvous stream.
+	VoucherDeriveStream(ctx context.Context, voucher []byte) (*bacap.WriteCap, *bacap.ReadCap, error)
+	// VoucherInduct checks the payload read from box 0 and seals whoReply
+	// to the voucher's minter.
+	VoucherInduct(ctx context.Context, voucher, payload, whoReply []byte) (*InductResult, error)
+	// VoucherOpen opens the sealed reply with the minter's secret key.
+	VoucherOpen(ctx context.Context, secretKey, sealedReply []byte, messageWriteCap *bacap.WriteCap) (*OpenResult, error)
+}
+
+// MintResult is a minted voucher: the code handed over out of band, the
+// payload for box 0 of its rendezvous stream, that stream's write cap, and
+// the secret key that opens the reply.
+type MintResult struct {
+	Voucher         []byte
+	Payload         []byte
+	VoucherWriteCap *bacap.WriteCap
+	SecretKey       []byte
+}
+
+// InductResult is an induction: the minter's stream as the salt moved it,
+// and the sealed reply to write from box 1.
+type InductResult struct {
+	MutatedReadCap *bacap.ReadCap
+	SealedReply    []byte
+}
+
+// OpenResult is an opened reply: the inductor's WhoReply and the minter's
+// write cap as the salt moved it.
+type OpenResult struct {
+	WhoReply        []byte
+	MutatedWriteCap *bacap.WriteCap
 }
 
 var (

@@ -1,9 +1,12 @@
+//go:build pigeonhole
+
 package pigeonhole
 
 import (
 	"context"
 	"errors"
-	"io"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -15,88 +18,92 @@ import (
 
 // fakeDaemon starts an in-process kpclientd and returns a transport over it
 // through New, the production constructor.
-func fakeDaemon(t *testing.T, d *thintest.Daemon) (*thintest.Daemon, *Transport) {
+func fakeDaemon(t *testing.T, d *thintest.Daemon, voucherFile string) (*thintest.Daemon, *Transport) {
 	t.Helper()
 	if d == nil {
 		d = &thintest.Daemon{}
 	}
-	if err := d.Listen(testutil.ShortTempDir(t)); err != nil {
-		t.Fatal(err)
+	if d.Addr() == "" {
+		if err := d.Listen(testutil.ShortTempDir(t)); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(d.Close)
 	}
-	t.Cleanup(d.Close)
-	tr, err := New(transport.Options{Daemon: d.Addr(), StateDir: t.TempDir()})
+	tr, err := New(transport.Options{Daemon: d.Addr(), StateDir: t.TempDir(), VoucherFile: voucherFile})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { tr.(*Transport).Close() })
-	tr.(*Transport).poll = 10 * time.Millisecond
+	tr.(*Transport).poll = testPoll
 	return d, tr.(*Transport)
 }
 
-// TestThinBackend moves bytes between a listener and a dialer through two
-// thin clients and one fake daemon: the daemon protocol end to end, with
-// the box mapping (idempotent writes, boxes not yet written, tombstones).
+// TestThinBackend runs a voucher's whole life through two thin clients and
+// one fake daemon: the wire protocol end to end, the four voucher requests
+// (served from hpqc/voucher, as kpclientd serves them) and the box mapping
+// (idempotent writes, boxes not yet written, tombstones).
 func TestThinBackend(t *testing.T) {
-	d, server := fakeDaemon(t, &thintest.Daemon{Latency: 5 * time.Millisecond})
-	client, err := New(transport.Options{Daemon: d.Addr(), StateDir: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.(*Transport).Close()
-	client.(*Transport).poll = 10 * time.Millisecond
+	d, server := fakeDaemon(t, &thintest.Daemon{Latency: 5 * time.Millisecond}, "")
 	l, err := server.Listen(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	cc, sc := connect(t, client.(*Transport), l)
-	if caps := cc.Caps(); caps.RecordSizeHint != thintest.DefaultMaxPlaintext-lengthPrefixSize {
+	v, err := server.MintVoucher(ctx(t), "", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "voucher")
+	os.WriteFile(file, []byte(FormatVoucherCode(v)), StateFileMode)
+	_, client := fakeDaemon(t, d, file)
+	w := &world{lis: l}
+	cc, sc := w.connect(t, client, "srv")
+	if caps := cc.Caps(); caps.RecordSizeHint != thintest.DefaultMaxPlaintext-boxHeaderSize {
 		t.Fatalf("caps %+v", caps)
 	}
-	// Both directions, across a box boundary.
-	payload := thintest.DefaultMaxPlaintext - lengthPrefixSize
-	data := make([]byte, payload+5)
+	data := make([]byte, thintest.DefaultMaxPlaintext+5)
 	for i := range data {
 		data[i] = byte(i)
 	}
 	for _, dir := range []struct{ w, r transport.Conn }{{cc, sc}, {sc, cc}} {
 		go dir.w.Write(data)
-		got := make([]byte, len(data))
-		if _, err := io.ReadFull(dir.r, got); err != nil || string(got) != string(data) {
-			t.Fatalf("%v", err)
+		if got := readN(t, dir.r, len(data)); got != string(data) {
+			t.Fatal("bytes differ")
 		}
 	}
-	// The daemon saw the connect box, its verification read, and the data
-	// boxes: 1 + 2*2 writes.
-	if d.Writes() != 5 {
-		t.Fatalf("%d writes", d.Writes())
+	// A second redemption of the code over the daemon is refused.
+	_, again := fakeDaemon(t, d, file)
+	if _, err := again.Dial(ctx(t), "srv"); !errors.Is(err, ErrVoucherSpent) {
+		t.Fatalf("second redemption: %v", err)
 	}
-	// Resume through the file store rebuilds the connection over the thin
-	// client, and a deadline ends a read of an unwritten box.
-	id := cc.(*Conn).ID()
-	cc.Close()
-	rc, err := client.(*Transport).Resume(id)
-	if err != nil {
-		t.Fatal(err)
+	// The voucher requests were the daemon's to answer.
+	seen := map[string]bool{}
+	for _, r := range d.Requests() {
+		switch {
+		case r.VoucherMint != nil:
+			seen["mint"] = true
+		case r.VoucherDeriveStream != nil:
+			seen["derive"] = true
+		case r.VoucherInduct != nil:
+			seen["induct"] = true
+		case r.VoucherOpen != nil:
+			seen["open"] = true
+		}
 	}
-	defer rc.Close()
-	rc.SetDeadline(time.Now().Add(100 * time.Millisecond))
-	var te interface{ Timeout() bool }
-	if _, err := rc.Read(make([]byte, 1)); !errors.As(err, &te) {
-		t.Fatalf("deadline: %v", err)
+	if len(seen) != 4 {
+		t.Fatalf("voucher requests %v", seen)
 	}
-	rc.SetDeadline(time.Time{})
-	go rc.Write([]byte("after resume"))
-	got := make([]byte, 12)
-	if _, err := io.ReadFull(sc, got); err != nil || string(got) != "after resume" {
-		t.Fatalf("%q %v", got, err)
+	// A deadline ends a read of an unwritten box.
+	cc.SetDeadline(time.Now().Add(50 * time.Millisecond))
+	if _, err := cc.Read(make([]byte, 1)); err == nil {
+		t.Fatal("read past deadline")
 	}
 }
 
 // TestThinBackendBoxes checks the backend's mapping of the daemon's
 // outcomes to the seam's.
 func TestThinBackendBoxes(t *testing.T) {
-	_, tr := fakeDaemon(t, nil)
+	_, tr := fakeDaemon(t, nil, "")
 	ph := tr.ph
 	if ph.MaxPlaintext() != thintest.DefaultMaxPlaintext {
 		t.Fatalf("box size %d", ph.MaxPlaintext())
@@ -127,7 +134,7 @@ func TestThinBackendBoxes(t *testing.T) {
 		t.Fatal("next index differs between write and read")
 	}
 	// A tombstone is skipped with its next index.
-	if _, err := ph.Write(cx, wc, next, nil); err != nil {
+	if err := ph.Tombstone(cx, wc, next); err != nil {
 		t.Fatal(err)
 	}
 	if _, after, err := ph.Read(cx, rc, next); !errors.Is(err, ErrTombstone) || after == nil {
@@ -154,12 +161,12 @@ func TestNewRejectsBadDaemon(t *testing.T) {
 	if _, err := New(transport.Options{Daemon: testutil.ShortTempDir(t) + "/none.sock", StateDir: t.TempDir()}); err == nil {
 		t.Fatal("no daemon accepted")
 	}
-	d := &thintest.Daemon{Geometry: thinclient.PigeonholeGeometry{MaxPlaintextPayloadLength: 1}}
+	d := &thintest.Daemon{Geometry: thinclient.PigeonholeGeometry{MaxPlaintextPayloadLength: boxHeaderSize}}
 	if err := d.Listen(testutil.ShortTempDir(t)); err != nil {
 		t.Fatal(err)
 	}
 	defer d.Close()
 	if _, err := New(transport.Options{Daemon: d.Addr(), StateDir: t.TempDir()}); err == nil {
-		t.Fatal("one-byte boxes accepted")
+		t.Fatal("boxes without room for the header accepted")
 	}
 }
