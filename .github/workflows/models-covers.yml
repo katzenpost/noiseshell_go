@@ -1,0 +1,28 @@
+name: Models in step with code
+
+# A pull request that changes code a concurrency model abstracts must
+# update that model or say why not (models/README.md, "Keeping the
+# models current").
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  covers:
+    name: Models cover the change
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check models/tla_plus/*/covers against the change
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: models/check-covers.sh "$BASE" "$HEAD"

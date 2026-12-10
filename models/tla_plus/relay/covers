@@ -1,0 +1,5 @@
+# The Go code models/tla_plus/relay abstracts (see models/README.md).
+checked-against: b2a50cf0d96abccbce7f85a11fb9848129c6406bd58e29eaaf41b42a5d9af3ff
+privsep/relay/conn.go
+privsep/relay/stream.go
+privsep/relay/bridge.go
