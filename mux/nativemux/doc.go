@@ -37,5 +37,10 @@
 // CloseWrite, and a bare FIN from the peer counts as its close.
 //
 // Flush is a no-op: QUIC packetises and coalesces stream data itself, so
-// every frame is written as its own record as soon as it is produced.
+// every frame is written as its own record as soon as it is produced. The
+// phase 5a send-clock rule (mux.FlushesNow: control frames leave at once)
+// therefore holds trivially, and the output-pacing property (PLAN 3.4)
+// comes from the transport: a channel whose stream window is exhausted
+// blocks its writer, while the other channels' streams and the control
+// stream carry keystrokes and requests unaffected.
 package nativemux

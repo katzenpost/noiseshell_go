@@ -28,9 +28,13 @@ type pipeConn struct {
 	caps   transport.Caps
 	writes atomic.Int64
 	delay  time.Duration // added to every Write: a slow transport
+	gate   atomic.Pointer[gate]
 }
 
 func (p *pipeConn) Write(b []byte) (int, error) {
+	if g := p.gate.Load(); g != nil {
+		g.wait()
+	}
 	p.writes.Add(1)
 	if p.delay > 0 {
 		time.Sleep(p.delay)
@@ -320,7 +324,7 @@ func TestPartialBatchNotCounted(t *testing.T) {
 	}
 	ma.mu.Lock()
 	ma.rekeyInterval = 0 // every sent record would rekey
-	ma.pending = append(ma.pending, b)
+	ma.ctrl = append(ma.ctrl, b)
 	ma.pendBytes += len(b)
 	ma.mu.Unlock()
 	if err := ma.flushRecords(false); err != nil {
@@ -331,8 +335,8 @@ func TestPartialBatchNotCounted(t *testing.T) {
 	if ma.sentSinceRekey != 0 {
 		t.Fatalf("sentSinceRekey %d after a batch was put back", ma.sentSinceRekey)
 	}
-	if len(ma.pending) != 1 || !bytes.Equal(ma.pending[0], b) {
-		t.Fatalf("pending changed: %d frames", len(ma.pending))
+	if len(ma.ctrl) != 1 || !bytes.Equal(ma.ctrl[0], b) {
+		t.Fatalf("pending changed: %d frames", len(ma.ctrl))
 	}
 }
 

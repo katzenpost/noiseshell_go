@@ -14,7 +14,7 @@ import (
 
 // channel is one in-band channel. Its lifecycle is a chanfsm.State; all
 // fields are guarded by m.mu, under which the machine is stepped and its
-// effects executed (sending is appending to the mux's pending queue, which
+// effects executed (sending is appending to the channel's queue, which
 // never blocks). cond is bound to m.mu and wakes readers and writers.
 type channel struct {
 	m      *Mux
@@ -33,6 +33,11 @@ type channel struct {
 	// Send side.
 	sendWindow uint32
 	peerWindow uint32 // the window the peer announced: credit never exceeds it
+
+	// outq is the channel's queue of encoded frames awaiting a record, in
+	// order; listed says it is on the mux's hot or bulk list.
+	outq   [][]byte
+	listed bool
 
 	reqs    chan *mux.Request
 	waiters map[uint32]chan *frame.Reply
@@ -63,7 +68,7 @@ func (ch *channel) stepLocked(e chanfsm.Event, payload frame.Frame) error {
 			} else if r, ok := f.(*frame.Request); ok {
 				r.ID = eff.ReqID
 			}
-			if err := m.enqueueLocked(f); err != nil {
+			if err := m.enqueueChannelLocked(ch, f); err != nil {
 				return err
 			}
 		case chanfsm.CloseWrite:

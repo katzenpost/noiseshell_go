@@ -24,6 +24,13 @@ const (
 	FlushCeilingBase    = 250 * time.Millisecond
 	CollectionDelay     = 8 * time.Millisecond
 
+	// PriorityType is the channel type whose frames an in-band coalescer
+	// sends ahead of every other channel's (phase 5a, PLAN 3.4): the
+	// interactive session, so a keystroke or a shell's output is never
+	// queued behind a file transfer's bulk data. It is channel.TypeSession,
+	// spelled here because channel imports mux.
+	PriorityType = "session"
+
 	// IncomingQueue bounds opens awaiting Accept; beyond it the mux
 	// answers open_err OpenErrResource.
 	IncomingQueue = 64

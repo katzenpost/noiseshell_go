@@ -109,6 +109,24 @@ func (r *Request) Reply(ok bool, params frame.Params) error {
 	return r.reply(ok, params)
 }
 
+// FlushesNow reports whether a frame of kind k makes a coalescer send what
+// it holds at once instead of on the send clock (phase 5a). The control
+// frames do: each is a round trip some caller is waiting on, and on a
+// high-latency transport whose clock is seconds, waiting for it would turn
+// a small exec into many clock ticks. data, stderr and credit wait for the
+// clock, which is what batches keystrokes and bulk bytes into records.
+// The data queued before a control frame leaves with it.
+func FlushesNow(k frame.Kind) bool {
+	switch k {
+	case frame.KindOpen, frame.KindOpenOK, frame.KindOpenErr,
+		frame.KindRequest, frame.KindReply, frame.KindGlobal, frame.KindGlobalReply,
+		frame.KindEOF, frame.KindEOR, frame.KindClose, frame.KindRefused,
+		frame.KindPing, frame.KindPong:
+		return true
+	}
+	return false
+}
+
 // SendInterval is the coalescer's send clock for a transport (PLAN 3.3a):
 // mosh's RTT/2 clamped to [FlushFloor, FlushCeilingBase], except that the
 // ceiling rises with the RTT on slow transports, so for RTTHint above

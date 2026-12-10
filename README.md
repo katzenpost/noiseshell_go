@@ -138,7 +138,7 @@ later step, after a release tag.
 - `noise` — XX / pqXX handshake from an instance via nyquist, Session, CipherState, per-stream keys, the hello payload.
 - `frame` — CBOR frame types, deterministic encoder, strict decoder.
 - `transport` — `Conn`, `Dialer`, `Listener`, `Multiplexed`, `Stream`, `Caps`; registry; `quic` (quic-go, TLS exporter binding, native streams), `tcp` (tcp: and unix: listeners), `socks` (SOCKS5 dialer; `sockstest` server for tests).
-- `mux` — `Mux`, `Channel`, `Incoming` interfaces and the send clock; `inbandmux` (records with batched frames, credit windows); `nativemux` (one QUIC stream per channel); `muxtest` (the suite both pass).
+- `mux` — `Mux`, `Channel`, `Incoming` interfaces, the send clock and the control frames that flush it; `inbandmux` (records with batched frames, credit windows, session channels and control frames ahead of bulk data); `nativemux` (one QUIC stream per channel); `muxtest` (the suite both pass).
 - `conn` — `Dial`/`Accept`: handshake, hello, known_hosts with StrictHostKeyChecking semantics, authorized.toml, mux selection.
 - `session` — the session channel: server (exec/shell/pty/env/winch/signal, exit status) and client (stdio piping, pty request, exit code).
 - `forward` — port forwarding (spec section 5.2): `direct_tcp` (`-L`, and `-D` with a SOCKS5 listener) and `forwarded_tcp` with the `tcpip_forward` global request (`-R`, port 0 allocation); the server side runs in the session role under the `[forwarding]` policy.
@@ -166,15 +166,20 @@ specification, with CDDL and test vectors as they appear, is
 
 ## Status
 
-Pre-alpha, phase 4b of the plan in `docs/PLAN.md`: exec and pty sessions
+Pre-alpha, phase 5a of the plan in `docs/PLAN.md`: exec and pty sessions
 work end to end over `quic`, `tcp` and `socks` with rsync and git,
 concurrent invocations share a connection, the server is
 privilege-separated by default with per-platform sandboxes,
 `noisesh-agent` holds identity keys and performs the handshake's static
 operations, file mode (`noisesh file`) transfers files and trees over
-our own protocol confined to a per-user root directory, and `-L`, `-R`
-and `-D` forward TCP ports (no unix socket forwarding). Depends on hpqc v0.0.96,
-nyquist v0.0.13, quic-go v0.66.0, creack/pty v1.1.24, go-landlock v0.11.2. No security review. Interoperates with:
+our own protocol confined to a per-user root directory, `-L`, `-R` and
+`-D` forward TCP ports (no unix socket forwarding), and a session's
+output is paced by its flow-control window (the program blocks, the
+server does not buffer, Ctrl-C reaches it at once) with control frames
+and session traffic sent ahead of bulk data on `tcp` and `socks` (spec
+sections 4.1 and 5.1). Depends on hpqc v0.0.96, nyquist v0.0.13,
+quic-go v0.66.0, creack/pty v1.1.24, go-landlock v0.11.2. No security
+review. Interoperates with:
 nothing yet (no other implementation exists). Test vectors: key files
 (`keyfile/testdata`), XX handshake transcripts and per-stream keys
 (`noise/testdata`), frame and hello encodings (`docs/spec/README.md`),

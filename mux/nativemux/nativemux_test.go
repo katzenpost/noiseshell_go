@@ -142,6 +142,8 @@ func TestChannelIDsAreStreamIDs(t *testing.T) {
 
 func TestPingPongAndFlush(t *testing.T) {
 	ma, mb := pair(t)
+	// nativemux has no send clock: every frame, control or data, is written
+	// to its QUIC stream when queued (phase 5a's rule holds trivially).
 	if err := ma.Ping(muxtest.Ctx(t)); err != nil {
 		t.Fatal(err)
 	}
