@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/katzenpost/noiseshell_go/transport"
+	quicgo "github.com/quic-go/quic-go"
 )
 
 func pair(t *testing.T) (transport.Conn, transport.Conn) {
@@ -378,5 +379,37 @@ func TestMigrateMidTransfer(t *testing.T) {
 	}
 	if err := sq.Migrate(ctx, ""); !errors.Is(err, ErrNotClient) {
 		t.Fatalf("server migrate: %v", err)
+	}
+}
+
+// TestMigrateRacingClose: a Close between the path switch and Migrate
+// recording the path must not leak the new socket, and a Migrate after
+// Close opens none (concurrency-model review of PR #17).
+func TestMigrateRacingClose(t *testing.T) {
+	c, _ := pair(t)
+	cq := c.(*Conn)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var switched *quicgo.Transport
+	cq.afterSwitch = func(qt *quicgo.Transport) {
+		switched = qt
+		cq.Close()
+	}
+	if err := cq.Migrate(ctx, "127.0.0.1:0"); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("migrate racing close: %v", err)
+	}
+	cq.pathsMu.Lock()
+	n := len(cq.paths)
+	cq.pathsMu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d paths kept after close", n)
+	}
+	// The socket of the abandoned path is closed.
+	if _, err := switched.Conn.WriteTo([]byte{0}, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("socket of the abandoned path still open: %v", err)
+	}
+	cq.afterSwitch = nil
+	if err := cq.Migrate(ctx, "127.0.0.1:0"); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("migrate after close: %v", err)
 	}
 }

@@ -75,13 +75,13 @@ func (t *Transport) Dial(ctx context.Context, addr string) (transport.Conn, erro
 	}
 	qc, err := qt.Dial(ctx, raddr, tlsConf, quicConfig())
 	if err != nil {
-		qt.Close()
+		closeTransport(qt)
 		return nil, err
 	}
 	c, err := newConn(qc, qt, true)
 	if err != nil {
 		qc.CloseWithError(closeCodeNormal, err.Error())
-		qt.Close()
+		closeTransport(qt)
 		return nil, err
 	}
 	return c, nil
@@ -148,7 +148,7 @@ func (t *Transport) ListenFile(f *os.File) (transport.Listener, error) {
 	}
 	ql, err := qt.Listen(tlsConf, quicConfig())
 	if err != nil {
-		qt.Close()
+		closeTransport(qt)
 		return nil, err
 	}
 	return &listener{ql: ql, qt: qt}, nil
@@ -202,7 +202,7 @@ func (l *listener) Addr() string { return l.ql.Addr().String() }
 
 func (l *listener) Close() error {
 	err := l.ql.Close()
-	l.qt.Close()
+	closeTransport(l.qt)
 	return err
 }
 
@@ -213,10 +213,13 @@ type Conn struct {
 	// paths are the transports of the paths migrated to, kept open until
 	// Close: closing a transport abruptly ends the connections on it.
 	paths   []*quicgo.Transport
+	closed  bool // Close has run: Migrate keeps no new path
 	pathsMu sync.Mutex
 	local   string // the socket migrated to last, if any
-	client  bool
-	binding []byte
+	// afterSwitch, if set, runs in Migrate after the path switch (tests).
+	afterSwitch func(*quicgo.Transport)
+	client      bool
+	binding     []byte
 
 	ctrlOnce sync.Once
 	ctrl     *stream
@@ -345,11 +348,12 @@ func (c *Conn) SetDeadline(t time.Time) error {
 func (c *Conn) Close() error {
 	err := c.qc.CloseWithError(closeCodeNormal, closeReason)
 	if c.qt != nil {
-		c.qt.Close()
+		closeTransport(c.qt)
 	}
 	c.pathsMu.Lock()
+	c.closed = true
 	for _, t := range c.paths {
-		t.Close()
+		closeTransport(t)
 	}
 	c.paths = nil
 	c.pathsMu.Unlock()
@@ -428,6 +432,12 @@ func (c *Conn) Migrate(ctx context.Context, laddr string) error {
 	if !c.client {
 		return ErrNotClient
 	}
+	c.pathsMu.Lock()
+	closed := c.closed
+	c.pathsMu.Unlock()
+	if closed {
+		return net.ErrClosed
+	}
 	var la *net.UDPAddr
 	if laddr == "" {
 		raddr, ok := c.qc.RemoteAddr().(*net.UDPAddr)
@@ -448,20 +458,30 @@ func (c *Conn) Migrate(ctx context.Context, laddr string) error {
 	qt := &quicgo.Transport{Conn: udp}
 	path, err := c.qc.AddPath(qt)
 	if err != nil {
-		qt.Close()
+		closeTransport(qt)
 		return err
 	}
 	if err := path.Probe(ctx); err != nil {
 		path.Close()
-		qt.Close()
+		closeTransport(qt)
 		return err
 	}
 	if err := path.Switch(); err != nil {
 		path.Close()
-		qt.Close()
+		closeTransport(qt)
 		return err
 	}
+	if c.afterSwitch != nil {
+		c.afterSwitch(qt)
+	}
 	c.pathsMu.Lock()
+	if c.closed {
+		// Close ran during the switch and has walked the paths.
+		c.pathsMu.Unlock()
+		path.Close()
+		closeTransport(qt)
+		return net.ErrClosed
+	}
 	c.paths = append(c.paths, qt)
 	c.local = udp.LocalAddr().String()
 	c.pathsMu.Unlock()
@@ -476,4 +496,12 @@ func (c *Conn) LocalAddr() string {
 		return c.local
 	}
 	return c.qc.LocalAddr().String()
+}
+
+// closeTransport closes a quic-go Transport and its UDP socket: a
+// Transport built around a socket it did not create leaves that socket
+// open on Close.
+func closeTransport(qt *quicgo.Transport) {
+	qt.Close()
+	qt.Conn.Close()
 }
