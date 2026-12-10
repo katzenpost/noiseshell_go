@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -33,8 +34,9 @@ var (
 
 // Confirmer asks, on the agent's controlling terminal, whether a
 // confirm-required key may be used; dest, fingerprint and op fill the
-// prompt. A nil Confirmer means no terminal, so a confirm key is refused.
-type Confirmer func(dest, fingerprint, op string) (bool, error)
+// prompt. ctx ends when the store stops waiting for the answer. A nil
+// Confirmer means no terminal, so a confirm key is refused.
+type Confirmer func(ctx context.Context, dest, fingerprint, op string) (bool, error)
 
 // identity is one stored key.
 //
@@ -419,26 +421,30 @@ func zeroRaw(b []byte) {
 	munlock(b)
 }
 
-// ask runs the confirm prompt for at most confirmTimeout. A prompt still
-// open then is abandoned (its answer, if it ever comes, is discarded) and
-// the use refused with ErrConfirm. No store or identity lock is held
+// ask runs the confirm prompt for at most confirmTimeout. The confirmer
+// gets a context that ends then, so it can drop a prompt not yet shown
+// and end the read of one that is. No store or identity lock is held
 // while asking.
 func (s *Store) ask(dest, fp, op string) (bool, error) {
 	type answer struct {
 		ok  bool
 		err error
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), s.confirmTimeout)
+	defer cancel()
 	ch := make(chan answer, 1)
 	go func() {
-		ok, err := s.confirm(dest, fp, op)
+		ok, err := s.confirm(ctx, dest, fp, op)
 		ch <- answer{ok, err}
 	}()
-	t := time.NewTimer(s.confirmTimeout)
-	defer t.Stop()
 	select {
 	case a := <-ch:
-		return a.ok, a.err
-	case <-t.C:
+		if a.err != nil {
+			// Its read ended with ctx, or the terminal failed: refused.
+			return false, fmt.Errorf("%w: %v", ErrConfirm, a.err)
+		}
+		return a.ok, nil
+	case <-ctx.Done():
 		return false, fmt.Errorf("%w: no answer within %v", ErrConfirm, s.confirmTimeout)
 	}
 }

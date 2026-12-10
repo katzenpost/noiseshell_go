@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"testing"
@@ -77,7 +78,7 @@ func TestRemoveWaitsForInFlight(t *testing.T) {
 func TestRemoveDuringConfirm(t *testing.T) {
 	asked := make(chan struct{})
 	answer := make(chan bool)
-	store := NewStore(func(string, string, string) (bool, error) {
+	store := NewStore(func(context.Context, string, string, string) (bool, error) {
 		close(asked)
 		return <-answer, nil
 	})
@@ -192,7 +193,7 @@ func TestConfirmTimeout(t *testing.T) {
 	never := make(chan struct{})
 	defer close(never)
 	asked := make(chan struct{}, 8)
-	store := NewStore(func(string, string, string) (bool, error) {
+	store := NewStore(func(context.Context, string, string, string) (bool, error) {
 		asked <- struct{}{}
 		<-never
 		return true, nil

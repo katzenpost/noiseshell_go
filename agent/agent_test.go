@@ -169,7 +169,7 @@ func TestConfirmRefusedWithoutTTY(t *testing.T) {
 		t.Fatal("confirm key used with no terminal")
 	}
 	// A confirmer that says no also refuses.
-	c2, _ := serve(t, func(string, string, string) (bool, error) { return false, nil })
+	c2, _ := serve(t, func(context.Context, string, string, string) (bool, error) { return false, nil })
 	c2.Add(k.Kind, k.Scheme, "", k.Private, Constraints{Confirm: true})
 	ids2, _ := c2.List()
 	if _, err := c2.dh(ids2[0].Fingerprint, k.Public, "h:1", Binding{}); err == nil {

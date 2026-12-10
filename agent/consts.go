@@ -52,6 +52,8 @@ const (
 	ConfirmPrompt = "noisesh-agent: allow use of key %s for %s (%s)? (yes/no) "
 	// confirmYes is the only accepted affirmative answer.
 	confirmYes = "yes"
+	// ConfirmExpired follows a prompt whose answer no longer counts.
+	ConfirmExpired = "\n(no answer in time: refused)\n"
 	// ttyPath is where a confirm prompt goes.
 	ttyPath = "/dev/tty"
 
