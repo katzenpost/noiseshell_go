@@ -21,7 +21,7 @@ reader is blocked on has been failed (or finished by the peer).
 | configuration | code | result |
 |---|---|---|
 | RelayFail | main | **violation FailedReachesAll** |
-| RelayFailFixed | proposed | ok |
+| RelayFailFixed | PR #25 | ok |
 
 **Finding (real, narrow race; a leak in a long-lived process).** Trace:
 `fail` closes `c.closed` and runs its loop over the streams registered so
@@ -38,13 +38,13 @@ loop's `flagOpen` path has the same window: a stream registered after the
 loop can still be handed to `AcceptStream`, whose select may pick it over
 `c.closed`.
 
-**Proposed fix** (`Fixed = TRUE`): `fail` sets `c.dead` under `c.mu` in the
+**Fix** (PR #25; `Fixed = TRUE`): `fail` sets `c.dead` under `c.mu` in the
 same critical section as its loop, and every registration refuses a dead
 connection.
 
 **Related, by inspection (not modelled).** `OpenStream` cancelled by its
 context deletes its token, but a reply already taken by the read loop
 registers the stream and hands it to a waiter that has gone: that stream
-and its real counterpart stay open until the connection ends. The fix is
-the usual one: after the ctx case, a non-blocking receive on the waiter's
-channel that resets any stream that arrived.
+and its real counterpart stay open until the connection ends. PR #25 also fixes this,
+and a reply dropped because the open was already cancelled, which left
+the transport's stream open with nobody told.

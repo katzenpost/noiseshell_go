@@ -19,6 +19,9 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd)
 jar=${1:-${TLA2TOOLS_JAR:-$here/tla2tools.jar}}
 filter=${2:-}
+# A configuration that runs longer than this fails, with the progress TLC
+# printed so far (it reports every minute).
+limit=${TLC_TIMEOUT:-900}
 out=${TLC_OUT:-$(mktemp -d)}
 mkdir -p "$out"
 fail=0
@@ -45,11 +48,14 @@ for cfg in $(find "$here/tla_plus" -name '*.cfg' | sort); do
 	log="$out/$name.log"
 	echo "=== $rel ($mod.tla), expect: $expect"
 	start=$(date +%s)
-	{ (cd "$dir" && java -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
+	{ (cd "$dir" && timeout "$limit" java -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
 		-workers auto -cleanup -metadir "$out/states-$name" \
 		-config "$name.cfg" "$mod.tla") 2>&1; echo $? >"$log.code"; } | tee "$log"
 	code=$(cat "$log.code")
 	secs=$(( $(date +%s) - start ))
+	if [ "$code" = 124 ]; then
+		echo "TIMEOUT after ${limit}s: shrink the configuration"
+	fi
 	states=$(grep -E 'distinct states found' "$log" | tail -n 1 | sed 's/^ *//')
 	ok=0
 	case "$expect" in
