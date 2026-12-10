@@ -3,42 +3,29 @@
   message: <<EOM
 noiseshell is pre-alpha and has had no security review.
 
-First run of the server, noiseshd (configuration in %%ETCDIR%%):
+Start the server like sshd:
 
-1. Generate the host key (host keys have an empty passphrase) and a
-   protocol file naming the same KEM:
+  sysrc noiseshd_enable=YES
+  service noiseshd start
 
-     noisesh-keygen key new --kind kem --scheme MLKEM768-X25519 \
-         --out %%ETCDIR%%/host_key --no-passphrase
-     noisesh-keygen protocol new --kind pqnoise --kem MLKEM768-X25519 \
-         --name pq --out %%ETCDIR%%/protocols/pq.toml
+The first start creates whatever is missing in %%ETCDIR%%: the
+host key, protocols/pq.toml and noiseshd.toml with one tcp listener on a
+random high port (set noiseshd_kem and noiseshd_port in rc.conf
+beforehand to choose them). Existing files are never touched.
 
-2. Choose a random high port (there is no default port on purpose):
+Publish the host line it logs; clients pin it with
+noisesh-keygen host add:
 
-     jot -r 1 20000 60000
+  grep 'host line' /var/log/messages
 
-   and add a [[listener]] with it to %%ETCDIR%%/noiseshd.toml
-   (copy noiseshd.toml.sample; prefer transport = "tcp", see 4).
+Open the port in your firewall. Authorize client keys per account in
+%%ETCDIR%%/authorized.d/<user>.toml, or let users keep their own in
+~/.config/noisesh/authorized.toml.
 
-3. Authorize client keys per account in
-   %%ETCDIR%%/authorized.d/<user>.toml, or let users keep their own in
-   ~/.config/noisesh/authorized.toml.
-
-4. Recommended: run the daemon in a jail. On FreeBSD the transport role
-   enters Capsicum capability mode only for tcp listeners; a quic
-   listener leaves it partially confined (descriptor rights only), and
-   with the sandbox policy (sandbox = "required") quic must also be
-   acknowledged with sandbox_allow_partial = ["transport-quic"].
-
-     sysrc noiseshd_jail_enable=YES
-
-   See the comments in %%PREFIX%%/etc/rc.d/noiseshd for the jail knobs.
-
-5. Enable and start the service, then publish the host line it logs:
-
-     sysrc noiseshd_enable=YES
-     service noiseshd start
-     grep 'host line' /var/log/messages
+Recommended: run the daemon in a jail (sysrc noiseshd_jail_enable=YES;
+see %%PREFIX%%/etc/rc.d/noiseshd). A quic listener is only partially
+confined by Capsicum and must be acknowledged with
+sandbox_allow_partial = ["transport-quic"] (see noiseshd.toml.sample).
 EOM
 }
 ]

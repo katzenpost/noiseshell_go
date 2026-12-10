@@ -121,16 +121,21 @@ build). Build it in place or with poudriere as
 [packaging/freebsd/README.md](packaging/freebsd/README.md) describes, then:
 
 ```sh
-pkg add noiseshell-*.pkg && pkg info -D noiseshell   # first-run steps
-sysrc noiseshd_enable=YES                            # after adding a [[listener]]
-sysrc noiseshd_jail_enable=YES                       # optional, recommended with quic
-service noiseshd start
+pkg add noiseshell-*.pkg
+sysrc noiseshd_enable=YES
+service noiseshd start                    # first start: host key, protocol, config
+grep 'host line' /var/log/messages        # publish it; clients pin it
 ```
 
+Like sshd's host keys, the first start creates whatever is missing: the
+host key, `protocols/pq.toml` and `noiseshd.toml` with one tcp listener
+on a random high port. Existing files are never touched.
+
 The rc.d knobs are `noiseshd_enable`, `noiseshd_config`, `noiseshd_flags`,
-`noiseshd_pidfile` and `noiseshd_jail_*` (run the daemon in a throwaway
-jail; off by default). Upstreaming the port to the FreeBSD ports tree is a
-later step, after a release tag.
+`noiseshd_pidfile`, `noiseshd_kem` and `noiseshd_port` (first start only)
+and `noiseshd_jail_*` (run the daemon in a throwaway jail; off by default,
+recommended with quic). Upstreaming the port to the FreeBSD ports tree is
+a later step, after a release tag.
 
 ## Sandbox
 
