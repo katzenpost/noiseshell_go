@@ -304,14 +304,20 @@ a **control frame** is queued: `open`, `open_ok`, `open_err`, `request`,
 `ping`, `pong`. The data queued before the control frame leaves in the
 same record; `data`, `stderr` and `credit` alone wait for the clock. This
 keeps a small exec to one round trip per request on a transport whose
-clock is seconds (section 13) without changing how keystrokes and bulk
-bytes batch.
+clock is seconds (a high-latency link) without changing how keystrokes
+and bulk bytes batch.
 
 A record is filled from three sources in order: first the frames with no
 ordering relation to any channel's frames (`credit`, `global`,
 `global_reply`, `ping`, `pong`), then the queued frames of `session`
 channels, then those of every other channel type, channels of one class
-taken in rotation. **Order within a channel is preserved**: `open`,
+taken in rotation. So that a `session` channel with a record's worth always
+queued cannot starve the others, a record that carried no frame of the
+other channels while some were queued is followed by one that first
+leaves room for the first queued frame of the next such channel, fills
+with the first two sources up to that room, adds that frame and then
+fills what is left; no channel waits more than one record for another's
+turn. **Order within a channel is preserved**: `open`,
 `open_ok`, `open_err`, `data`, `stderr`, `eof`, `eor`, `close`, `request`
 and `reply` of one channel are sent in the order they were produced, so the
 `exit_status` request of 5.1 always follows the last output. A receiver
