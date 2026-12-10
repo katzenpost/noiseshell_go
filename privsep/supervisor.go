@@ -90,7 +90,7 @@ func (s *Supervisor) Fingerprint() string { return keyfile.Fingerprint(s.scheme,
 // Bind opens every listener socket and loads its protocol, checking the
 // scheme matches the host key.
 func (s *Supervisor) Bind(ctx context.Context) error {
-	for i, lc := range s.cfg.Listeners {
+	for _, lc := range s.cfg.Listeners {
 		name := lc.Transport
 		if name == "" {
 			name = transport.DefaultName
@@ -109,7 +109,7 @@ func (s *Supervisor) Bind(ctx context.Context) error {
 			s.closeListeners()
 			return err
 		}
-		tr, err := ctor(transport.Options{})
+		tr, err := ctor(transport.Options{Daemon: lc.Daemon, StateDir: lc.StateDir})
 		if err != nil {
 			s.closeListeners()
 			return err
@@ -119,12 +119,17 @@ func (s *Supervisor) Bind(ctx context.Context) error {
 			s.closeListeners()
 			return fmt.Errorf("privsep: bind %s %s: %w", name, lc.Listen, err)
 		}
-		addr, err := boundAddr(name, f)
-		if err != nil {
-			s.closeListeners()
-			return err
+		spec := ListenerSpec{FD: NoFD, Transport: name, Protocol: p.Protocol, Framed: framedTransport(name), Listen: lc.Listen, Daemon: lc.Daemon, StateDir: lc.StateDir}
+		addr := lc.Listen
+		if f != nil {
+			// A socket: the transport role inherits it. A transport without
+			// one (pigeonhole) listens itself, before its sandbox.
+			if addr, err = boundAddr(name, f); err != nil {
+				s.closeListeners()
+				return err
+			}
+			spec.FD = extraFileBase + fdTransportListener0 + s.fileCount()
 		}
-		spec := ListenerSpec{FD: extraFileBase + fdTransportListener0 + i, Transport: name, Protocol: p.Protocol, Framed: framedTransport(name)}
 		s.listeners = append(s.listeners, boundListener{spec: spec, file: f, addr: addr, protocol: p.Protocol})
 	}
 	return nil
@@ -132,9 +137,22 @@ func (s *Supervisor) Bind(ctx context.Context) error {
 
 func (s *Supervisor) closeListeners() {
 	for _, l := range s.listeners {
-		l.file.Close()
+		if l.file != nil {
+			l.file.Close()
+		}
 	}
 	s.listeners = nil
+}
+
+// fileCount is how many listeners so far hand a socket to the transport.
+func (s *Supervisor) fileCount() int {
+	n := 0
+	for _, l := range s.listeners {
+		if l.file != nil {
+			n++
+		}
+	}
+	return n
 }
 
 // Addrs returns each listener's resolved address and host line for the
@@ -191,7 +209,9 @@ func (s *Supervisor) Run(ctx context.Context) error {
 
 	tFiles := []*os.File{os.Stderr, transEndB, keyEndT}
 	for _, l := range s.listeners {
-		tFiles = append(tFiles, l.file)
+		if l.file != nil {
+			tFiles = append(tFiles, l.file)
+		}
 	}
 	cfg := s.config() // capture before closing the broker's listener copies
 	transCmd, err := spawn(child{role: RoleTransport, files: tFiles, verbose: s.Verbose})

@@ -109,7 +109,7 @@ func Dial(ctx context.Context, opts DialOptions) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	tr, err := ctor(transport.Options{Proxy: opts.Host.Proxy})
+	tr, err := ctor(transport.Options{Proxy: opts.Host.Proxy, Daemon: opts.Host.Daemon, StateDir: opts.Host.StateDir, VoucherFile: opts.Host.VoucherFile})
 	if err != nil {
 		return nil, err
 	}

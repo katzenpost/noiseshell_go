@@ -67,9 +67,10 @@ func RunTransport(ctx context.Context, log *slog.Logger) error {
 		// rights-limited or capability-mode fd cannot sendto a client
 		// address (see the sandbox package). A stream listener's fd is
 		// confined like the IPC sockets.
-		if ls.Framed {
+		switch {
+		case ls.Framed:
 			datagram = true
-		} else {
+		case lf != nil:
 			socks = append(socks, lf.Fd())
 		}
 		listeners = append(listeners, lis)
@@ -112,9 +113,19 @@ func (t *transportRole) listen(ctx context.Context, ls ListenerSpec) (transport.
 	if err != nil {
 		return nil, nil, err
 	}
-	tr, err := ctor(transport.Options{})
+	tr, err := ctor(transport.Options{Daemon: ls.Daemon, StateDir: ls.StateDir})
 	if err != nil {
 		return nil, nil, err
+	}
+	if ls.FD == NoFD {
+		// No socket to inherit: the transport listens itself, now, before
+		// the sandbox (the thin client dials kpclientd here).
+		lis, err := tr.Listen(ctx, ls.Listen)
+		if err != nil {
+			return nil, nil, err
+		}
+		t.log.Info("listening", "transport", ls.Transport, "address", lis.Addr())
+		return lis, nil, nil
 	}
 	f := os.NewFile(uintptr(ls.FD), "listener")
 	if f == nil {

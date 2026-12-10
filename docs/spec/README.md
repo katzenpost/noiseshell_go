@@ -1,9 +1,10 @@
 # noisesh protocol specification
 
-Status: phase 4b draft, 2026-12-09. Sections 1 to 12 describe what the Go
+Status: phase 4c draft, 2026-12-09. Sections 1 to 13 describe what the Go
 reference implementation puts on the wire and on disk today; sections 1
 to 4, 6 and 7 are fixed by test vectors.
-Sections 10 to 12 are local protocols, not on the network.
+Sections 10 to 12 are local protocols, not on the network; section 13 is
+the experimental mixnet transport, built only with `-tags pigeonhole`.
 Nothing is frozen until phase 6 (PLAN section 10). This directory is the language-neutral
 specification that `noiseshell_go`, `noiseshell_lean` and `noiseshell_rust`
 all implement (PLAN D6, section 13). Frame layouts are written in CDDL
@@ -1127,3 +1128,192 @@ with a random 16-byte salt and the key file's default parameters (section
 7), compared in constant time, and the nth failed `unlock` since the last
 good one is answered after n × 100 ms (n capped at 100).
 Reference: `agent`.
+## 13. Pigeonhole transport (experimental)
+
+The `pigeonhole` transport (phase 4c) carries connections over Katzenpost
+Pigeonhole streams, reached through a local kpclientd. It is optional and
+experimental: it is compiled only with `-tags pigeonhole`, and a default
+build that meets `transport = "pigeonhole"` in a config fails, naming the
+tag. Everything above the transport is unchanged: the handshake, records
+and frames are those of sections 2 to 6, and a `Conn` is a byte stream
+(PLAN D9). Clients reach a server with Contact Vouchers, one per client,
+minted by the operator; what the transport defines follows.
+
+**Daemon protocol.** The transport reaches kpclientd through the
+`thinclient` package (phase 4d), which speaks the daemon's thin-client
+wire protocol: 4-byte big-endian length-prefixed CBOR maps, `Request`
+from the client and `Response` from the daemon, string keys as in the
+upstream Go struct tags; the handshake is the daemon's
+`ConnectionStatusEvent` (with the Pigeonhole geometry) and
+`NewPKIDocumentEvent`, then the client's `SessionToken` and its reply.
+The protocol is pinned to katzenpost v0.0.113 (`client/thin/
+thin_messages.go`, `thin_events.go`, `thin.go`, `pigeonhole.go`,
+`voucher.go`; unchanged at upstream main 83e9abf); it is pre-1.0 and
+unversioned on the wire, so the pin moves only with a tested daemon
+release. Of it the transport uses `NewKeypair`, `EncryptWrite` (an empty
+plaintext is a tombstone), `EncryptRead` and
+`StartResendingEncryptedMessage` (reads with
+`no_retry_on_box_id_not_found`, so polling is the transport's),
+`CancelResendingEncryptedMessage` when a caller gives up, and the four
+Contact Voucher requests `VoucherMint`, `VoucherDeriveStream`,
+`VoucherInduct` and `VoucherOpen`, which the daemon serves from
+hpqc/voucher without mixnet traffic (upstream `client/voucher.go`; the
+same four the Rust thin client sends for hushphone). Capabilities and
+indices travel in hpqc's binary form. Encodings are checked against the
+upstream thin_client test vectors (`thinclient/testdata`).
+
+**Vouchers.** A voucher is hpqc/voucher's 32-byte Contact Voucher token.
+Its text form, the *voucher code*, is standard base64 with padding (44
+characters), shown in groups of eight; whitespace is ignored when it is
+read; next to it both sides can show four *check digits*, SHAKE256 of the
+voucher, first four bytes big-endian, mod 10000. These are the encodings
+of hushphone and pigeonhole_protocols' katzenqt1 (`engine/core.rs`
+`voucher_code`, hushphone `src/bridge.rs` `group_code`, `src/sound.rs`
+`check`), so a code looks and checks the same across Katzenpost
+applications. The handshake is upstream's (pigeonservice
+`voucher_router/handshake.go`: `Mint`, `Pending.Await`, `Induct`), with
+noiseshd as the joiner and noisesh as the inductor; this is the path the
+Pigeonhole services spec describes as a service minting a voucher and
+offering it to a client, with no voucher router or directory:
+
+1. *Mint* (operator, `noiseshd pigeonhole voucher new --name NAME`):
+   noiseshd creates its stream S, `VoucherMint(S.write, "noiseshd")`,
+   writes the payload to box 0 of the voucher's rendezvous stream, and
+   saves the pending voucher (its secret key, S, the rendezvous write
+   capability) under NAME. The code goes to stdout.
+2. *Hand-over*: the operator gives the code to that one user over a
+   channel both trust; the user puts it in the file their `[[host]]`
+   names in `voucher_file`.
+3. *Redeem* (noisesh, on its first dial of the host):
+   `VoucherDeriveStream(voucher)`, read box 0, create its stream C,
+   `VoucherInduct(voucher, box 0, WhoReply)` where WhoReply is
+   upstream's one-member reply
+   `{"please_adds": [{"display_name": "noisesh", "read_cap": C.read}]}`,
+   write the sealed reply from box 1 on, read box 1 back, tombstone box 0.
+   The reply is framed as hpqc/voucher prescribes for the payload's
+   form: the compact form (the daemon's default) in pieces of one box
+   less a byte, each behind `C`, the last behind `F`; the long form
+   unframed in box 1. Box 1 is write-once: a write over another
+   inductor's reply is a silent no-op, so the read-back decides who holds
+   the voucher, and the loser fails with "voucher already used".
+4. *Accept* (noiseshd): reading the reply from box 1 on,
+   `VoucherOpen(secret key, reply, S.write)` yields the WhoReply and S
+   moved by the salt the reply carried; noiseshd tombstones box 0,
+   deletes the pending voucher and keeps a *link* under NAME.
+
+A link is two streams: the client writes C and reads S', noiseshd writes
+S' and reads C. Neither stream's capability ever appears in a box
+anyone else can read: C's read capability is sealed to the voucher's key,
+and S' is S moved by a salt sealed the same way.
+
+**Connections over a link.** Connections run over a link one after
+another; each box is
+
+```
+u32be conn || u16be length || data || zero padding
+```
+
+to the network's box size (`MaxPlaintextPayloadLength`, about 1.5 kB on
+the current mixnet). `conn` is the connection number: the client takes
+one more than the last each time it dials, and writes only under it; a
+reader skips boxes numbered below its connection, which is how a new
+connection starts clean whatever the last one left unread, and noiseshd
+takes a box numbered above the last as the first of a new connection
+(ending the old one with EOF). One connection at a time per link: a
+second dial while one is open fails at once ("another noisesh is using
+this link"); a user who wants several at once asks for several vouchers.
+`Caps().RecordSizeHint` is the box size minus 6, so a full Noise record
+fills a box; larger Noise messages (Classic McEliece handshakes) span as
+many boxes as they need. `Caps().RTTHint` is 30 s. `Listener.Accept`
+returns the next connection a client starts on any of the listener's
+links; `RemoteAddr` is `pigeonhole:NAME` on the server and
+`pigeonhole:<label>` on the client.
+
+**State.** The transport persists, in its `state_dir` (one `0600` CBOR
+file per record, written beside and renamed; directories `0700`):
+`voucher/<listener>/<name>` for each pending voucher, `link/<listener>/
+<name>` (server) or `link/<label>` (client) for each link (its
+capabilities, next indices and last connection number, saved after every
+box), and `revoked/<listener>/<name>` markers. A link therefore survives
+restarts of either side: the client redials with the next number, and a
+voucher redeemed while noiseshd was down is accepted when it starts.
+The voucher commands work on `state_dir` directly; a running listener
+rescans it every poll interval (5 s).
+
+**Operator commands.**
+
+```
+noiseshd pigeonhole voucher new    --name NAME [--listener LABEL]   # code on stdout, check digits on stderr
+noiseshd pigeonhole voucher list               [--listener LABEL]   # pending (with check digits) and linked
+noiseshd pigeonhole voucher revoke --name NAME [--listener LABEL]
+```
+
+`new` and `revoke` of a pending voucher make one mixnet write each.
+Revoking a pending voucher tombstones its box 0, so it can no longer be
+redeemed; revoking a link deletes it, and a running listener drops it and
+closes its connection. At startup noiseshd prints, per pigeonhole
+listener, how many vouchers are pending and how many links it holds. It
+prints no address: a listener's `pigeonhole:<label>` is not a capability,
+and clients reach it only with vouchers.
+
+**Config.** A `[[host]]` or `[[listener]]` with `transport = "pigeonhole"`
+names the kpclientd socket and the state directory; a listener's `listen`
+is its label (default `default`), a host's `address` the label of its
+link; a host adds `voucher_file` (read on the first dial only; `~/` is
+expanded; the code never goes on a command line):
+
+```toml
+[[host]]
+name         = "hidden"
+address      = "pigeonhole:hidden"     # the link's label, any name
+transport    = "pigeonhole"
+daemon       = "/var/run/kpclientd.sock"
+state_dir    = "/home/d/.local/state/noisesh/pigeonhole"   # absolute
+voucher_file = "~/.config/noisesh/hidden.voucher"          # the code the operator sent
+
+[[listener]]
+transport = "pigeonhole"
+listen    = "main"
+protocol  = "pq-default"
+daemon    = "/var/run/kpclientd.sock"
+state_dir = "/var/db/noisesh/pigeonhole"
+```
+
+The host key is pinned under the host's address like any other
+(known_hosts, section 7), so the first connection over a voucher is
+trust on first use unless the operator also hands over the key.
+
+**Threat model.** Noise static keys still decide who may log in (section
+3); the voucher decides only who gets a link.
+
+- A voucher before use is a bearer token: whoever redeems it first gets
+  the link (and, without an authorized key, nothing more), and the
+  intended user's redemption then fails, so they know. The code is a
+  secret; hand it to one user over a trusted channel and compare the
+  check digits.
+- A voucher after use is worthless: box 0 is a tombstone, the reply is
+  sealed to noiseshd's key, and the link's streams were moved by a salt
+  only the two ends know.
+- A holder of a voucher, used or not, can read box 0 (the payload: S
+  before the salt moved it, the voucher's public key, the display name
+  "noiseshd") and can write junk into the voucher stream; before use,
+  junk in box 1 spoils that voucher (noiseshd cannot open it and leaves
+  it pending for the operator to revoke). They learn nothing of other
+  clients' links: no capability of any link appears where they can read
+  it, which `TestSecondClientCannotTouchFirst` checks. (The rendezvous
+  design this replaced carried the rendezvous stream's write capability
+  in the listener's address, from which every client could read the
+  others' connect boxes and write into the stream another client read.)
+- noiseshd learns of a client only that a voucher it minted was redeemed
+  (the display name is the fixed "noisesh"), and when it dials.
+- Revocation is by the operator; a user cannot revoke a link from their
+  side, but can stop dialing and delete their state.
+- Replicas keep a box one to two weeks: a voucher not redeemed in about a
+  week may expire unread, and a link idle that long with unread boxes may
+  stall (an open problem, see the PR).
+
+Under privilege separation the transport role opens the listener itself
+before its sandbox (there is no socket to inherit); the broker spawns it
+with the entry's `daemon` and `state_dir`, and the connection is relayed
+to the session as a bare stream (section 11.2). Reference:
+`transport/pigeonhole`, `thinclient`, `cmd/noiseshd/pigeonhole.go`.

@@ -39,16 +39,26 @@ type Config struct {
 	Listeners []ListenerSpec `cbor:"3,keyasint"`
 }
 
-// ListenerSpec describes one inherited listener socket.
+// ListenerSpec describes one listener: an inherited socket, or (FD NoFD)
+// one the transport role opens itself from Listen and the options.
 type ListenerSpec struct {
-	// FD is the inherited descriptor number of the listening socket.
+	// FD is the inherited descriptor number of the listening socket, or
+	// NoFD for a transport without one (pigeonhole).
 	FD        int               `cbor:"0,keyasint"`
 	Transport string            `cbor:"1,keyasint"`
 	Protocol  protocol.Instance `cbor:"2,keyasint"`
 	// Framed is true for a multiplexed transport (quic): the relay to the
 	// session frames streams; false is a plain byte relay.
 	Framed bool `cbor:"3,keyasint"`
+	// Listen, Daemon and StateDir are the config entry's, for a listener
+	// the transport role opens itself.
+	Listen   string `cbor:"4,keyasint,omitempty"`
+	Daemon   string `cbor:"5,keyasint,omitempty"`
+	StateDir string `cbor:"6,keyasint,omitempty"`
 }
+
+// NoFD is ListenerSpec.FD when the transport role listens itself.
+const NoFD = -1
 
 // Authorize is the transport's question to the broker after a handshake.
 type Authorize struct {

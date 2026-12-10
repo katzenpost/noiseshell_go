@@ -70,6 +70,7 @@ func main() {
 			Forwarding: forward.Policy{AllowLocal: fwdLocal, AllowRemote: fwdRemote, GatewayPorts: fwdGateway},
 		})
 	}
+	root.AddCommand(pigeonholeCommand(&configPath))
 	if err := root.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
 		os.Exit(cli.ExitFailure)
@@ -141,6 +142,9 @@ func runPrivsep(ctx context.Context, cfg *config.Server, log *slog.Logger, verbo
 	for _, line := range sup.Addrs() {
 		fmt.Fprintln(os.Stderr, line)
 	}
+	for _, line := range startupNotes(cfg) {
+		fmt.Fprintln(os.Stderr, line)
+	}
 	fmt.Fprintf(os.Stderr, "host key: %s %s\n", sup.Fingerprint(), sup.Scheme())
 	return sup.Run(ctx)
 }
@@ -160,6 +164,9 @@ func runInProcess(ctx context.Context, cfg *config.Server, log *slog.Logger) err
 		if line := broker.HostLine(e); line != "" {
 			fmt.Fprintf(os.Stderr, "host line: %s\n", line)
 		}
+	}
+	for _, line := range startupNotes(cfg) {
+		fmt.Fprintln(os.Stderr, line)
 	}
 	fmt.Fprintf(os.Stderr, "host key: %s %s, sessions run as %s\n", broker.Key.Fingerprint(), broker.Key.Scheme(), broker.User())
 	return broker.Serve(ctx)
