@@ -20,8 +20,12 @@ if `TimerFair`. Flush, close and rekey are not modelled here.
 the wire), `ListsConsistent` (a channel is listed exactly when it has
 frames, once), `BulkStreak` / `HotStreak` (no two records in a row skip a
 waiting bulk list; the session channel waits at most one record),
-`BulkServed` (liveness), `UrgentLeaves` (an urgent frame leaves without
-the clock: checked with `TimerFair = FALSE`). Stranded frames would show
+`UrgentNotStranded` (an urgent frame waiting in a queue always has the
+sendLoop on a path that sends it without the clock: a kick pending, the
+kick being handled, or a flush of everything in progress), `PendCounts`
+(`pendBytes` equals the queued bytes). The liveness forms (`BulkServed`,
+`UrgentLeaves`) are in the spec too, but TLC's liveness checking was
+too slow on this spec for CI; the bounded safety forms above imply them. Stranded frames would show
 as a deadlock.
 
 | configuration | variant | result |

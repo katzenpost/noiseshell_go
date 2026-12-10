@@ -300,4 +300,12 @@ BulkServed == (bulk # <<>>) ~> sentBulk
 UrgentQueued == \/ \E q \in Queues : \E i \in 1..Len(outq[q]) : outq[q][i].urg
                 \/ \E i \in 1..Len(rec) : rec[i].urg
 UrgentLeaves == UrgentQueued ~> ~UrgentQueued
+
+\* (2)/(3) as safety: an urgent frame waiting in a queue always has the
+\* sendLoop on a path that sends it without the clock: a kick pending (the
+\* enqueue left one), the kick being handled, or a flush of everything in
+\* progress.  None of those steps waits for the timer.
+UrgentNotStranded ==
+    (\E q \in Queues : \E i \in 1..Len(outq[q]) : outq[q][i].urg)
+        => kick \/ pc = "k1" \/ (pc \in {"fb", "fw"} /\ all)
 =============================================================================

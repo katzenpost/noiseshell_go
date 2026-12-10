@@ -59,5 +59,4 @@ jobs:
       - name: Run TLC
         env:
           TLC_OUT: ${{ runner.temp }}/tlc
-          TLC_FLAGS: -coverage 1
         run: models/run-tlc.sh "$RUNNER_TEMP/tla2tools.jar" "/${{ matrix.config }}"

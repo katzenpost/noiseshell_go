@@ -145,7 +145,15 @@ CloseRead ==
     /\ UNCHANGED <<queued, sseq, acks, wire, outOf, received, newest,
                    violation, lastReported, p1ok>>
 
+\* Quiescent: the sender is done, the wire empty, and the reader waits with
+\* nothing to read (or has closed). A waiting reader with data or a ready
+\* marker is not quiescent: TLC reports that as a deadlock (lost wakeup).
+Quiet == /\ queued = MaxData /\ acks = MaxAcks /\ wire = <<>>
+         /\ \/ rstate = "closed"
+            \/ rstate = "wait" /\ rbuf = 0 /\ ~Ready
+
 Next == SendData \/ SendAck \/ Dispatch \/ ReadStep \/ CloseRead
+        \/ (Quiet /\ UNCHANGED vars)
 
 Spec == Init /\ [][Next]_vars /\ WF_vars(Dispatch) /\ WF_vars(ReadStep)
 
