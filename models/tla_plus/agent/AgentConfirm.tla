@@ -1,7 +1,7 @@
 ---------------------------- MODULE AgentConfirm ----------------------------
 (***************************************************************************)
-(* The confirm prompt of a --confirm key: Store.ask (agent/store.go:426)   *)
-(* and TerminalConfirmer (agent/confirm.go:19).                            *)
+(* The confirm prompt of a --confirm key: Store.ask (agent/store.go:428)   *)
+(* and TerminalConfirmer (agent/confirm.go:27, ttyConfirmer :57).          *)
 (*                                                                         *)
 (* Each request r is one Store.use of a confirm key.  ask starts a         *)
 (* goroutine g[r] that calls the confirmer and sends its answer on a      *)
@@ -18,10 +18,10 @@
 (* the prompt on screen at most once, and the line waits in the tty input  *)
 (* queue (inq) until some read takes it.                                   *)
 (*                                                                         *)
-(* Fixed = FALSE is the code on main.  Fixed = TRUE is the proposed        *)
-(* prompter: it skips a request whose ask has already returned, discards   *)
-(* typeahead (TCIFLUSH) before printing, and its read ends with the        *)
-(* request.                                                                *)
+(* Fixed = TRUE is the code (PR #23); Fixed = FALSE, the code before it,   *)
+(* reproduces the recorded counterexamples. The fixed prompter: it skips a *)
+(* request whose ask has already returned, discards typeahead (TCIFLUSH)   *)
+(* before printing, and its read ends with the request.                    *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 
@@ -51,7 +51,8 @@ Init ==
     /\ ansFor = [r \in Reqs |-> None]
     /\ answered = {}
 
-\* ask: go func() { ch <- confirm(...) }; t := time.NewTimer (store.go:432-436)
+\* ask: ctx with the confirm timeout; go func() { ch <- confirm(ctx, ...) }
+\* (store.go:433-439).  Fire is that timeout.
 Start(r) ==
     /\ st[r] = "idle"
     /\ st' = [st EXCEPT ![r] = "waiting"]
@@ -63,7 +64,7 @@ Fire(r) ==
     /\ fired' = [fired EXCEPT ![r] = TRUE]
     /\ UNCHANGED <<st, g, cm, shown, inq, ch, ansFor, answered>>
 
-\* select (store.go:438); with both cases ready Go picks either.
+\* select (store.go:440); with both cases ready Go picks either.
 Select(r) ==
     /\ st[r] = "waiting"
     /\ \/ /\ ch[r] # None
@@ -72,7 +73,8 @@ Select(r) ==
           /\ st' = [st EXCEPT ![r] = "timedout"]
     /\ UNCHANGED <<fired, g, cm, shown, inq, ch, ansFor, answered>>
 
-\* mu.Lock(); open tty; print the prompt (confirm.go:31-42).
+\* Take the turn (unfixed: a mutex; fixed: a one-slot channel, skipped if
+\* ctx ended); open tty; fixed: discard typeahead; print (confirm.go:59-85).
 Take(r) ==
     /\ g[r] = "wantmu" /\ cm = None
     /\ IF Fixed /\ st[r] # "waiting"
@@ -84,7 +86,7 @@ Take(r) ==
               /\ inq' = IF Fixed THEN <<>> ELSE inq
     /\ UNCHANGED <<st, fired, ch, ansFor, answered>>
 
-\* ReadString returns a line (confirm.go:43); the answer goes on ch.
+\* ReadString returns a line (confirm.go:86); the answer goes on ch.
 Read(r) ==
     /\ g[r] = "reading" /\ inq # <<>>
     /\ ch' = [ch EXCEPT ![r] = IF Head(inq).yes THEN "yes" ELSE "no"]
@@ -94,7 +96,7 @@ Read(r) ==
     /\ g' = [g EXCEPT ![r] = "exit"]
     /\ UNCHANGED <<st, fired, shown, answered>>
 
-\* The read deadline (confirm.go:38) or, fixed, the request's end.
+\* The read deadline or, fixed, the request's end (confirm.go:77-80).
 Deadline(r) ==
     /\ g[r] = "reading" /\ fired[r]
     /\ ch' = [ch EXCEPT ![r] = "err"]
@@ -119,16 +121,17 @@ Spec == Init /\ [][Next]_vars /\ \A r \in Reqs : WF_vars(Step(r))
 
 -----------------------------------------------------------------------------
 \* A use is granted only on a yes typed in answer to that use's own
-\* prompt.  Fails on main: a late answer to a prompt whose read had given
-\* up stays in the tty queue and is read as the answer to the next prompt.
+\* prompt.  Fails with Fixed = FALSE: a late answer to a prompt whose read
+\* had given up stays in the tty queue and is read as the answer to the
+\* next prompt.
 ConsentForThisRequest ==
     \A r \in Reqs : st[r] = "granted" => ansFor[r] = r
 
 \* A prompt is printed only for a request still waiting for its answer.
-\* Fails on main: prompts queue on the confirmer's mutex behind one another
-\* while their requests time out, so the user is asked about uses that can
-\* no longer happen, and a request queued behind another can never be
-\* granted.
+\* Fails with Fixed = FALSE: prompts queue on the confirmer's mutex behind
+\* one another while their requests time out, so the user is asked about
+\* uses that can no longer happen, and a request queued behind another can
+\* never be granted.
 NoStalePrompt ==
     [][\A r \in Reqs : (g[r] = "wantmu" /\ g'[r] = "reading") => st[r] = "waiting"]_vars
 

@@ -1,5 +1,6 @@
 # The Go code models/tla_plus/echo abstracts (see models/README.md).
-# Checked against PR #16 (phase5-echo) at 004cf83.
-checked-against: 004cf834e8e66306af173a4cc462f09654ef371c82460f8039bff345ed4d6701
+# Checked against PR #16 (phase5-echo) at 004cf83; the covered files are
+# unchanged through its head cf063a4 and the integration of all open PRs.
+checked-against: e0c32d0eb9fc96f6b53d7956d96d853021e186c2409f9600314acb27b80307ed
 mux/echo.go
 mux/inbandmux/channel.go

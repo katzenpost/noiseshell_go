@@ -2,14 +2,14 @@
 (***************************************************************************)
 (* The connection master's hand-over at exit: master.Server Serve,         *)
 (* serveOne, done, WaitIdle and Close (master/server.go), as               *)
-(* cmd/noisesh/main.go drives them (:176-232), and the thin client's       *)
+(* cmd/noisesh/main.go drives them (:155-244), and the thin client's       *)
 (* Connect and Run (master/client.go).                                     *)
 (*                                                                         *)
 (* The primary noisesh runs its own session; when it ends it calls         *)
 (* WaitIdle, which returns once Server.active is 0, and then its deferred  *)
 (* ms.Close() closes the listener and c.Close() closes the mux under any   *)
 (* session still running.  The Serve goroutine accepts a connection and    *)
-(* only then increments active (:73-76).  A thin client that has          *)
+(* only then increments active (:86-93).  A thin client that has          *)
 (* connected (queued in the listen backlog, or accepted) is not counted.   *)
 (*                                                                         *)
 (* Abstractions.  The listen backlog is a set; descriptor passing, the     *)
@@ -17,13 +17,14 @@
 (* request".  A session ends at any moment while the mux is open; once the *)
 (* mux is closed it fails.                                                 *)
 (*                                                                         *)
-(* Fixed = TRUE is the proposed hand-over: WaitIdle becomes Drain, which,  *)
-(* under Server.mu, waits for active = 0 and sets closing in the same      *)
-(* critical section; the increment in Serve checks closing under mu and    *)
-(* hangs up without taking the request; the master acknowledges a request  *)
-(* (an "accepted" record) only after counting it; and a thin client whose  *)
-(* connection ends before that acknowledgement falls back to dialling     *)
-(* directly, as it already does for ErrNoMaster.                           *)
+(* Fixed = TRUE is the code (PR #24; FALSE reproduces the counterexample   *)
+(* in the code before it): WaitIdle becomes Drain, which, under Server.mu, *)
+(* waits for active = 0 and sets closing in the same critical section; the *)
+(* increment in Serve checks closing under mu and hangs up without taking  *)
+(* the request; the master acknowledges a request (an "accepted" record)   *)
+(* only after counting it; and a thin client whose connection ends before  *)
+(* that acknowledgement falls back to dialling directly, as it already     *)
+(* does for ErrNoMaster.                                                   *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -55,7 +56,7 @@ Connect(c) ==
     /\ cst' = [cst EXCEPT ![c] = IF lopen THEN "queued" ELSE "fellback"]
     /\ UNCHANGED <<active, closing, lopen, acc, cur, main, muxOpen>>
 
-\* s.l.AcceptUnix() (server.go:67).
+\* s.l.AcceptUnix() (server.go:72).
 Accept ==
     /\ acc = "accept" /\ lopen
     /\ \E c \in Clients :
@@ -65,7 +66,7 @@ Accept ==
     /\ acc' = "inc"
     /\ UNCHANGED <<active, closing, lopen, main, muxOpen>>
 
-\* s.mu.Lock(); s.active++ (server.go:74-76); go serveOne.
+\* s.mu.Lock(); s.active++ (server.go:86-93); go serveOne.
 Inc ==
     /\ acc = "inc"
     /\ IF Fixed /\ closing
@@ -84,13 +85,13 @@ SessionEnds(c) ==
     /\ active' = active - 1
     /\ UNCHANGED <<closing, lopen, acc, cur, main, muxOpen>>
 
-\* The primary's session.Run returns; waitMaster() (main.go:229).
+\* The primary's session.Run returns; waitMaster() (main.go:243).
 PrimaryEnds ==
     /\ main = "session"
     /\ main' = "wait"
     /\ UNCHANGED <<cst, active, closing, lopen, acc, cur, muxOpen>>
 
-\* WaitIdle returns when active = 0 (server.go:96-108).  Fixed: Drain sets
+\* WaitIdle returns when active = 0.  Fixed: Drain (server.go:117-133) sets
 \* closing in the same critical section.
 Waited ==
     /\ main = "wait" /\ active = 0
@@ -98,8 +99,8 @@ Waited ==
     /\ main' = "closems"
     /\ UNCHANGED <<cst, active, lopen, acc, cur, muxOpen>>
 
-\* Deferred ms.Close() (main.go:188): the listener closes; connections in
-\* the backlog are reset.  On main the thin client reports "connection
+\* Deferred ms.Close() (main.go:205): the listener closes; connections in
+\* the backlog are reset.  Unfixed, the thin client reports "connection
 \* lost"; fixed, it saw no acknowledgement and falls back.
 CloseMs ==
     /\ main = "closems"
@@ -110,7 +111,7 @@ CloseMs ==
     /\ main' = "closemux"
     /\ UNCHANGED <<active, closing, acc, cur, muxOpen>>
 
-\* Deferred c.Close() (main.go:169): the mux closes under any session.
+\* Deferred c.Close() (main.go:185): the mux closes under any session.
 CloseMux ==
     /\ main = "closemux"
     /\ muxOpen' = FALSE

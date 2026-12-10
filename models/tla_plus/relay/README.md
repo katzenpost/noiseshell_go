@@ -20,10 +20,10 @@ reader is blocked on has been failed (or finished by the peer).
 
 | configuration | code | result |
 |---|---|---|
-| RelayFail | main | **violation FailedReachesAll** |
-| RelayFailFixed | PR #25 | ok |
+| RelayFail | PR #25 (`Fixed = TRUE`) | ok |
+| (removed) RelayFail, `Fixed = FALSE` | before PR #25 | **violation FailedReachesAll** |
 
-**Finding (real, narrow race; a leak in a long-lived process).** Trace:
+**Finding (real, narrow race; a leak in a long-lived process; fixed by PR #25, reproduces with `Fixed = FALSE`).** Trace:
 `fail` closes `c.closed` and runs its loop over the streams registered so
 far; the transport's accept loop, not yet stopped (it is stopped by
 `real.Close()` from another goroutine, bridge.go:49-55), gets a real

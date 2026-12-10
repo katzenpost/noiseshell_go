@@ -1,4 +1,6 @@
 # The Go code models/tla_plus/inbandmux abstracts (see models/README.md).
-# Checked against the coalescer of PR #14 (phase5-interactive-v2).
-checked-against: 2eb55129ee84ab6d1372e7e7fc431ab1fd58290f270ce8963731c79937ccf422
+# Checked against the coalescer of PR #14 (phase5-interactive-v2); PR #16
+# adds to mux.go only the echo_ack dispatch and the queued-bytes count,
+# which models/tla_plus/echo describes; the coalescer is unchanged.
+checked-against: e0c32d0eb9fc96f6b53d7956d96d853021e186c2409f9600314acb27b80307ed
 mux/inbandmux/mux.go

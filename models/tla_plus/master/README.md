@@ -6,7 +6,7 @@
 `Server.WaitIdle` (returns once `active` is 0), then the deferred
 `ms.Close()` (listener closed, backlog reset) and `c.Close()` (the mux
 closed under any session still running); `Serve`'s accept loop, which
-increments `active` only *after* `AcceptUnix` returns (server.go:67-76);
+increments `active` only *after* `AcceptUnix` returns (server.go:72-93);
 `serveOne`'s session; thin clients connecting (`master.Connect`) and
 running (`Client.Run`).
 
@@ -20,10 +20,10 @@ the master happened to be exiting. `NoSessionCutOff`.
 
 | configuration | code | result |
 |---|---|---|
-| MasterIdle | main | **violation NoSpuriousFailure** |
-| MasterIdleFixed | PR #24 | ok |
+| MasterIdle | PR #24 (`Fixed = TRUE`) | ok |
+| (removed) MasterIdle, `Fixed = FALSE` | before PR #24 | **violation NoSpuriousFailure** |
 
-**Finding (real, narrow race).** A thin client that connects while the
+**Finding (real, narrow race; fixed by PR #24, reproduces with `Fixed = FALSE`).** A thin client that connects while the
 primary's session is ending fails with "master: connection lost" instead
 of running. Trace: c2 connects (queued in the backlog, not yet accepted,
 so `active` is still 0); the primary's session ends; `WaitIdle` sees

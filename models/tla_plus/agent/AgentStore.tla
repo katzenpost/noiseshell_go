@@ -14,7 +14,7 @@
 (* may expire any created identity at any moment.  A critical section      *)
 (* that cannot block inside (Lock ... Unlock with no wait in between) is   *)
 (* one atomic step guarded by mu = None; admit, which takes an RWMutex     *)
-(* read lock while holding mu (store.go:313), is split so that the wait    *)
+(* read lock while holding mu (store.go:315), is split so that the wait    *)
 (* is visible.  sync.RWMutex is modelled with Go's writer preference: a    *)
 (* writer that has announced itself (wq) blocks new readers.               *)
 (***************************************************************************)
@@ -95,7 +95,7 @@ Init ==
     /\ outcome = [p \in Ops |-> "none"]
 
 -----------------------------------------------------------------------------
-(* identity.wipe (store.go:363) over towipe[p], one identity at a time.    *)
+(* identity.wipe (store.go:365) over towipe[p], one identity at a time.    *)
 (* W1: ops.Lock announces the writer; W2: it waits for the readers; W3:    *)
 (* zero, ops.Unlock.                                                       *)
 
@@ -134,7 +134,7 @@ W3(p) ==
 Wipe(p) == W1(p) \/ W2(p) \/ W3(p)
 
 -----------------------------------------------------------------------------
-(* One DH or Decapsulate: Store.use (store.go:284) and admit (:308).       *)
+(* One DH or Decapsulate: Store.use (store.go:286) and admit (:310).       *)
 
 OpStart(p) ==
     /\ pc[p] = "start"
@@ -143,7 +143,7 @@ OpStart(p) ==
     /\ UNCHANGED <<mu, map, expired, locked, conf, created, readers, wq, wr,
                    wiped, held, towipe, cur, ret, nextGen, closed, outcome>>
 
-\* s.mu.Lock() in admit (store.go:309); first or second (confirmed) admit.
+\* s.mu.Lock() in admit (store.go:311); first or second (confirmed) admit.
 Acquire(p) ==
     /\ pc[p] \in {"a1", "a2"}
     /\ mu = None
@@ -153,7 +153,7 @@ Acquire(p) ==
                    wiped, target, held, towipe, cur, ret, nextGen, closed,
                    outcome>>
 
-\* reapLocked and checkLocked under mu (store.go:310-312).  The first
+\* reapLocked and checkLocked under mu (store.go:312-314).  The first
 \* admit of a confirm key releases mu without the read lock; the second
 \* admit insists on the same identity object (want).
 Check(p) ==
@@ -181,7 +181,7 @@ Check(p) ==
     /\ UNCHANGED <<expired, locked, conf, created, readers, wq, wr, wiped,
                    target, cur, nextGen, closed>>
 
-\* id.ops.RLock() while still holding s.mu (store.go:313), then Unlock;
+\* id.ops.RLock() while still holding s.mu (store.go:315), then Unlock;
 \* wipeAll(expired) then runs while this operation holds its read lock.
 RLockUnderMu(p) ==
     /\ pc[p] = "rl"
@@ -193,7 +193,7 @@ RLockUnderMu(p) ==
     /\ UNCHANGED <<map, expired, locked, conf, created, wq, wr, wiped, target,
                    held, towipe, cur, nextGen, closed, outcome>>
 
-\* s.ask (store.go:426): yes, or no / error / timeout.
+\* s.ask (store.go:428): yes, or no / error / timeout.
 Ask(p) ==
     /\ pc[p] = "ask"
     /\ \/ pc' = [pc EXCEPT ![p] = "a2"] /\ UNCHANGED outcome
@@ -202,7 +202,7 @@ Ask(p) ==
     /\ UNCHANGED <<mu, map, expired, locked, conf, created, readers, wq, wr,
                    wiped, target, held, towipe, cur, ret, nextGen, closed>>
 
-\* The backend call, then defer id.ops.RUnlock() (store.go:255-260).
+\* The backend call, then defer id.ops.RUnlock() (store.go:257-262).
 Backend(p) ==
     /\ pc[p] = "backend"
     /\ readers' = [readers EXCEPT ![held[p]] = @ \ {p}]
@@ -219,7 +219,7 @@ OpStep(p) ==
 (* The store's mutators, each run once by some connection or the server.   *)
 (* Each is mu.Lock ... mu.Unlock with no wait inside, then wipes.           *)
 
-\* Add (store.go:129-135): replace map[f], wipe the old identity.
+\* Add (store.go:131-137): replace map[f], wipe the old identity.
 Add ==
     /\ pc["add"] = "start" /\ mu = None
     /\ \/ \E f \in FPs :
@@ -237,7 +237,7 @@ Add ==
     /\ UNCHANGED <<mu, expired, locked, conf, readers, wq, wr, wiped, target,
                    held, cur, ret, closed, outcome>>
 
-\* Remove (store.go:158).
+\* Remove (store.go:160).
 Remove ==
     /\ pc["remove"] = "start" /\ mu = None
     /\ \E f \in FPs :
@@ -248,7 +248,7 @@ Remove ==
     /\ UNCHANGED <<mu, expired, locked, conf, created, readers, wq, wr, wiped,
                    target, held, cur, ret, nextGen, closed, outcome>>
 
-\* Reap on the server's timer (store.go:350).
+\* Reap on the server's timer (store.go:352).
 Reap ==
     /\ pc["reap"] = "start" /\ mu = None
     /\ map' = Reaped(map)
@@ -257,7 +257,7 @@ Reap ==
     /\ UNCHANGED <<mu, expired, locked, conf, created, readers, wq, wr, wiped,
                    target, held, cur, ret, nextGen, closed, outcome>>
 
-\* Serve's deferred s.store.Close() = RemoveAll (server.go:52, store.go:172).
+\* Serve's deferred s.store.Close() = RemoveAll (server.go:52, store.go:174).
 \* Serve does not wait for its connection goroutines, so they run on.
 Close ==
     /\ pc["close"] = "start" /\ mu = None
@@ -275,7 +275,7 @@ Closed ==
     /\ UNCHANGED <<mu, map, expired, locked, conf, created, readers, wq, wr,
                    wiped, target, held, towipe, cur, ret, nextGen, outcome>>
 
-\* Lock (store.go:185); Unlock adds nothing to the interleavings here.
+\* Lock (store.go:187); Unlock adds nothing to the interleavings here.
 LockStore ==
     /\ pc["lock"] = "start" /\ mu = None
     /\ locked' = TRUE

@@ -5,7 +5,7 @@
 **Modelled.** `Store.mu`; each identity's operation lock `identity.ops`
 (a `sync.RWMutex`, with Go's writer preference: an announced writer blocks
 new readers); `use`/`admit` including the read lock taken *while holding*
-`Store.mu` (store.go:313) and the reap inside every admit, whose wipes run
+`Store.mu` (store.go:315) and the reap inside every admit, whose wipes run
 while the operation holds its own read lock; the confirm re-check (the
 second admit insists on the same identity object); `Add` replacing a
 fingerprint's identity; `Remove`; the timer's `Reap`; `Lock`; and
@@ -54,18 +54,22 @@ only for a request still waiting), `AllSettle`.
 
 | configuration | code | result |
 |---|---|---|
-| AgentConfirm | main | **violation ConsentForThisRequest** |
-| AgentConfirmStale | main | **violation NoStalePrompt** |
-| AgentConfirmFixed | PR #23 | ok (3 requests) |
+| AgentConfirm | PR #23 (`Fixed = TRUE`) | ok (3 requests) |
+| (removed) AgentConfirm, `Fixed = FALSE` | before PR #23 | **violation ConsentForThisRequest** |
+| (removed) AgentConfirmStale, `Fixed = FALSE` | before PR #23 | **violation NoStalePrompt** |
 
-**Finding 1 (security), ConsentForThisRequest.** Trace: r1 and r2 start;
+The two counterexamples below are in the code before PR #23 and reproduce
+with `Fixed = FALSE`; the configurations that recorded them were flipped
+when the fix landed.
+
+**Finding 1 (security, fixed), ConsentForThisRequest.** Trace: r1 and r2 start;
 r1's timer fires (store gives up); r1 prints its prompt (confirm.go:42);
 r1's read deadline passes (:43); the user, back at the terminal, types
 `yes` to the prompt still on screen — the line waits in the tty queue; r2
 prints its prompt and its `ReadString` returns the queued `yes`; r2 is
 granted (store.go:440). r2 may be another destination.
 
-**Finding 2 (liveness), NoStalePrompt.** Trace: r1 and r2 start; r2's
+**Finding 2 (liveness, fixed), NoStalePrompt.** Trace: r1 and r2 start; r2's
 timer fires and `ask` returns ErrConfirm; r2's goroutine then takes the
 mutex and prints a prompt for a use that can no longer happen. Since each
 queued prompt holds the terminal for up to ConfirmTimeout, a request
