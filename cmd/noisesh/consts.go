@@ -15,7 +15,7 @@ const (
 	defaultPolicy = "ask"
 
 	// identityPrefix is the default key file name prefix in
-	// $XDG_DATA_HOME/noisesh/keys: id_<scheme in lower case>, as
+	// ~/.noisesh/keys: id_<scheme in lower case>, as
 	// noisesh-keygen writes it.
 	identityPrefix = "id_"
 

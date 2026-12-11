@@ -92,19 +92,18 @@ var (
 
 // fixture is one running noiseshd and a client configuration that reaches it.
 type fixture struct {
-	t         *testing.T
-	transport string
-	proto     protoSpec
-	serverCfg string // XDG_CONFIG_HOME of the server
-	clientCfg string // XDG_CONFIG_HOME of the client
-	clientDat string // XDG_DATA_HOME of the client
-	address   string // host:port the client dials
-	hostLine  string
-	user      string
-	proxy     *sockstest.Server
-	daemon    *exec.Cmd
-	daemonErr bytes.Buffer
-	logMu     sync.Mutex
+	t          *testing.T
+	transport  string
+	proto      protoSpec
+	serverHome string // NOISESH_HOME of the server
+	clientHome string // NOISESH_HOME of the client
+	address    string // host:port the client dials
+	hostLine   string
+	user       string
+	proxy      *sockstest.Server
+	daemon     *exec.Cmd
+	daemonErr  bytes.Buffer
+	logMu      sync.Mutex
 	// noPrivsep runs the daemon with every role in one process; the
 	// default is the privilege-separated daemon (PLAN section 4).
 	noPrivsep bool
@@ -131,11 +130,11 @@ func localUser(t *testing.T) string {
 	return u.Username
 }
 
-// keygen runs noisesh-keygen with the given XDG config and data homes.
-func keygen(t *testing.T, cfgHome, dataHome string, args ...string) string {
+// keygen runs noisesh-keygen with the given noisesh home.
+func keygen(t *testing.T, home string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command(bins.keygen, args...)
-	cmd.Env = xdgEnv(cfgHome, dataHome)
+	cmd.Env = homeEnv(home)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("noisesh-keygen %v: %v\n%s", args, err, out)
@@ -144,19 +143,19 @@ func keygen(t *testing.T, cfgHome, dataHome string, args ...string) string {
 }
 
 // keygenStdin is keygen with stdin.
-func keygenStdin(t *testing.T, cfgHome, dataHome, stdin string, args ...string) {
+func keygenStdin(t *testing.T, home, stdin string, args ...string) {
 	t.Helper()
 	cmd := exec.Command(bins.keygen, args...)
-	cmd.Env = xdgEnv(cfgHome, dataHome)
+	cmd.Env = homeEnv(home)
 	cmd.Stdin = strings.NewReader(stdin)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("noisesh-keygen %v: %v\n%s", args, err, out)
 	}
 }
 
-// xdgEnv is a minimal environment with the XDG homes set.
-func xdgEnv(cfgHome, dataHome string) []string {
-	env := []string{"XDG_CONFIG_HOME=" + cfgHome, "XDG_DATA_HOME=" + dataHome, "SHELL=/bin/sh"}
+// homeEnv is a minimal environment with NOISESH_HOME set.
+func homeEnv(home string) []string {
+	env := []string{config.EnvHome + "=" + home, "SHELL=/bin/sh"}
 	if runtimeDir != "" {
 		env = append(env, "XDG_RUNTIME_DIR="+runtimeDir)
 	}
@@ -214,36 +213,35 @@ func setupServer(t *testing.T, o startOptions, extraToml string) (*fixture, stri
 	}
 	root := t.TempDir()
 	f := &fixture{
-		t:         t,
-		transport: transportName,
-		proto:     proto,
-		noPrivsep: noPrivsep,
-		serverCfg: filepath.Join(root, "server-config"),
-		clientCfg: filepath.Join(root, "client-config"),
-		clientDat: filepath.Join(root, "client-data"),
-		user:      localUser(t),
-		fileRoot:  filepath.Join(root, "file-root"),
+		t:          t,
+		transport:  transportName,
+		proto:      proto,
+		noPrivsep:  noPrivsep,
+		serverHome: filepath.Join(root, "server-home"),
+		clientHome: filepath.Join(root, "client-home"),
+		user:       localUser(t),
+		fileRoot:   filepath.Join(root, "file-root"),
 	}
 	if err := os.MkdirAll(f.fileRoot, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	serverDir := filepath.Join(f.serverCfg, config.AppDir)
+	serverDir := f.serverHome
 	if err := os.MkdirAll(serverDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	// Host key and protocol file.
 	hostKey := filepath.Join(serverDir, config.HostKeyFile)
-	keygen(t, f.serverCfg, root, append([]string{"key", "new", "--kind", proto.keyKind, "--scheme", proto.scheme, "--out", hostKey, "--no-passphrase"}, fastKDF...)...)
+	keygen(t, f.serverHome, append([]string{"key", "new", "--kind", proto.keyKind, "--scheme", proto.scheme, "--out", hostKey, "--no-passphrase"}, fastKDF...)...)
 	protoArgs := []string{"protocol", "new", "--kind", proto.kind, "--name", protoName, "--out", filepath.Join(serverDir, protoName+config.ProtocolFileSuffix)}
 	if proto.kind == "noise" {
 		protoArgs = append(protoArgs, "--nike", proto.scheme)
 	} else {
 		protoArgs = append(protoArgs, "--kem", proto.scheme)
 	}
-	keygen(t, f.serverCfg, root, protoArgs...)
+	keygen(t, f.serverHome, protoArgs...)
 	// Client identity, authorized on the server.
-	idPath := filepath.Join(f.clientDat, config.AppDir, config.KeysDir, "id_"+strings.ToLower(proto.scheme))
-	keygen(t, f.clientCfg, f.clientDat, append([]string{"key", "new", "--kind", proto.keyKind, "--scheme", proto.scheme, "--out", idPath, "--no-passphrase"}, fastKDF...)...)
+	idPath := filepath.Join(f.clientHome, config.KeysDir, "id_"+strings.ToLower(proto.scheme))
+	keygen(t, f.clientHome, append([]string{"key", "new", "--kind", proto.keyKind, "--scheme", proto.scheme, "--out", idPath, "--no-passphrase"}, fastKDF...)...)
 	f.authorize(idPath + keyfile.PublicSuffix)
 
 	// Listener and, for socks, the proxy in front of a tcp listener.
@@ -274,15 +272,15 @@ func (f *fixture) setupClient() {
 	t := f.t
 	t.Helper()
 	if len(f.hostLine) > maxArgLen {
-		keygenStdin(t, f.clientCfg, f.clientDat, f.hostLine, "host", "add", "-", "--name", protoName)
+		keygenStdin(t, f.clientHome, f.hostLine, "host", "add", "-", "--name", protoName)
 	} else {
-		keygen(t, f.clientCfg, f.clientDat, "host", "add", f.hostLine, "--name", protoName)
+		keygen(t, f.clientHome, "host", "add", f.hostLine, "--name", protoName)
 	}
 	clientToml := fmt.Sprintf("[defaults]\nprotocol = %q\n\n[[host]]\nname = %q\naddress = %q\ntransport = %q\nprotocol = %q\n", protoName, hostName, f.address, f.transport, protoName)
 	if f.proxy != nil {
 		clientToml += fmt.Sprintf("proxy = %q\n", f.proxy.URL())
 	}
-	if err := os.WriteFile(filepath.Join(f.clientCfg, config.AppDir, config.ClientConfigFile), []byte(clientToml), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(f.clientHome, config.ClientConfigFile), []byte(clientToml), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -298,7 +296,7 @@ func (f *fixture) authorize(pubPath string) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	path := filepath.Join(f.serverCfg, config.AppDir, config.AuthorizedFile)
+	path := filepath.Join(f.serverHome, config.AuthorizedFile)
 	a, err := config.LoadAuthorized(path)
 	if err != nil {
 		f.t.Fatal(err)
@@ -318,7 +316,7 @@ func (f *fixture) startDaemon(cfgPath string) {
 		args = append(args, "--no-privsep")
 	}
 	cmd := exec.CommandContext(ctx, bins.noiseshd, args...)
-	cmd.Env = xdgEnv(f.serverCfg, filepath.Dir(f.serverCfg))
+	cmd.Env = homeEnv(f.serverHome)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		f.t.Fatal(err)
@@ -415,7 +413,7 @@ func (f *fixture) run(stdin io.Reader, extraEnv []string, prog string, args ...s
 	ctx, cancel := context.WithTimeout(context.Background(), cmdTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, prog, args...)
-	cmd.Env = append(xdgEnv(f.clientCfg, f.clientDat), extraEnv...)
+	cmd.Env = append(homeEnv(f.clientHome), extraEnv...)
 	cmd.Stdin = stdin
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -489,7 +487,7 @@ func (f *fixture) runDaemon(cfgPath string, timeout time.Duration, extraEnv ...s
 		args = append(args, "--no-privsep")
 	}
 	cmd := exec.CommandContext(ctx, bins.noiseshd, args...)
-	cmd.Env = append(xdgEnv(f.serverCfg, filepath.Dir(f.serverCfg)), extraEnv...)
+	cmd.Env = append(homeEnv(f.serverHome), extraEnv...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	err := cmd.Run()

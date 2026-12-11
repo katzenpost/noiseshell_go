@@ -6,7 +6,7 @@ exists (`-o IdentityAgent=none` opts out):
 
 ```sh
 eval "$(noisesh-agent)"                      # starts it in the background; sets NOISESH_AUTH_SOCK, NOISESH_AGENT_PID
-noisesh-agent add ~/.local/share/noisesh/keys/id_x25519 \
+noisesh-agent add ~/.noisesh/keys/id_x25519 \
   --host 127.0.0.1:7447 --lifetime 1h
 noisesh-agent list
 noisesh local uname -a                       # the handshake's DH runs in the agent

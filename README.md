@@ -54,9 +54,9 @@ noiseshd --config /tmp/srv/noiseshd.toml &
 noisesh-keygen key new --kind kem --scheme MLKEM768-X25519 --no-passphrase
 noiseshd host-line --config /tmp/srv/noiseshd.toml | noisesh-keygen host add - --name pq
 { printf '[[key]]\nscheme = "MLKEM768-X25519"\nkey = "'
-  noisesh-keygen key pub ~/.local/share/noisesh/keys/id_mlkem768-x25519 | grep -v -- ----- | tr -d '\n'
-  printf '"\n'; } >> ~/.config/noisesh/authorized.toml
-printf '[[host]]\nname = "local"\naddress = "127.0.0.1:7447"\nprotocol = "pq"\n' >> ~/.config/noisesh/config.toml
+  noisesh-keygen key pub ~/.noisesh/keys/id_mlkem768-x25519 | grep -v -- ----- | tr -d '\n'
+  printf '"\n'; } >> ~/.noisesh/authorized.toml
+printf '[[host]]\nname = "local"\naddress = "127.0.0.1:7447"\nprotocol = "pq"\n' >> ~/.noisesh/config.toml
 
 noisesh local uname -a
 noisesh local                                    # a shell on a pty
@@ -65,7 +65,7 @@ rsync -e noisesh -a ./docs/ local:/tmp/docs-copy/
 ```
 
 An unprivileged server serves only its own account and reads that
-account's `~/.config/noisesh/authorized.toml`. More to try:
+account's `~/.noisesh/authorized.toml`. More to try:
 [port forwarding](docs/spec/README.md#52-direct_tcp-and-forwarded_tcp)
 (`noisesh -N -L 8080:localhost:80 local`), the
 [agent](docs/agent.md) and `GIT_SSH_COMMAND=noisesh git clone ...`.

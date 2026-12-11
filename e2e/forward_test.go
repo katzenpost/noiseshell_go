@@ -121,7 +121,7 @@ func (f *fixture) startForwarding(args ...string) (stop func(), out *bytes.Buffe
 	f.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, bins.noisesh, append([]string{"-N", "-o", "ControlMaster=no"}, args...)...)
-	cmd.Env = xdgEnv(f.clientCfg, f.clientDat)
+	cmd.Env = homeEnv(f.clientHome)
 	out = &bytes.Buffer{}
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {

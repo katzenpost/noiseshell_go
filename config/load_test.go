@@ -126,14 +126,13 @@ func TestUnknownKeyHasLineNumber(t *testing.T) {
 	}
 }
 
-func TestXDGDirs(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", "/tmp/xc")
-	t.Setenv("XDG_DATA_HOME", "/tmp/xd")
+func TestDirs(t *testing.T) {
+	t.Setenv(EnvHome, "/tmp/nh")
 	t.Setenv("XDG_RUNTIME_DIR", "/tmp/xr")
 	for _, c := range []struct {
 		f    func() (string, error)
 		want string
-	}{{ConfigDir, "/tmp/xc/noisesh"}, {DataDir, "/tmp/xd/noisesh"}, {RuntimeDir, "/tmp/xr/noisesh"}} {
+	}{{Dir, "/tmp/nh"}, {RuntimeDir, "/tmp/xr/noisesh"}} {
 		got, err := c.f()
 		if err != nil || got != c.want {
 			t.Fatalf("got %q, %v; want %q", got, err, c.want)
@@ -143,10 +142,13 @@ func TestXDGDirs(t *testing.T) {
 	if _, err := RuntimeDir(); err == nil {
 		t.Fatal("unset runtime dir must error")
 	}
-	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv(EnvHome, "")
 	t.Setenv("HOME", "/home/x")
-	if got, _ := ConfigDir(); got != "/home/x/.config/noisesh" {
+	if got, _ := Dir(); got != "/home/x/.noisesh" {
 		t.Fatalf("fallback %q", got)
+	}
+	if got := UserAuthorizedPath("/home/x"); got != "/home/x/.noisesh/authorized.toml" {
+		t.Fatalf("authorized %q", got)
 	}
 }
 

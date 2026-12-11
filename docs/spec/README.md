@@ -779,7 +779,7 @@ All TOML, strictly decoded (unknown keys are errors). Keys are base64
 (standard alphabet, padded) of the raw public key bytes; `scheme` is the
 canonical hpqc name. Reference: `config`.
 
-`$XDG_CONFIG_HOME/noisesh/known_hosts.toml`, the client's pinned host
+`~/.noisesh/known_hosts.toml`, the client's pinned host
 keys, one entry per dialed address (the `[[host]]` entry's `address`,
 `host:port`):
 
@@ -807,12 +807,11 @@ comment = "laptop"  # optional
 Which file decides for the account `<user>` depends on how the server
 runs. A privileged `noiseshd` reads, in this order and the first one that
 exists wins: the operator's `/etc/noisesh/authorized.d/<user>.toml`, else
-the user's own `<home>/.config/noisesh/authorized.toml` (the XDG default
-path; the server cannot see the user's environment and honours nothing
-else). An unprivileged `noiseshd` serves only the account it runs as and
-reads that account's `$XDG_CONFIG_HOME/noisesh/authorized.toml`. In every
-case the file is read with sshd's strict modes: the file and the directory
-holding it must be owned by the account or by root and be neither group
+the user's own `<home>/.noisesh/authorized.toml` (the server cannot
+see the user's environment and honours nothing else). An unprivileged
+`noiseshd` serves only the account it runs as and reads that account's
+`$NOISESH_HOME/authorized.toml` (default `~/.noisesh`). In every case the file is read with sshd's
+strict modes: the file and the directory holding it must be owned by the account or by root and be neither group
 nor world writable, and the file must be a regular file; otherwise the
 file is ignored and the login refused. `<user>` must be a plain file name
 (no path separator, not starting with a dot) or it is treated as an
@@ -993,10 +992,10 @@ relay.
 
 A privileged `noiseshd` serves every account and reads, first match wins,
 `/etc/noisesh/authorized.d/<user>.toml` (the operator's) else
-`<home>/.config/noisesh/authorized.toml` (the user's own, the XDG default;
+`<home>/.noisesh/authorized.toml` (the user's own;
 the server cannot see the user's environment and honours nothing else). An
 unprivileged `noiseshd` serves only the account it runs as and reads that
-account's `$XDG_CONFIG_HOME/noisesh/authorized.toml` (section 9). Every
+account's `$NOISESH_HOME/authorized.toml` (section 9). Every
 file is read with sshd-style strict modes: the file and its directory must
 be owned by the account or root and be neither group nor world writable,
 and the file must be a regular file; otherwise it is ignored and the login
@@ -1269,7 +1268,7 @@ address      = "pigeonhole:hidden"     # the link's label, any name
 transport    = "pigeonhole"
 daemon       = "/var/run/kpclientd.sock"
 state_dir    = "/home/d/.local/state/noisesh/pigeonhole"   # absolute
-voucher_file = "~/.config/noisesh/hidden.voucher"          # the code the operator sent
+voucher_file = "~/.noisesh/hidden.voucher"          # the code the operator sent
 
 [[listener]]
 transport = "pigeonhole"

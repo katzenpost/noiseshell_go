@@ -67,7 +67,7 @@ func TestGitClone(t *testing.T) {
 		t.Helper()
 		cmd := exec.Command(git, args...)
 		cmd.Dir = dir
-		cmd.Env = append(xdgEnv(f.clientCfg, f.clientDat), gitEnv...)
+		cmd.Env = append(homeEnv(f.clientHome), gitEnv...)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
@@ -87,7 +87,7 @@ func TestGitClone(t *testing.T) {
 	clone := filepath.Join(root, "clone")
 	url := "ssh://" + f.dest() + ":" + f.port() + bare
 	cmd := exec.Command(git, "-c", "protocol.version=2", "clone", "-q", url, clone)
-	cmd.Env = append(xdgEnv(f.clientCfg, f.clientDat), gitEnv...)
+	cmd.Env = append(homeEnv(f.clientHome), gitEnv...)
 	cmd.Env = append(cmd.Env, "GIT_SSH_COMMAND="+wrapper)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git clone: %v\n%s", err, out)
@@ -110,14 +110,14 @@ func TestGitClone(t *testing.T) {
 	// Push back through the same path.
 	os.WriteFile(filepath.Join(clone, "second"), []byte("2\n"), 0o644)
 	cmd = exec.Command(git, "-c", "protocol.version=2", "add", "second")
-	cmd.Dir, cmd.Env = clone, append(xdgEnv(f.clientCfg, f.clientDat), gitEnv...)
+	cmd.Dir, cmd.Env = clone, append(homeEnv(f.clientHome), gitEnv...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatal(string(out))
 	}
 	for _, args := range [][]string{{"commit", "-q", "-m", "second"}, {"push", "-q", "origin", "HEAD:main"}} {
 		cmd = exec.Command(git, args...)
 		cmd.Dir = clone
-		cmd.Env = append(xdgEnv(f.clientCfg, f.clientDat), gitEnv...)
+		cmd.Env = append(homeEnv(f.clientHome), gitEnv...)
 		cmd.Env = append(cmd.Env, "GIT_SSH_COMMAND="+wrapper)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -125,7 +125,7 @@ func TestGitClone(t *testing.T) {
 	}
 	cmd = exec.Command(git, "log", "--oneline", "main")
 	cmd.Dir = bare
-	cmd.Env = append(xdgEnv(f.clientCfg, f.clientDat), gitEnv...)
+	cmd.Env = append(homeEnv(f.clientHome), gitEnv...)
 	out, _ := cmd.Output()
 	if !strings.Contains(string(out), "second") {
 		t.Fatalf("push did not land:\n%s", out)

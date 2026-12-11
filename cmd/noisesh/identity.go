@@ -19,7 +19,7 @@ import (
 )
 
 var (
-	errNoIdentity    = errors.New("no identity key: pass -i, set identity in the [[host]] entry, or create $XDG_DATA_HOME/noisesh/keys/id_<scheme> with noisesh-keygen key new")
+	errNoIdentity    = errors.New("no identity key: pass -i, set identity in the [[host]] entry, or create ~/.noisesh/keys/id_<scheme> with noisesh-keygen key new")
 	errNoTerminal    = errors.New("identity key needs a passphrase and there is no terminal to ask on")
 	errIdentityMatch = errors.New("no identity key matches the protocol's scheme")
 )
@@ -31,7 +31,7 @@ func identityPaths(explicit []string, hostIdentity, scheme string) ([]string, er
 	if len(explicit) > 0 {
 		return explicit, nil
 	}
-	data, err := config.DataDir()
+	data, err := config.Dir()
 	if err != nil {
 		return nil, err
 	}

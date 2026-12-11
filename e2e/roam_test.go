@@ -59,7 +59,7 @@ func TestLastContactBanner(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), cmdTimeout+time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bins.noisesh, "-o", "ControlMaster=no", f.dest())
-	cmd.Env = append(xdgEnv(f.clientCfg, f.clientDat), "TERM=xterm")
+	cmd.Env = append(homeEnv(f.clientHome), "TERM=xterm")
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)

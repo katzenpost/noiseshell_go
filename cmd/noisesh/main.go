@@ -40,7 +40,7 @@ flag subset that rsync, git, scp and sftp rely on. Flags are getopt-style:
 clustered (-vvT), values attached (-p2222) or detached (-p 2222), parsing
 stops at the destination and everything after it is the remote command.
 
-The destination names a [[host]] entry of $XDG_CONFIG_HOME/noisesh/config.toml
+The destination names a [[host]] entry of ~/.noisesh/config.toml
 or is a literal host[:port]; -p replaces the port. Acted on: -l -p -i -o
 SendEnv= -o StrictHostKeyChecking= -T -q -v -G -N -n -F. Other ssh flags
 are accepted and ignored with a warning under -v.
@@ -55,7 +55,7 @@ experimental at once.
 )
 
 var (
-	errNoProtocol = errors.New("no protocol for this host: add a [[host]] entry with protocol = \"<name>\" or set [defaults] protocol, where <name>.toml is in $XDG_CONFIG_HOME/noisesh/protocols")
+	errNoProtocol = errors.New("no protocol for this host: add a [[host]] entry with protocol = \"<name>\" or set [defaults] protocol, where <name>.toml is in ~/.noisesh/protocols")
 	errNotYet     = errors.New("not implemented in this phase")
 )
 
