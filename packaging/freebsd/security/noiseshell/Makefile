@@ -1,6 +1,5 @@
 PORTNAME=	noiseshell
 PORTVERSION=	0.0.0.20261211
-PORTREVISION=	0
 CATEGORIES=	security net
 
 MAINTAINER=	ports@FreeBSD.org
