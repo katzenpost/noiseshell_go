@@ -164,8 +164,11 @@ func confirmHostKey() func(address, scheme, fingerprint string) (bool, error) {
 		fmt.Fprintf(tty, promptHostKey, address, scheme, fingerprint)
 		// The words and identicon to compare with the server's
 		// noiseshd fingerprint.
-		if show, err := fpvisual.Show(fingerprint, scheme, fpvisual.UseColour(tty)); err == nil {
-			fmt.Fprint(tty, show)
+		if art, err := fpvisual.Art(fingerprint, fpvisual.UseColour(tty)); err == nil {
+			fmt.Fprint(tty, art)
+		}
+		if words, err := fpvisual.Words(fingerprint); err == nil {
+			fmt.Fprintf(tty, promptWords, words)
 		}
 		fmt.Fprint(tty, promptContinue)
 		line, err := bufio.NewReader(tty).ReadString('\n')
