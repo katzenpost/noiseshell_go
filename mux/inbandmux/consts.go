@@ -20,6 +20,11 @@ const (
 	DefaultRecordPlaintext = noise.DefaultRecordPlaintext
 	// MaxFramesPerRecord bounds the batch array on decode (frame).
 	MaxFramesPerRecord = frame.MaxFramesPerRecord
+	// MaxQueuedControl caps the control frames (pong, open_err,
+	// global_reply) queued in answer to the peer: a peer that keeps
+	// asking and never reads fails the connection rather than growing the
+	// queue without bound.
+	MaxQueuedControl = 4096
 	// arrayHeaderMax is the longest CBOR array header a batch needs.
 	arrayHeaderMax = frame.BatchHeaderMax
 
