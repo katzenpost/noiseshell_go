@@ -73,9 +73,9 @@ func (c *framedConn) readLoop() {
 		switch flag {
 		case flagOpen:
 			c.mu.Lock()
-			s, ok := c.streams[id]
+			_, ok := c.streams[id]
 			if !ok && !c.dead {
-				s = newStream(id, c.fw)
+				s := newStream(id, c.fw)
 				c.streams[id] = s
 				c.mu.Unlock()
 				select {

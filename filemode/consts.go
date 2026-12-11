@@ -233,14 +233,6 @@ const (
 	RootHomePrefix = "~/"
 )
 
-// Wire keys of the request and reply envelopes.
-const (
-	keyID     = 0
-	keyOp     = 1
-	keyParams = 2
-	keyCode   = 1
-	keyMsg    = 2
-	keyResult = 3
-	// helloID is the id of the server's unsolicited hello reply.
-	helloID uint32 = 0
-)
+// helloID is the id of the server's unsolicited hello reply. (The
+// envelope keys are the cbor struct tags in wire.go.)
+const helloID uint32 = 0

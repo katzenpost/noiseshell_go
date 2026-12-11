@@ -65,7 +65,6 @@ func TestConnectionMaster(t *testing.T) {
 		return strings.Count(f.daemonErr.String(), "msg=authenticated")
 	}
 	run2 := func(extra ...string) (result, result) {
-		type r struct{ res result }
 		first := make(chan result, 1)
 		go func() {
 			first <- f.noisesh(nil, append(append([]string{}, extra...), f.dest(), "sleep 2; echo first")...)

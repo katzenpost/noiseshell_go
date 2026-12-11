@@ -125,7 +125,7 @@ above works end to end; nothing has had a security review.
 
 ```sh
 make test                         # go test ./..., including e2e
-make vet fmt-check lint
+make vet fmt-check lint vulncheck   # staticcheck, govulncheck
 go test -tags pigeonhole ./...    # with the experimental pigeonhole transport
 ```
 
