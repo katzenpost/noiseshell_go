@@ -3,7 +3,9 @@ package main
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/katzenpost/noiseshell_go/filemode"
 )
@@ -65,5 +67,34 @@ func TestFileFormatting(t *testing.T) {
 	}
 	if humanSize(1536) != "1.5 KiB" || humanSize(10) != "10 B" {
 		t.Fatal(humanSize(1536), humanSize(10))
+	}
+}
+
+// A hostile server's names, owners and link targets must not reach the
+// terminal as control sequences (scp's CVE-2019-6109).
+func TestFileOutputEscapesControlCharacters(t *testing.T) {
+	const evil = "ok\x1b[2J\x1b]0;pwned\x07\r\x9b"
+	size, mode := uint64(1), uint32(0o644)
+	owner := evil
+	lines := []string{
+		formatEntry(evil, &filemode.Attrs{Type: filemode.TypeRegular, Size: &size, Mode: &mode, Owner: &owner, Mtime: &filemode.Time{}}),
+		formatAttrs(evil, &filemode.Attrs{Type: filemode.TypeRegular, Owner: &owner}),
+		terminalSafe(evil),
+	}
+	var b strings.Builder
+	newProgress(&b)(evil, 0, 0)
+	lines = append(lines, b.String())
+	for _, l := range lines {
+		for _, r := range strings.TrimSuffix(l, "\n") {
+			if r == '\n' {
+				continue
+			}
+			if unicode.IsControl(r) {
+				t.Fatalf("control character %U in output %q", r, l)
+			}
+		}
+	}
+	if got := terminalSafe("plain-name.txt"); got != "plain-name.txt" {
+		t.Fatalf("terminalSafe changed a plain name: %q", got)
 	}
 }
