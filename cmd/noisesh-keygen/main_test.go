@@ -285,3 +285,20 @@ func TestKeyNewRejectsKDFMemoryBelowEightP(t *testing.T) {
 		t.Fatalf("--kdf-memory %s: %v", min, err)
 	}
 }
+
+// An existing key (or its .pub) is reported before any passphrase is
+// asked for: with no passphrase source at all, the error is "exists", not
+// a prompt.
+func TestKeyNewExistingFailsBeforePrompt(t *testing.T) {
+	dir := t.TempDir()
+	for _, existing := range []string{"k", "k" + keyfile.PublicSuffix} {
+		out := filepath.Join(dir, "k")
+		os.Remove(out)
+		os.Remove(out + keyfile.PublicSuffix)
+		writeFile(t, filepath.Join(dir, existing), "")
+		_, err := run(t, append([]string{"key", "new", "--kind", "nike", "--scheme", "x25519", "--out", out}, fastKDF...)...)
+		if !errors.Is(err, os.ErrExist) {
+			t.Fatalf("%s exists: want os.ErrExist before the prompt, got %v", existing, err)
+		}
+	}
+}
