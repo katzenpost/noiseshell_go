@@ -16,7 +16,8 @@ import (
 var ErrNoAgent = errors.New("agent: no agent socket")
 
 // SocketPath is the agent socket: NOISESH_AUTH_SOCK if set, else
-// $XDG_RUNTIME_DIR/noisesh/agent.sock.
+// $XDG_RUNTIME_DIR/noisesh/agent.sock (config.RuntimeDir, which falls back
+// to a private $TMPDIR/noisesh-<uid>).
 func SocketPath() (string, error) {
 	if p := os.Getenv(EnvAuthSock); p != "" {
 		return p, nil

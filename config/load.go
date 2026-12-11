@@ -4,8 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
+	"syscall"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -104,14 +107,38 @@ func Dir() (string, error) {
 	return filepath.Join(home, HomeDirName), nil
 }
 
-// RuntimeDir returns $XDG_RUNTIME_DIR/noisesh. The XDG spec gives no
-// fallback for the runtime directory, so an unset variable is an error.
+// ErrRuntimeDir is a fallback runtime directory that is not a private
+// directory of this user: it may have been planted by someone else.
+var ErrRuntimeDir = errors.New("config: runtime directory is not private")
+
+// RuntimeDir returns $XDG_RUNTIME_DIR/noisesh. Without XDG_RUNTIME_DIR
+// (FreeBSD and macOS set none) it is $TMPDIR/noisesh-<uid>, created mode
+// 0700, as tmux does with /tmp/tmux-<uid>; since another user could create
+// that path first, it must be a real directory owned by this uid with no
+// group or other access, or ErrRuntimeDir.
 func RuntimeDir() (string, error) {
-	base := os.Getenv(envRuntimeDir)
-	if base == "" {
-		return "", fmt.Errorf("config: %s is not set", envRuntimeDir)
+	if base := os.Getenv(envRuntimeDir); base != "" {
+		return filepath.Join(base, AppDir), nil
 	}
-	return filepath.Join(base, AppDir), nil
+	uid := os.Getuid()
+	dir := filepath.Join(os.TempDir(), runtimeFallbackPrefix+strconv.Itoa(uid))
+	if err := os.Mkdir(dir, DirMode); err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", err
+	}
+	st, err := os.Lstat(dir)
+	if err != nil {
+		return "", err
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	switch {
+	case !st.IsDir():
+		return "", fmt.Errorf("%w: %s is not a directory", ErrRuntimeDir, dir)
+	case st.Mode().Perm()&^DirMode != 0:
+		return "", fmt.Errorf("%w: %s has mode %04o", ErrRuntimeDir, dir, st.Mode().Perm())
+	case !ok || int(sys.Uid) != uid:
+		return "", fmt.Errorf("%w: %s is not owned by uid %d", ErrRuntimeDir, dir, uid)
+	}
+	return dir, nil
 }
 
 // ErrUserName is an account name that cannot name a file.

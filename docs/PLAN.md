@@ -602,7 +602,7 @@ line numbers. One per-user directory, `~/.noisesh` (`$NOISESH_HOME` if set), lik
 ~/.noisesh/known_hosts.toml                   pinned host keys
 ~/.noisesh/authorized.toml                    keys allowed to log in as me
 ~/.noisesh/keys/                              identity key files
-$XDG_RUNTIME_DIR/noisesh/                     agent and master sockets
+$XDG_RUNTIME_DIR/noisesh/                     agent and master sockets ($TMPDIR/noisesh-<uid> if unset)
 /etc/noisesh/noiseshd.toml, /etc/noisesh/<protocol>.toml, /etc/noisesh/host_key
 ```
 

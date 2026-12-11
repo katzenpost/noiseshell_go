@@ -7,7 +7,7 @@
 //	~/.noisesh/known_hosts.toml                   pinned host keys
 //	~/.noisesh/authorized.toml                    keys allowed to log in as me
 //	~/.noisesh/keys/                              identity key files
-//	$XDG_RUNTIME_DIR/noisesh/                     agent and master sockets
+//	$XDG_RUNTIME_DIR/noisesh/                     agent and master sockets ($TMPDIR/noisesh-<uid> if unset)
 //	/etc/noisesh/noiseshd.toml                    Server
 //
 // Protocol files are identical on both sides by construction: the
