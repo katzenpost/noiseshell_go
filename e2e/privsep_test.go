@@ -105,3 +105,23 @@ func TestCTIDHThroughSandboxedTransport(t *testing.T) {
 		t.Fatalf("code %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
 	}
 }
+
+// TestSessionLeaksNoDescriptors: the user's programs inherit only stdin,
+// stdout and stderr. The session role's log descriptor and its socketpair
+// to the transport must not reach them: a leaked log pipe kept daemon(8)
+// alive after noiseshd exited (a user's zellij server held it), and the
+// socketpair is the session's channel into the server.
+func TestSessionLeaksNoDescriptors(t *testing.T) {
+	if !privsepRunnable() {
+		t.Skip("needs the privilege-separated daemon (run unprivileged, or NOISESH_TEST_ROOT=1)")
+	}
+	f := start(t, transport.NameTCP, classical)
+	const probe = `for fd in 3 4 5 6 7 8 9; do (eval ": >&$fd") 2>/dev/null && echo "open $fd"; done; echo end`
+	r := f.noisesh(nil, "-o", "ControlMaster=no", f.dest(), probe)
+	if r.code != 0 {
+		t.Fatalf("exit %d: %s", r.code, r.stderr)
+	}
+	if out := strings.TrimSpace(string(r.stdout)); out != "end" {
+		t.Fatalf("descriptors leaked into the user's shell:\n%s", out)
+	}
+}

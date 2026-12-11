@@ -7,6 +7,8 @@ import (
 	"os"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/katzenpost/noiseshell_go/conn"
 	"github.com/katzenpost/noiseshell_go/forward"
 	"github.com/katzenpost/noiseshell_go/noise"
@@ -33,6 +35,13 @@ type SessionParams struct {
 // reconstructs the multiplexer and runs the session channels (PLAN section
 // 4). It is not sandboxed: it runs the user's own programs.
 func RunSession(ctx context.Context, p SessionParams, log *slog.Logger) error {
+	// Descriptors inherited across exec are not close-on-exec: without
+	// this the log descriptor and the socketpair reach every program the
+	// user runs (a daemonising one, such as a zellij or tmux server, then
+	// holds the server's log pipe open after noiseshd exits).
+	for _, fd := range []int{extraFileBase + fdSessionLog, extraFileBase + fdSessionPair} {
+		unix.CloseOnExec(fd)
+	}
 	pairFile := os.NewFile(uintptr(extraFileBase+fdSessionPair), "session-pair")
 	if pairFile == nil {
 		return fmt.Errorf("privsep: session role started without its socketpair")
