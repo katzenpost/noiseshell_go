@@ -484,6 +484,12 @@ func TestParsePolicyAndTimeout(t *testing.T) {
 	if HandshakeTimeout(transport.Caps{RTTHint: time.Millisecond}) != HandshakeTimeoutMin {
 		t.Fatal("fast transport timeout")
 	}
+	// A Classic McEliece pqXX handshake (about 1.3 MiB per message, slow
+	// key generation, decapsulation through the key role) must fit on a
+	// slow machine: no less than half a minute.
+	if HandshakeTimeoutMin < 30*time.Second {
+		t.Fatalf("HandshakeTimeoutMin %v is too short for McEliece", HandshakeTimeoutMin)
+	}
 	if HandshakeTimeout(transport.Caps{RTTHint: 30 * time.Second}) != 30*time.Minute {
 		t.Fatal("slow transport timeout")
 	}

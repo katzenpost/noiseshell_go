@@ -6,8 +6,11 @@ const (
 	// HandshakeTimeoutMin is the least time a handshake may take before the
 	// connection is abandoned; HandshakeRTTFactor scales it with the
 	// transport's RTTHint so a pqXX handshake over Tor or a mixnet is not
-	// cut short (PLAN section 3.1: timers derive from RTTHint).
-	HandshakeTimeoutMin = 10 * time.Second
+	// cut short (PLAN section 3.1: timers derive from RTTHint). Half a
+	// minute fits a Classic McEliece handshake (about 1.3 MiB per message
+	// and slow key generation) on a slow machine; sshd's LoginGraceTime is
+	// 120 s.
+	HandshakeTimeoutMin = 30 * time.Second
 	HandshakeRTTFactor  = 60
 
 	// RefusedLinger is how long a server keeps a refused connection open
