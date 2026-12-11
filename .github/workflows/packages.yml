@@ -86,7 +86,7 @@ jobs:
                 modules = [ f.nixosModules.default {
                   services.noiseshd = { enable = true; port = 41234; openFirewall = true; };
                   boot.loader.grub.enable = false;
-                  fileSystems."/".device = "nodev";
+                  fileSystems."/" = { device = "none"; fsType = "tmpfs"; };
                   system.stateVersion = "25.11";
                 } ];
               };
