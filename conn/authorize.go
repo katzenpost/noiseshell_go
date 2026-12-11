@@ -57,7 +57,7 @@ func (f *FileAuthorizer) Authorize(user, scheme string, key []byte) error {
 // UserAuthorizer serves every account on the host: a privileged server
 // looks the user up and reads, in order, the operator's
 // /etc/noisesh/authorized.d/<user>.toml if it exists, else the user's own
-// <home>/.config/noisesh/authorized.toml (config.UserAuthorizedPath). Both
+// <home>/.noisesh/authorized.toml (config.UserAuthorizedPath). Both
 // pass StrictModes first. Lookup is os/user.Lookup when nil.
 type UserAuthorizer struct {
 	Lookup func(name string) (*user.User, error)

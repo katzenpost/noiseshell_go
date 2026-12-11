@@ -65,7 +65,7 @@ func NewBroker(cfg *config.Server, reg transport.Registry, log *slog.Logger) (*B
 	if err != nil {
 		return nil, fmt.Errorf("privsep: current user: %w", err)
 	}
-	cdir, err := config.ConfigDir()
+	cdir, err := config.Dir()
 	if err != nil {
 		return nil, err
 	}

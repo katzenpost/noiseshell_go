@@ -23,7 +23,7 @@ noiseshd pigeonhole voucher revoke --name alice                # a pending vouch
 ```
 
 The user saves the code in a file and names it in their `[[host]]`
-(`voucher_file = "~/.config/noisesh/hidden.voucher"`, with
+(`voucher_file = "~/.noisesh/hidden.voucher"`, with
 `address = "pigeonhole:hidden"` as the label of the link; spec section 13
 has a full entry). The first connection redeems the voucher, which then
 becomes a *link* both sides keep across restarts: later connections run

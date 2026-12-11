@@ -25,13 +25,13 @@ const (
 	// (a Classic McEliece key) is about 2 MB.
 	maxHostLineSize = 8 << 20
 
-	// defaultKeyPrefix is the file name prefix in $XDG_DATA_HOME/noisesh/keys
+	// defaultKeyPrefix is the file name prefix in ~/.noisesh/keys
 	// when --out is not given: id_<scheme in lower case>.
 	defaultKeyPrefix = "id_"
 	// defaultProtocolName names a protocol file when --name is not given.
 	defaultProtocolName = "default"
 	// protocolFileSuffix is appended to the protocol name for the default
-	// path under $XDG_CONFIG_HOME/noisesh/protocols.
+	// path under ~/.noisesh/protocols.
 	protocolFileSuffix = ".toml"
 
 	promptPassphrase = "Enter passphrase: "

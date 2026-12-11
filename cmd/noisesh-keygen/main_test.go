@@ -170,13 +170,13 @@ func TestKeyNewPassphraseFD(t *testing.T) {
 	}
 }
 
-func TestKeyNewDefaultsToXDGKeysDir(t *testing.T) {
+func TestKeyNewDefaultsToHomeKeysDir(t *testing.T) {
 	data := t.TempDir()
-	t.Setenv("XDG_DATA_HOME", data)
+	t.Setenv(config.EnvHome, data)
 	if _, err := run(t, append([]string{"key", "new", "--kind", "kem", "--scheme", "mlkem768-x25519", "--no-passphrase"}, fastKDF...)...); err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Join(data, config.AppDir, config.KeysDir, defaultKeyPrefix+"mlkem768-x25519")
+	want := filepath.Join(data, config.KeysDir, defaultKeyPrefix+"mlkem768-x25519")
 	if _, err := os.Stat(want); err != nil {
 		t.Fatal(err)
 	}
@@ -251,13 +251,13 @@ func TestProtocolNewShowImport(t *testing.T) {
 	}
 }
 
-func TestProtocolImportDefaultsToXDG(t *testing.T) {
+func TestProtocolImportDefaultsToHome(t *testing.T) {
 	cfg := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv(config.EnvHome, cfg)
 	if _, err := run(t, "protocol", "import", pqString, "--name", "pq-default"); err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Join(cfg, config.AppDir, config.ProtocolsDir, "pq-default"+protocolFileSuffix)
+	want := filepath.Join(cfg, config.ProtocolsDir, "pq-default"+protocolFileSuffix)
 	show, err := run(t, "protocol", "show", want)
 	if err != nil {
 		t.Fatal(err)

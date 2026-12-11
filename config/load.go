@@ -92,14 +92,16 @@ func LoadClient(path string) (*Client, error) {
 	return DecodeClient(f)
 }
 
-// ConfigDir returns $XDG_CONFIG_HOME/noisesh (default ~/.config/noisesh).
-func ConfigDir() (string, error) {
-	return xdgDir(envConfigHome, fallbackConfigHome)
-}
-
-// DataDir returns $XDG_DATA_HOME/noisesh (default ~/.local/share/noisesh).
-func DataDir() (string, error) {
-	return xdgDir(envDataHome, fallbackDataHome)
+// Dir returns the noisesh home directory: $NOISESH_HOME, or ~/.noisesh.
+func Dir() (string, error) {
+	if d := os.Getenv(EnvHome); d != "" {
+		return d, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("config: %s unset and no home directory: %w", EnvHome, err)
+	}
+	return filepath.Join(home, HomeDirName), nil
 }
 
 // RuntimeDir returns $XDG_RUNTIME_DIR/noisesh. The XDG spec gives no
@@ -110,17 +112,6 @@ func RuntimeDir() (string, error) {
 		return "", fmt.Errorf("config: %s is not set", envRuntimeDir)
 	}
 	return filepath.Join(base, AppDir), nil
-}
-
-func xdgDir(env, fallback string) (string, error) {
-	if base := os.Getenv(env); base != "" {
-		return filepath.Join(base, AppDir), nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("config: %s unset and no home directory: %w", env, err)
-	}
-	return filepath.Join(home, fallback, AppDir), nil
 }
 
 // ErrUserName is an account name that cannot name a file.
@@ -136,9 +127,9 @@ func SystemAuthorizedPath(user string) (string, error) {
 	return filepath.Join(SystemConfigDir, AuthorizedDir, user+ProtocolFileSuffix), nil
 }
 
-// UserAuthorizedPath is an account's own authorized file, at the XDG
-// default under its home directory: <home>/.config/noisesh/authorized.toml.
+// UserAuthorizedPath is an account's own authorized file, under its home
+// directory: <home>/.noisesh/authorized.toml.
 // A server cannot see the user's environment, so nothing else is honoured.
 func UserAuthorizedPath(home string) string {
-	return filepath.Join(home, fallbackConfigHome, AppDir, AuthorizedFile)
+	return filepath.Join(home, HomeDirName, AuthorizedFile)
 }

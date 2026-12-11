@@ -3,10 +3,16 @@ package config
 import "os"
 
 const (
-	// AppDir is the directory name under each XDG base directory.
+	// AppDir is the directory name under XDG_RUNTIME_DIR.
 	AppDir = "noisesh"
 
-	// File and directory names under the config directory.
+	// HomeDirName is the per-user directory under $HOME, like ~/.ssh:
+	// client config, protocols, known hosts, authorized keys and key
+	// files all live there. EnvHome overrides its location.
+	HomeDirName = ".noisesh"
+	EnvHome     = "NOISESH_HOME"
+
+	// File and directory names under the noisesh home directory.
 	ClientConfigFile = "config.toml"
 	ProtocolsDir     = "protocols"
 	KnownHostsFile   = "known_hosts.toml"
@@ -14,7 +20,7 @@ const (
 	// AuthorizedDir, under SystemConfigDir, holds the operator's per-user
 	// authorized files, <user>.toml, consulted before the user's own.
 	AuthorizedDir = "authorized.d"
-	// KeysDir is under the data directory.
+	// KeysDir holds identity key files.
 	KeysDir = "keys"
 
 	// DefaultSystemConfigDir is SystemConfigDir unless the build overrides it.
@@ -28,12 +34,7 @@ const (
 	// records whatever the operator chose.
 	DefaultPort = 7447
 
-	// XDG environment variables and their fallbacks relative to $HOME.
-	envConfigHome      = "XDG_CONFIG_HOME"
-	envDataHome        = "XDG_DATA_HOME"
-	envRuntimeDir      = "XDG_RUNTIME_DIR"
-	fallbackConfigHome = ".config"
-	fallbackDataHome   = ".local/share"
+	envRuntimeDir = "XDG_RUNTIME_DIR"
 
 	// ProtocolFileSuffix is appended to a protocol name for its file in
 	// ProtocolsDir.

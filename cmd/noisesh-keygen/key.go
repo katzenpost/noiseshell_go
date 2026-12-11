@@ -38,7 +38,7 @@ func keyNewCommand() *cobra.Command {
 		Long: `new generates a key pair, encrypts the private half under a passphrase
 (Argon2id + XChaCha20-Poly1305) and writes <file> plus <file>.pub in hpqc's
 public key PEM format. Without --out the file is
-$XDG_DATA_HOME/noisesh/keys/id_<scheme>.`,
+~/.noisesh/keys/id_<scheme>.`,
 		Args: cobra.NoArgs,
 	}
 	kdf := addKDFFlags(cmd)
@@ -96,7 +96,7 @@ $XDG_DATA_HOME/noisesh/keys/id_<scheme>.`,
 }
 
 func defaultKeyPath(scheme string) (string, error) {
-	data, err := config.DataDir()
+	data, err := config.Dir()
 	if err != nil {
 		return "", err
 	}

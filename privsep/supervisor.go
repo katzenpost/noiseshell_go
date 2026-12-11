@@ -313,7 +313,7 @@ func (s *Supervisor) chooseAuthorizer() {
 		return
 	}
 	u, _ := user.Current()
-	cdir, _ := config.ConfigDir()
+	cdir, _ := config.Dir()
 	s.authorize = &conn.FileAuthorizer{User: u.Username, Path: filepath.Join(cdir, config.AuthorizedFile), UID: os.Getuid()}
 }
 

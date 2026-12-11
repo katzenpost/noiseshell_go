@@ -15,7 +15,7 @@ import (
 
 func TestHostAdd(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv(config.EnvHome, dir)
 	// 0xfb 0xff ... encodes with + and / so the fragment encoding is
 	// exercised.
 	key := append([]byte{0xfb, 0xff, 0xfe}, bytes.Repeat([]byte{5}, 29)...)
@@ -30,7 +30,7 @@ func TestHostAdd(t *testing.T) {
 	if !strings.Contains(out, "example.net:7447") || !strings.Contains(out, "BLAKE2b:") {
 		t.Fatalf("out %q", out)
 	}
-	kh, err := config.LoadKnownHosts(filepath.Join(dir, config.AppDir, config.KnownHostsFile))
+	kh, err := config.LoadKnownHosts(filepath.Join(dir, config.KnownHostsFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestHostAdd(t *testing.T) {
 	if e == nil || e.Scheme != "x25519" || !bytes.Equal(e.Key, key) {
 		t.Fatalf("entry %+v", e)
 	}
-	p, err := config.LoadProtocolNamed(filepath.Join(dir, config.AppDir, config.ProtocolsDir), "classic")
+	p, err := config.LoadProtocolNamed(filepath.Join(dir, config.ProtocolsDir), "classic")
 	if err != nil || p.Protocol.NIKE != "x25519" || p.Protocol.Name != "classic" {
 		t.Fatalf("%+v %v", p, err)
 	}

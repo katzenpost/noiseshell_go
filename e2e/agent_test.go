@@ -28,7 +28,7 @@ func startAgent(t *testing.T, f *fixture) (sock string, kill func()) {
 	sock = filepath.Join(testutil.ShortTempDir(t), "agent.sock")
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, bins.agent, "-D")
-	cmd.Env = append(xdgEnv(f.clientCfg, f.clientDat), agent.EnvAuthSock+"="+sock)
+	cmd.Env = append(homeEnv(f.clientHome), agent.EnvAuthSock+"="+sock)
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -53,7 +53,7 @@ func TestAgentDaemonises(t *testing.T) {
 		t.Fatal(bins.buildErr)
 	}
 	run := testutil.ShortTempDir(t)
-	env := append(xdgEnv(run, run), "XDG_RUNTIME_DIR="+run, "AGENT="+bins.agent)
+	env := append(homeEnv(run), "XDG_RUNTIME_DIR="+run, "AGENT="+bins.agent)
 	sh := func(script string) string {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -115,9 +115,9 @@ func TestAgentDaemonises(t *testing.T) {
 // the on-disk private key, so a successful connection must use the agent.
 func addClientKey(t *testing.T, f *fixture, sock string) {
 	t.Helper()
-	idPath := filepath.Join(f.clientDat, config.AppDir, config.KeysDir, "id_"+strings.ToLower(f.proto.scheme))
+	idPath := filepath.Join(f.clientHome, config.KeysDir, "id_"+strings.ToLower(f.proto.scheme))
 	cmd := exec.Command(bins.agent, "add", idPath)
-	cmd.Env = append(xdgEnv(f.clientCfg, f.clientDat), agent.EnvAuthSock+"="+sock)
+	cmd.Env = append(homeEnv(f.clientHome), agent.EnvAuthSock+"="+sock)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("agent add: %v\n%s", err, out)
 	}
@@ -127,7 +127,7 @@ func addClientKey(t *testing.T, f *fixture, sock string) {
 }
 
 func agentEnv(f *fixture, sock string) []string {
-	return append(xdgEnv(f.clientCfg, f.clientDat), agent.EnvAuthSock+"="+sock)
+	return append(homeEnv(f.clientHome), agent.EnvAuthSock+"="+sock)
 }
 
 func TestAgentHandshake(t *testing.T) {
@@ -170,7 +170,7 @@ func daemonAgent(t *testing.T, run string) (pid int, sock string, env []string) 
 	if bins.buildErr != nil {
 		t.Fatal(bins.buildErr)
 	}
-	env = append(xdgEnv(run, run), "XDG_RUNTIME_DIR="+run)
+	env = append(homeEnv(run), "XDG_RUNTIME_DIR="+run)
 	cmd := exec.Command(bins.agent, "-s")
 	cmd.Env = env
 	out, err := cmd.Output()

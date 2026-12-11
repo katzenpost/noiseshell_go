@@ -40,7 +40,7 @@ type target struct {
 // file) and host key policy. Call close when done.
 func prepare(inv *sshcompat.Invocation, stderr io.Writer) (*target, error) {
 	t := &target{inv: inv, log: newLogger(stderr, inv), closeID: func() {}}
-	cfgDir, err := config.ConfigDir()
+	cfgDir, err := config.Dir()
 	if err != nil {
 		return nil, err
 	}

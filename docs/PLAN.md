@@ -593,14 +593,15 @@ is named here, per section 7a.
 ## 6. Configuration
 
 TOML, parsed with go-toml/v2 in strict mode so unknown keys are errors with
-line numbers. XDG paths throughout:
+line numbers. One per-user directory, `~/.noisesh` (`$NOISESH_HOME` if set), like
+`~/.ssh`:
 
 ```
-$XDG_CONFIG_HOME/noisesh/config.toml          client
-$XDG_CONFIG_HOME/noisesh/protocols/*.toml     protocol instances (shared shape)
-$XDG_CONFIG_HOME/noisesh/known_hosts.toml     pinned host keys
-$XDG_CONFIG_HOME/noisesh/authorized.toml      keys allowed to log in as me
-$XDG_DATA_HOME/noisesh/keys/                  identity key files
+~/.noisesh/config.toml                        client
+~/.noisesh/protocols/*.toml                   protocol instances (shared shape)
+~/.noisesh/known_hosts.toml                   pinned host keys
+~/.noisesh/authorized.toml                    keys allowed to log in as me
+~/.noisesh/keys/                              identity key files
 $XDG_RUNTIME_DIR/noisesh/                     agent and master sockets
 /etc/noisesh/noiseshd.toml, /etc/noisesh/<protocol>.toml, /etc/noisesh/host_key
 ```

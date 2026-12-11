@@ -93,9 +93,9 @@ func hostAddCommand() *cobra.Command {
 		Use:   "add <noisesh://host:port/#proto=...&key=... | -> [--name <protocol name>]",
 		Short: "record a server's host line as a known-hosts entry and protocol file",
 		Long: `add parses the line a server operator publishes (noiseshd prints it at
-start), pins the host key in $XDG_CONFIG_HOME/noisesh/known_hosts.toml under
+start), pins the host key in ~/.noisesh/known_hosts.toml under
 host:port, and writes the protocol instance to
-$XDG_CONFIG_HOME/noisesh/protocols/<name>.toml unless an identical file is
+~/.noisesh/protocols/<name>.toml unless an identical file is
 already there. A [[host]] entry naming that protocol then connects.
 
 "-" reads the host line from stdin instead: a Classic McEliece host key
@@ -120,7 +120,7 @@ makes the line about 2 MB, more than one command-line argument may hold.`,
 		if err != nil {
 			return err
 		}
-		dir, err := config.ConfigDir()
+		dir, err := config.Dir()
 		if err != nil {
 			return err
 		}

@@ -25,7 +25,7 @@ func TestPTYSession(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), cmdTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bins.noisesh, f.dest())
-	cmd.Env = append(xdgEnv(f.clientCfg, f.clientDat), "TERM=dumb")
+	cmd.Env = append(homeEnv(f.clientHome), "TERM=dumb")
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 30, Cols: 100})
 	if err != nil {
 		t.Fatal(err)

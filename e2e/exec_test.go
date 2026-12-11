@@ -95,7 +95,7 @@ func TestPQProtocolAndPassphrase(t *testing.T) {
 	passFile := filepath.Join(dir, "pass")
 	os.WriteFile(passFile, []byte("open sesame\n"), 0o600)
 	idPath := filepath.Join(dir, "id2")
-	keygen(t, f.clientCfg, f.clientDat, append([]string{"key", "new", "--kind", "kem", "--scheme", "MLKEM768-X25519", "--out", idPath, "--passphrase-file", passFile}, fastKDF...)...)
+	keygen(t, f.clientHome, append([]string{"key", "new", "--kind", "kem", "--scheme", "MLKEM768-X25519", "--out", idPath, "--passphrase-file", passFile}, fastKDF...)...)
 	f.authorize(idPath + ".pub")
 	pf, err := os.Open(passFile)
 	if err != nil {
@@ -103,7 +103,7 @@ func TestPQProtocolAndPassphrase(t *testing.T) {
 	}
 	defer pf.Close()
 	cmd := exec.Command(bins.noisesh, "-i", idPath, "--passphrase-fd", "3", f.dest(), "echo", "with-passphrase")
-	cmd.Env = xdgEnv(f.clientCfg, f.clientDat)
+	cmd.Env = homeEnv(f.clientHome)
 	cmd.ExtraFiles = []*os.File{pf}
 	out, err := cmd.CombinedOutput()
 	if err != nil || string(out) != "with-passphrase\n" {
