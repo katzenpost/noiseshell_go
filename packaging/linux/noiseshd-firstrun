@@ -1,0 +1,44 @@
+#!/bin/sh
+# noiseshd-firstrun: on the first start of noiseshd.service, generate what
+# the server needs and the operator has not provided. Nothing that exists
+# is touched.
+#
+#   /etc/noisesh/host_key{,.pub}  a $NOISESHD_KEM host key, no passphrase
+#   /etc/noisesh/pq.toml          a pqnoise protocol file for that KEM
+#   /etc/noisesh/noiseshd.toml    the sample plus one tcp listener on
+#                                 $NOISESHD_PORT or a random high port
+set -eu
+
+etc=/etc/noisesh
+config=$etc/noiseshd.toml
+sample=${NOISESHD_SAMPLE:-/usr/share/noiseshell/noiseshd.toml.sample}
+keygen=${NOISESH_KEYGEN:-/usr/bin/noisesh-keygen}
+kem=${NOISESHD_KEM:-X448-CTIDH1024-sntrup761-HQC256}
+port_min=20000
+port_max=60000
+
+mkdir -p "$etc"
+umask 077
+if [ ! -f "$etc/host_key" ]; then
+	echo "noiseshd: generating $kem host key"
+	"$keygen" key new --kind kem --scheme "$kem" --out "$etc/host_key" --no-passphrase >/dev/null
+	chmod 644 "$etc/host_key.pub"
+fi
+umask 022
+if [ ! -f "$etc/pq.toml" ]; then
+	echo "noiseshd: generating protocol file $etc/pq.toml"
+	"$keygen" protocol new --kind pqnoise --kem "$kem" --name pq --out "$etc/pq.toml" >/dev/null
+fi
+if [ ! -f "$config" ]; then
+	port=${NOISESHD_PORT:-$(shuf -i "$port_min-$port_max" -n 1)}
+	echo "noiseshd: generating $config with a tcp listener on port $port"
+	{
+		cat "$sample"
+		printf '\n[[listener]]\ntransport = "tcp"\nlisten    = "tcp:0.0.0.0:%s"\nprotocol  = "%s"\n' "$port" "$etc/pq.toml"
+	} > "$config.new"
+	mv "$config.new" "$config"
+fi
+if ! grep -q '^[[:space:]]*\[\[listener\]\]' "$config"; then
+	echo "noiseshd: $config has no [[listener]]" >&2
+	exit 1
+fi
