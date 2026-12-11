@@ -17,35 +17,34 @@ import (
 // derive, induct and open agree on the joiner's stream, in both forms.
 func TestVoucherCalls(t *testing.T) {
 	_, c := daemon(t, nil)
-	cx := ctx(t)
 	for _, form := range []uint8{thinclient.VoucherFormDefault, thinclient.VoucherFormLong} {
-		wc, _, _, err := c.NewKeypair(cx, seed(t))
+		wc, _, _, err := c.NewKeypair(ctx(t), seed(t))
 		if err != nil {
 			t.Fatal(err)
 		}
 		wcb, _ := wc.MarshalBinary()
-		m, err := c.VoucherMint(cx, wcb, "joiner", form)
+		m, err := c.VoucherMint(ctx(t), wcb, "joiner", form)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(m.Voucher) != 32 || len(m.VoucherPayload) == 0 {
 			t.Fatalf("form %d: mint %+v", form, m)
 		}
-		s, err := c.VoucherDeriveStream(cx, m.Voucher)
+		s, err := c.VoucherDeriveStream(ctx(t), m.Voucher)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !bytes.Equal(s.VoucherWriteCap, m.VoucherWriteCap) || !bytes.Equal(s.VoucherReadCap, m.VoucherReadCap) {
 			t.Fatalf("form %d: derived stream differs from the minted one", form)
 		}
-		i, err := c.VoucherInduct(cx, m.Voucher, m.VoucherPayload, []byte("who"))
+		i, err := c.VoucherInduct(ctx(t), m.Voucher, m.VoucherPayload, []byte("who"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if i.DisplayName != "joiner" {
 			t.Fatalf("display name %q", i.DisplayName)
 		}
-		o, err := c.VoucherOpen(cx, m.VoucherSecretKey, i.SealedReply, wcb)
+		o, err := c.VoucherOpen(ctx(t), m.VoucherSecretKey, i.SealedReply, wcb)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -70,10 +69,10 @@ func TestVoucherCalls(t *testing.T) {
 		// daemon's error code.
 		bad := append(bytes.Clone(m.VoucherPayload[:len(m.VoucherPayload)-1]), m.VoucherPayload[len(m.VoucherPayload)-1]^1)
 		var te thinclient.ThinError
-		if _, err := c.VoucherInduct(cx, m.Voucher, bad, []byte("who")); !errors.As(err, &te) || uint8(te) != thinclient.ThinClientErrorVoucherHashMismatch {
+		if _, err := c.VoucherInduct(ctx(t), m.Voucher, bad, []byte("who")); !errors.As(err, &te) || uint8(te) != thinclient.ThinClientErrorVoucherHashMismatch {
 			t.Fatalf("tampered payload: %v", err)
 		}
-		if _, err := c.VoucherOpen(cx, m.VoucherSecretKey, []byte("not sealed"), wcb); !errors.As(err, &te) {
+		if _, err := c.VoucherOpen(ctx(t), m.VoucherSecretKey, []byte("not sealed"), wcb); !errors.As(err, &te) {
 			t.Fatalf("bad seal: %v", err)
 		}
 	}

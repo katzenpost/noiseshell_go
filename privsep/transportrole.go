@@ -82,7 +82,7 @@ func RunTransport(ctx context.Context, log *slog.Logger) error {
 		listeners = append(listeners, lis)
 	}
 	for _, ls := range cfg.Listeners {
-		if err := primeScheme(ls.Protocol); err != nil {
+		if err := primeScheme(ls.Protocol, info.Public); err != nil {
 			return err
 		}
 	}
