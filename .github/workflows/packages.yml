@@ -148,6 +148,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          # Unversioned copies too, so releases/latest/download/<name>
+          # is a stable URL for the README.
+          cp dist/noiseshell_*_amd64.deb dist/noiseshell_amd64.deb
+          cp dist/noiseshell-*-x86_64.pkg.tar.zst dist/noiseshell-x86_64.pkg.tar.zst
+          cp dist/noiseshell-*.pkg dist/noiseshell-freebsd.pkg
           cat > notes.md <<NOTES
           Best-effort packages (not in the distributions' official repositories).
 
