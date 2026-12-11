@@ -1,5 +1,11 @@
 # noiseshell_go
 
+[![Go tests](https://github.com/katzenpost/noiseshell_go/actions/workflows/go.yml/badge.svg)](https://github.com/katzenpost/noiseshell_go/actions/workflows/go.yml)
+[![Packages](https://github.com/katzenpost/noiseshell_go/actions/workflows/packages.yml/badge.svg)](https://github.com/katzenpost/noiseshell_go/actions/workflows/packages.yml)
+[![TLA+ models](https://github.com/katzenpost/noiseshell_go/actions/workflows/models.yml/badge.svg)](https://github.com/katzenpost/noiseshell_go/actions/workflows/models.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/katzenpost/noiseshell_go.svg)](https://pkg.go.dev/github.com/katzenpost/noiseshell_go)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
+
 noiseshell_go is a remote shell and file transfer suite, an OpenSSH
 replacement whose only security layer is a Noise or post-quantum Noise
 handshake built from [hpqc](https://github.com/katzenpost/hpqc) primitives
@@ -102,6 +108,32 @@ Set `user = "..."` in the `[[host]]` entry, or run
 different. To type the passphrase once per login rather than for every
 connection, use the [agent](docs/agent.md). Port forwarding works as
 with ssh: `noisesh -N -L 8080:localhost:80 myserver`.
+
+## Use it from Go
+
+The packages are a library too. This runs one command over the same
+files noisesh reads (the full program, with key loading, is
+[`ExampleDial`](https://pkg.go.dev/github.com/katzenpost/noiseshell_go/conn#example-Dial)):
+
+```go
+c, err := conn.Dial(ctx, conn.DialOptions{
+	Registry:   all.Registry(),          // quic, tcp, socks
+	Host:       cfg.Resolve("myserver", 0),
+	Protocol:   pf.Protocol,              // from ~/.noisesh/protocols/myserver.toml
+	Identity:   identity,                 // agent.SoftKey of your decrypted key
+	User:       "alice",
+	KnownHosts: &conn.FileKnownHosts{Path: knownHostsPath},
+	Policy:     conn.PolicyStrict,
+})
+if err != nil {
+	log.Fatal(err)
+}
+defer c.Close()
+
+code, err := session.Run(ctx, c.Mux,
+	session.Request{Command: "uname -a"},
+	session.Stdio{Stdout: os.Stdout, Stderr: os.Stderr}, nil)
+```
 
 ## Building
 

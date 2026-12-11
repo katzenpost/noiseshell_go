@@ -50,6 +50,10 @@ terminal into the other.
    picture and six words. Compare them with what `noiseshd fingerprint`
    printed in step 1, then answer `yes`. The key is pinned from then on.
 
+   ![noiseshd fingerprint on the server](img/fingerprint-server.png)
+
+   ![the first-connection prompt on the laptop](img/fingerprint-prompt.png)
+
 ## Trust on first use
 
 If you skip pinning the host key (the quick start's `host add` step),
