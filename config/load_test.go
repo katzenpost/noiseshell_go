@@ -2,6 +2,9 @@ package config
 
 import (
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -138,10 +141,6 @@ func TestDirs(t *testing.T) {
 			t.Fatalf("got %q, %v; want %q", got, err, c.want)
 		}
 	}
-	t.Setenv("XDG_RUNTIME_DIR", "")
-	if _, err := RuntimeDir(); err == nil {
-		t.Fatal("unset runtime dir must error")
-	}
 	t.Setenv(EnvHome, "")
 	t.Setenv("HOME", "/home/x")
 	if got, _ := Dir(); got != "/home/x/.noisesh" {
@@ -231,5 +230,37 @@ func TestServerSandboxPolicy(t *testing.T) {
 	}
 	if _, err := DecodeServer(strings.NewReader("sandbox = \"off\"\n" + exampleServer)); !errors.Is(err, ErrSandboxPolicy) {
 		t.Fatalf("want ErrSandboxPolicy, got %v", err)
+	}
+}
+
+// TestRuntimeDirFallback: without XDG_RUNTIME_DIR the runtime directory is
+// a private $TMPDIR/noisesh-<uid>, as tmux and ssh-agent use /tmp, and one
+// another user could have planted is refused.
+func TestRuntimeDirFallback(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	t.Setenv("TMPDIR", tmp)
+	want := filepath.Join(tmp, fmt.Sprintf("%s%d", runtimeFallbackPrefix, os.Getuid()))
+	got, err := RuntimeDir()
+	if err != nil || got != want {
+		t.Fatalf("got %q, %v; want %q", got, err, want)
+	}
+	st, err := os.Lstat(want)
+	if err != nil || !st.IsDir() || st.Mode().Perm() != DirMode {
+		t.Fatalf("not a private directory: %v %v", st, err)
+	}
+	if again, err := RuntimeDir(); err != nil || again != want {
+		t.Fatalf("second call: %q %v", again, err)
+	}
+	// Readable by others: refused.
+	os.Chmod(want, 0o755)
+	if _, err := RuntimeDir(); !errors.Is(err, ErrRuntimeDir) {
+		t.Fatalf("loose modes: %v", err)
+	}
+	// A symlink in its place: refused.
+	os.Remove(want)
+	os.Symlink(t.TempDir(), want)
+	if _, err := RuntimeDir(); !errors.Is(err, ErrRuntimeDir) {
+		t.Fatalf("symlink: %v", err)
 	}
 }

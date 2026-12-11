@@ -1074,7 +1074,7 @@ the FLAGS column for a process in capability mode.
 static key operations so `noisesh` never reads the private key (PLAN
 section 5, 5.1, D4). It is local to one machine and one user, not part of
 the network protocol, but specified so every implementation's client and
-agent interoperate. The socket is `$XDG_RUNTIME_DIR/noisesh/agent.sock`
+agent interoperate. The socket is `$XDG_RUNTIME_DIR/noisesh/agent.sock` (without XDG_RUNTIME_DIR, `$TMPDIR/noisesh-<uid>/agent.sock`, a private directory)
 (mode 0600), overridable with `NOISESH_AUTH_SOCK`. The agent owns the path
 as a connection master does (section 10): it holds a flock on
 `agent.sock.lock` for its whole life and removes a socket file only while

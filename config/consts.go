@@ -35,6 +35,9 @@ const (
 	DefaultPort = 7447
 
 	envRuntimeDir = "XDG_RUNTIME_DIR"
+	// runtimeFallbackPrefix names $TMPDIR/noisesh-<uid>, the runtime
+	// directory when XDG_RUNTIME_DIR is unset.
+	runtimeFallbackPrefix = "noisesh-"
 
 	// ProtocolFileSuffix is appended to a protocol name for its file in
 	// ProtocolsDir.
