@@ -17,6 +17,15 @@ type socksConn struct {
 	net.Conn
 }
 
+// CloseWrite passes the half-close through to the accepted connection,
+// which embedding the net.Conn interface would hide from Bridge.
+func (s *socksConn) CloseWrite() error {
+	if hc, ok := s.Conn.(halfCloser); ok {
+		return hc.CloseWrite()
+	}
+	return s.Conn.Close()
+}
+
 // ErrSOCKS is a malformed or unsupported SOCKS5 exchange.
 var ErrSOCKS = errors.New("forward: socks5")
 
