@@ -20,7 +20,8 @@ Publish the host line; clients pin it with noisesh-keygen host add.
 
 Open the port in your firewall. Authorize client keys per account in
 %%ETCDIR%%/authorized.d/<user>.toml, or let users keep their own in
-~/.noisesh/authorized.toml.
+~/.noisesh/authorized.toml. Each [[key]] names a copied .pub file:
+file = "keys/laptop.pub".
 
 Recommended: run the daemon in a jail (sysrc noiseshd_jail_enable=YES;
 see %%PREFIX%%/etc/rc.d/noiseshd). A quic listener is only partially

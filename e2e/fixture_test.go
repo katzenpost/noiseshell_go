@@ -288,12 +288,13 @@ func (f *fixture) setupClient() {
 // authorize appends the public key file to the server's authorized.toml.
 func (f *fixture) authorize(pubPath string) {
 	f.t.Helper()
+	// As a user would: copy the .pub to the server and list it.
 	b, err := os.ReadFile(pubPath)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	pub, err := keyfile.ParsePublicPEM(b, f.proto.keyKind)
-	if err != nil {
+	name := filepath.Base(pubPath)
+	if err := os.WriteFile(filepath.Join(f.serverHome, name), b, keyfile.PublicFileMode); err != nil {
 		f.t.Fatal(err)
 	}
 	path := filepath.Join(f.serverHome, config.AuthorizedFile)
@@ -301,7 +302,7 @@ func (f *fixture) authorize(pubPath string) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	a.Keys = append(a.Keys, config.AuthorizedKey{Scheme: pub.Scheme, Key: pub.Public, Comment: pubPath})
+	a.Keys = append(a.Keys, config.AuthorizedKey{File: name})
 	if err := config.SaveAuthorized(path, a); err != nil {
 		f.t.Fatal(err)
 	}

@@ -1,12 +1,14 @@
 package conn
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/katzenpost/noiseshell_go/config"
@@ -119,8 +121,11 @@ func (a *UserAuthorizer) systemPath(name string) (string, error) {
 	return p, nil
 }
 
-// authorizeFile applies StrictModes and reads the file; a missing file is
-// an empty set.
+// authorizeFile applies StrictModes to the authorized file and reads it (a
+// missing file is an empty set), then looks for the key among the public
+// key files it lists. Each key file must pass StrictModes too; one that is
+// missing, unreadable or fails the check is skipped, and the refusal names
+// it so a stale entry is easy to find.
 func authorizeFile(path string, uid int, user, scheme string, key []byte) error {
 	if err := StrictModes(path, uid); err != nil {
 		return err
@@ -129,10 +134,39 @@ func authorizeFile(path string, uid int, user, scheme string, key []byte) error 
 	if err != nil {
 		return err
 	}
-	if !a.Authorized(scheme, key) {
-		return fmt.Errorf("%w: %s %s for %s", ErrNotAuthorized, keyfile.Fingerprint(scheme, key), scheme, user)
+	var skipped []error
+	for _, k := range a.Keys {
+		ok, err := keyFileHolds(k.File, uid, scheme, key)
+		if ok {
+			return nil
+		}
+		if err != nil {
+			skipped = append(skipped, err)
+		}
 	}
-	return nil
+	err = fmt.Errorf("%w: %s %s for %s", ErrNotAuthorized, keyfile.Fingerprint(scheme, key), scheme, user)
+	if len(skipped) > 0 {
+		err = fmt.Errorf("%w (skipped: %v)", err, errors.Join(skipped...))
+	}
+	return err
+}
+
+// keyFileHolds reports whether the public key file at path holds (scheme,
+// key). Scheme names compare case-insensitively, as hpqc's registries do.
+func keyFileHolds(path string, uid int, scheme string, key []byte) (bool, error) {
+	if err := StrictModes(path, uid); err != nil {
+		return false, err
+	}
+	pubs, err := keyfile.LoadPublic(path)
+	if err != nil {
+		return false, err
+	}
+	for _, p := range pubs {
+		if strings.EqualFold(p.Scheme, scheme) && bytes.Equal(p.Public, key) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // StrictModes is sshd's check on an authorized file before it is trusted:

@@ -795,12 +795,16 @@ Unknown-host policy follows OpenSSH's `StrictHostKeyChecking` (`-o`):
 `ask` (default; refuses without a terminal), `accept-new`, `yes`, `no`. A
 known address whose key differs is refused under every policy.
 
-`authorized.toml`, the static keys allowed to log in as one account:
+`authorized.toml`, the public key files whose keys may log in as one
+account. Each entry names a key file in hpqc PEM, as `noisesh-keygen key
+new` writes `<key>.pub`; a relative path is relative to the directory of
+`authorized.toml`. Keys are files, not inline, because a post-quantum
+public key is too big to paste. Each key file passes the same strict-modes
+check as `authorized.toml`; one that is missing or fails it is skipped.
 
 ```toml
 [[key]]
-scheme  = "x25519"
-key     = "<base64>"
+file    = "keys/laptop.pub"
 comment = "laptop"  # optional
 ```
 

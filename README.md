@@ -53,9 +53,7 @@ noiseshd --config /tmp/srv/noiseshd.toml &
 # Client: an identity the server accepts, and the server's host key pinned.
 noisesh-keygen key new --kind kem --scheme MLKEM768-X25519 --no-passphrase
 noiseshd host-line --config /tmp/srv/noiseshd.toml | noisesh-keygen host add - --name pq
-{ printf '[[key]]\nscheme = "MLKEM768-X25519"\nkey = "'
-  noisesh-keygen key pub ~/.noisesh/keys/id_mlkem768-x25519 | grep -v -- ----- | tr -d '\n'
-  printf '"\n'; } >> ~/.noisesh/authorized.toml
+printf '[[key]]\nfile = "keys/id_mlkem768-x25519.pub"\n' >> ~/.noisesh/authorized.toml
 printf '[[host]]\nname = "local"\naddress = "127.0.0.1:7447"\nprotocol = "pq"\n' >> ~/.noisesh/config.toml
 
 noisesh local uname -a

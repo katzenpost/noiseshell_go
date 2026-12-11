@@ -2,9 +2,11 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -56,29 +58,31 @@ func TestKnownHostsBadKey(t *testing.T) {
 }
 
 func TestAuthorized(t *testing.T) {
-	path := filepath.Join(t.TempDir(), AuthorizedFile)
+	dir := t.TempDir()
+	path := filepath.Join(dir, AuthorizedFile)
 	a, err := LoadAuthorized(path)
-	if err != nil {
+	if err != nil || len(a.Keys) != 0 {
 		t.Fatalf("missing file must load as empty: %v", err)
 	}
-	key := bytes.Repeat([]byte{9}, 32)
-	if a.Authorized("x25519", key) {
-		t.Fatal("empty file authorizes")
-	}
-	a.Keys = append(a.Keys, AuthorizedKey{Scheme: "x25519", Key: key, Comment: "laptop"})
-	if err := SaveAuthorized(path, a); err != nil {
+	if err := os.WriteFile(path, []byte("[[key]]\nfile = \"keys/laptop.pub\"\ncomment = \"laptop\"\n\n[[key]]\nfile = \"/abs/desk.pub\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	b, err := LoadAuthorized(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !b.Authorized("x25519", key) || b.Authorized("X25519", key[:31]) || b.Authorized("MLKEM768-X25519", key) {
-		t.Fatal("authorization")
+	want := []AuthorizedKey{{File: filepath.Join(dir, "keys/laptop.pub"), Comment: "laptop"}, {File: "/abs/desk.pub"}}
+	if !reflect.DeepEqual(b.Keys, want) {
+		t.Fatalf("got %+v", b.Keys)
 	}
-	// Scheme names compare case-insensitively like hpqc's registry.
-	if !b.Authorized("X25519", key) {
-		t.Fatal("scheme case")
+	// Inline keys are gone: an unknown field is an error.
+	os.WriteFile(path, []byte("[[key]]\nscheme = \"x25519\"\nkey = \"AA==\"\n"), 0o600)
+	if _, err := LoadAuthorized(path); err == nil {
+		t.Fatal("inline key accepted")
+	}
+	os.WriteFile(path, []byte("[[key]]\ncomment = \"no file\"\n"), 0o600)
+	if _, err := LoadAuthorized(path); !errors.Is(err, ErrAuthorizedFile) {
+		t.Fatalf("entry without file: %v", err)
 	}
 }
 

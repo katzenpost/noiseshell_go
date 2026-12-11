@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -349,14 +350,15 @@ func TestFileStores(t *testing.T) {
 		t.Fatalf("%v %v", e, err)
 	}
 	au := &FileAuthorizer{User: "alice", Path: filepath.Join(dir, config.AuthorizedFile), UID: os.Getuid()}
-	if err := au.Authorize("alice", "x25519", []byte{2}); !errors.Is(err, ErrNotAuthorized) {
+	key := pubFile(t, filepath.Join(dir, "laptop.pub"))
+	if err := au.Authorize("alice", "x25519", key); !errors.Is(err, ErrNotAuthorized) {
 		t.Fatalf("empty file: %v", err)
 	}
-	config.SaveAuthorized(au.Path, &config.AuthorizedFileData{Keys: []config.AuthorizedKey{{Scheme: "x25519", Key: []byte{2}}}})
-	if err := au.Authorize("alice", "x25519", []byte{2}); err != nil {
+	writeAuthorized(t, au.Path, "laptop.pub")
+	if err := au.Authorize("alice", "x25519", key); err != nil {
 		t.Fatal(err)
 	}
-	if err := au.Authorize("bob", "x25519", []byte{2}); !errors.Is(err, ErrNotAuthorized) {
+	if err := au.Authorize("bob", "x25519", key); !errors.Is(err, ErrNotAuthorized) {
 		t.Fatalf("other user: %v", err)
 	}
 }
@@ -364,10 +366,7 @@ func TestFileStores(t *testing.T) {
 func TestStrictModes(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "sub", config.AuthorizedFile)
-	data := &config.AuthorizedFileData{Keys: []config.AuthorizedKey{{Scheme: "x25519", Key: []byte{2}}}}
-	if err := config.SaveAuthorized(path, data); err != nil {
-		t.Fatal(err)
-	}
+	writeAuthorized(t, path, "laptop.pub")
 	me := os.Getuid()
 	if err := StrictModes(path, me); err != nil {
 		t.Fatal(err)
@@ -420,12 +419,16 @@ func TestUserAuthorizer(t *testing.T) {
 		return nil, user.UnknownUserError(name)
 	}
 	a := &UserAuthorizer{Lookup: lookup, SystemDir: sys}
-	keyA, keyB := []byte{0xa}, []byte{0xb}
+	keys := filepath.Join(root, "keys")
+	pubA, pubB := filepath.Join(keys, "a.pub"), filepath.Join(keys, "b.pub")
+	keyA, keyB := pubFile(t, pubA), pubFile(t, pubB)
 	save := func(path string, key []byte) {
 		t.Helper()
-		if err := config.SaveAuthorized(path, &config.AuthorizedFileData{Keys: []config.AuthorizedKey{{Scheme: "x25519", Key: key}}}); err != nil {
-			t.Fatal(err)
+		pub := pubA
+		if string(key) == string(keyB) {
+			pub = pubB
 		}
+		writeAuthorized(t, path, pub)
 	}
 	// Nothing on disk: refused, not an error about files.
 	if err := a.Authorize("alice", "x25519", keyA); !errors.Is(err, ErrNotAuthorized) {
@@ -598,5 +601,58 @@ func TestRefusedRace(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// pubFile writes a fresh x25519 public key file at path (which ends in
+// .pub) and returns the key.
+func pubFile(t *testing.T, path string) []byte {
+	t.Helper()
+	k, err := keyfile.Generate(keyfile.KindNIKE, "x25519", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &keyfile.Header{Kind: k.Kind, Scheme: k.Scheme, Pub: k.Public}
+	if _, err := keyfile.SavePublic(strings.TrimSuffix(path, keyfile.PublicSuffix), h); err != nil {
+		t.Fatal(err)
+	}
+	return k.Public
+}
+
+// writeAuthorized writes an authorized file listing the given key files.
+func writeAuthorized(t *testing.T, path string, files ...string) {
+	t.Helper()
+	a := &config.AuthorizedFileData{}
+	for _, f := range files {
+		a.Keys = append(a.Keys, config.AuthorizedKey{File: f})
+	}
+	if err := config.SaveAuthorized(path, a); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAuthorizedKeyFiles: entries name public key files, relative to the
+// authorized file or absolute; a missing or loosely permitted key file is
+// skipped, and the refusal names it.
+func TestAuthorizedKeyFiles(t *testing.T) {
+	dir := t.TempDir()
+	other := t.TempDir()
+	au := &FileAuthorizer{User: "alice", Path: filepath.Join(dir, config.AuthorizedFile), UID: os.Getuid()}
+	rel := pubFile(t, filepath.Join(dir, "keys", "laptop.pub"))
+	abs := pubFile(t, filepath.Join(other, "desk.pub"))
+	loose := pubFile(t, filepath.Join(dir, "keys", "loose.pub"))
+	os.Chmod(filepath.Join(dir, "keys", "loose.pub"), 0o666)
+	writeAuthorized(t, au.Path, "keys/laptop.pub", filepath.Join(other, "desk.pub"), "keys/loose.pub", "keys/gone.pub")
+	for _, k := range [][]byte{rel, abs} {
+		if err := au.Authorize("alice", "x25519", k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := au.Authorize("alice", "x25519", loose)
+	if !errors.Is(err, ErrNotAuthorized) || !strings.Contains(err.Error(), "loose.pub") || !strings.Contains(err.Error(), "gone.pub") {
+		t.Fatalf("loose key file: %v", err)
+	}
+	if errors.Is(err, ErrStrictModes) {
+		t.Fatalf("a skipped key file must not read as a bad authorized file: %v", err)
 	}
 }
