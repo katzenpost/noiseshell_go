@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/pelletier/go-toml/v2"
 	"golang.org/x/sys/unix"
@@ -29,18 +28,24 @@ type KnownHost struct {
 	Comment string `toml:"comment,omitempty"`
 }
 
-// AuthorizedFileData is authorized.toml: the static keys allowed to log in
-// as the user whose config directory holds it.
+// AuthorizedFileData is authorized.toml: the public key files whose keys
+// may log in as the account whose directory holds it.
 type AuthorizedFileData struct {
 	Keys []AuthorizedKey `toml:"key"`
 }
 
-// AuthorizedKey is one [[key]] of authorized.toml.
+// AuthorizedKey is one [[key]] of authorized.toml: a public key file
+// (hpqc PEM, as noisesh-keygen writes <key>.pub). A relative path is
+// relative to the directory of authorized.toml; LoadAuthorized resolves
+// it. Keys are files because a post-quantum public key is far too big to
+// paste into TOML.
 type AuthorizedKey struct {
-	Scheme  string `toml:"scheme"`
-	Key     Base64 `toml:"key"`
+	File    string `toml:"file"`
 	Comment string `toml:"comment,omitempty"`
 }
+
+// ErrAuthorizedFile is a [[key]] of authorized.toml without a file.
+var ErrAuthorizedFile = errors.New("config: authorized [[key]] needs file")
 
 // Base64 is a byte string stored as standard base64 text in TOML.
 type Base64 []byte
@@ -79,17 +84,6 @@ func (k *KnownHostsFileData) Add(h KnownHost) {
 		}
 	}
 	k.Hosts = append(k.Hosts, h)
-}
-
-// Authorized reports whether (scheme, key) is listed. Scheme names compare
-// case-insensitively, as hpqc's registries do.
-func (a *AuthorizedFileData) Authorized(scheme string, key []byte) bool {
-	for _, k := range a.Keys {
-		if strings.EqualFold(k.Scheme, scheme) && string(k.Key) == string(key) {
-			return true
-		}
-	}
-	return false
 }
 
 // LoadKnownHosts reads path; a missing file is an empty set.
@@ -152,11 +146,20 @@ func SaveKnownHosts(path string, k *KnownHostsFileData) error {
 	return saveAtomic(path, k)
 }
 
-// LoadAuthorized reads path; a missing file is an empty set.
+// LoadAuthorized reads path; a missing file is an empty set. Relative key
+// file paths are resolved against the directory of path.
 func LoadAuthorized(path string) (*AuthorizedFileData, error) {
 	var a AuthorizedFileData
 	if err := loadOptional(path, &a); err != nil {
 		return nil, err
+	}
+	for i, k := range a.Keys {
+		if k.File == "" {
+			return nil, fmt.Errorf("%w (%s, entry %d)", ErrAuthorizedFile, path, i+1)
+		}
+		if !filepath.IsAbs(k.File) {
+			a.Keys[i].File = filepath.Join(filepath.Dir(path), k.File)
+		}
 	}
 	return &a, nil
 }

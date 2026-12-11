@@ -59,3 +59,21 @@ func writeNew(path string, b []byte, mode os.FileMode) error {
 	}
 	return fh.Close()
 }
+
+// LoadPublic reads the public key PEM at path (at most maxPEMSize bytes)
+// and returns every reading of it, as ParsePublicPEMAnyKind does.
+func LoadPublic(path string) ([]*PublicKey, error) {
+	fh, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer fh.Close()
+	b, err := io.ReadAll(io.LimitReader(fh, maxPEMSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxPEMSize {
+		return nil, fmt.Errorf("%w: %s exceeds %d bytes", ErrFormat, path, maxPEMSize)
+	}
+	return ParsePublicPEMAnyKind(b)
+}
