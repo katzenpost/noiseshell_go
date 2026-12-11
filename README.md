@@ -5,9 +5,10 @@ replacement whose only security layer is a Noise or post-quantum Noise
 handshake built from [hpqc](https://github.com/katzenpost/hpqc) primitives
 named in a config file.
 
-This README is for contributors who want to build it, run a server and a
-client on one machine, and follow the design. Operators trying it on
-FreeBSD will find the package in [packaging/freebsd](packaging/freebsd/README.md).
+This README is for people who want a noisesh connection from their
+laptop to a Linux server they already reach with ssh. Contributors will
+find the build and the design under [Building](#building) and
+[Documentation](#documentation).
 
 ## Is it for you?
 
@@ -24,49 +25,97 @@ files, and does not forward the agent. It is pre-alpha and has had no
 security review: if you need a remote shell today, use
 [OpenSSH](https://www.openssh.com/).
 
-## Fastest path
+## Quick start
 
-Requires Go 1.27 and a C compiler (hpqc's CTIDH legs use cgo). The first
-build takes a few minutes. This runs a server and a client as your own
-user on loopback:
+You need a Debian or Ubuntu server you can `ssh myserver` into and use
+sudo on, and a Linux laptop. Other systems and other ways to do this are
+in [docs/setup.md](docs/setup.md). Below, `203.0.113.7` stands for your
+server's address.
+
+**On the server** (in an ssh session):
+
+```sh
+# 1. Install the package.
+curl -LO https://github.com/katzenpost/noiseshell_go/releases/latest/download/noiseshell_amd64.deb
+sudo apt install ./noiseshell_amd64.deb
+
+# 2. Start the server. The first start makes a host key and picks a port.
+sudo systemctl enable --now noiseshd
+
+# 3. Save the line clients use to pin the host key. Keep only the line
+#    with your server's address in it.
+sudo noiseshd host-line | grep 203.0.113.7 > myserver.hostline
+cat myserver.hostline
+```
+
+The line starts with `noisesh://203.0.113.7:PORT/`. Open that TCP port
+in the server's firewall, and in your hosting provider's firewall if it
+has one (for example `sudo ufw allow PORT/tcp`).
+
+**On the laptop:**
+
+```sh
+# 4. Install the same package (from the URL in step 1).
+sudo apt install ./noiseshell_amd64.deb
+
+# 5. Make your key. It asks for a passphrase.
+noisesh-keygen key new --kind kem --scheme X448-CTIDH1024-sntrup761-HQC256
+
+# 6. Pin the server's host key.
+scp myserver:myserver.hostline .
+noisesh-keygen host add - --name myserver < myserver.hostline
+
+# 7. Send your public key to the server.
+ssh myserver mkdir -p .noisesh/keys
+scp ~/.noisesh/keys/id_x448-ctidh1024-sntrup761-hqc256.pub myserver:.noisesh/keys/laptop.pub
+```
+
+8. On the laptop, add the server to `~/.noisesh/config.toml`, using
+   the port from step 3:
+
+   ```toml
+   [[host]]
+   name      = "myserver"
+   address   = "203.0.113.7:PORT"
+   transport = "tcp"
+   protocol  = "myserver"
+   ```
+
+9. On the server, authorize the key in `~/.noisesh/authorized.toml`:
+
+   ```toml
+   [[key]]
+   file = "keys/laptop.pub"
+   ```
+
+10. Connect:
+
+    ```sh
+    noisesh myserver                  # a shell
+    noisesh myserver uname -a         # one command
+    noisesh file put notes.txt myserver:notes.txt
+    rsync -e noisesh -a ./photos/ myserver:photos/
+    ```
+
+Set `user = "..."` in the `[[host]]` entry, or run
+`noisesh alice@myserver`, if your account name on the server is
+different. To type the passphrase once per login rather than for every
+connection, use the [agent](docs/agent.md). Port forwarding works as
+with ssh: `noisesh -N -L 8080:localhost:80 myserver`.
+
+## Building
+
+You need Go 1.27 and a C compiler: hpqc's CTIDH code uses cgo.
 
 ```sh
 git clone https://github.com/katzenpost/noiseshell_go
 cd noiseshell_go
-make build
-export PATH=$PWD/bin:$PATH
-
-# Server: a host key, a protocol file and a config with one listener.
-mkdir -p /tmp/srv
-noisesh-keygen key new --kind kem --scheme MLKEM768-X25519 --out /tmp/srv/host_key --no-passphrase
-noisesh-keygen protocol new --kind pqnoise --kem MLKEM768-X25519 --name pq --out /tmp/srv/pq.toml
-cat > /tmp/srv/noiseshd.toml <<'EOT'
-host_key = "/tmp/srv/host_key"
-sandbox_allow_partial = ["transport-quic"]   # FreeBSD; on macOS: sandbox = "best-effort"
-[[listener]]
-transport = "quic"
-listen    = "127.0.0.1:7447"
-protocol  = "pq.toml"                        # relative to this file
-EOT
-noiseshd --config /tmp/srv/noiseshd.toml &
-
-# Client: an identity the server accepts, and the server's host key pinned.
-noisesh-keygen key new --kind kem --scheme MLKEM768-X25519 --no-passphrase
-noiseshd host-line --config /tmp/srv/noiseshd.toml | noisesh-keygen host add - --name pq
-printf '[[key]]\nfile = "keys/id_mlkem768-x25519.pub"\n' >> ~/.noisesh/authorized.toml
-printf '[[host]]\nname = "local"\naddress = "127.0.0.1:7447"\nprotocol = "pq"\n' >> ~/.noisesh/config.toml
-
-noisesh local uname -a
-noisesh local                                    # a shell on a pty
-noisesh file put ./README.md local:README.copy   # file mode (not SFTP)
-rsync -e noisesh -a ./docs/ local:/tmp/docs-copy/
+make build                        # bin/noisesh, bin/noiseshd, ...
+make linux-packages               # dist/*.deb and dist/*.pkg.tar.zst (needs nfpm)
 ```
 
-An unprivileged server serves only its own account and reads that
-account's `~/.noisesh/authorized.toml`. More to try:
-[port forwarding](docs/spec/README.md#52-direct_tcp-and-forwarded_tcp)
-(`noisesh -N -L 8080:localhost:80 local`), the
-[agent](docs/agent.md) and `GIT_SSH_COMMAND=noisesh git clone ...`.
+[docs/setup.md](docs/setup.md#one-machine-from-source) runs a server and
+a client on one machine from this build.
 
 ## Map
 
