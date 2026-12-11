@@ -70,15 +70,17 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@v31
+      # path: not the git checkout: the repository uses sha256 objects,
+      # which nix (libgit2) cannot open.
       - name: Build
-        run: nix build -L .#default
+        run: nix build -L "path:$PWD#default"
       - name: Run
         run: ./result/bin/noisesh --version && ./result/bin/noisesh-keygen --help >/dev/null
       - name: NixOS module evaluates
         run: |
           nix eval --impure --raw --expr '
             let
-              f = builtins.getFlake (toString ./.);
+              f = builtins.getFlake "path:${toString ./.}";
               sys = f.inputs.nixpkgs.lib.nixosSystem {
                 system = "x86_64-linux";
                 modules = [ f.nixosModules.default {
