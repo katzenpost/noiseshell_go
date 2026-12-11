@@ -79,6 +79,7 @@ account's `~/.noisesh/authorized.toml`. More to try:
 - [`transport`](transport): the transport interfaces and `quic`, `tcp`, `socks`, `pigeonhole`.
 - [`mux`](mux): channel multiplexing, `inbandmux` and `nativemux`, and the send clock.
 - [`conn`](conn): dial and accept: handshake, known hosts, authorized keys.
+- [`fingerprint`](fingerprint): a key fingerprint as an identicon and a word phrase, for people to compare.
 - [`session`](session): exec and shell sessions.
 - [`forward`](forward): `-L`, `-R` and `-D` port forwarding.
 - [`filemode`](filemode): the file transfer protocol and its client and server.

@@ -15,6 +15,7 @@ const (
 	flagNewPassFD     = "new-passphrase-fd"
 	flagNewNoPass     = "new-no-passphrase"
 	flagName          = "name"
+	flagVisual        = "visual"
 	flagKEM           = "kem"
 	flagNIKE          = "nike"
 	flagCipher        = "cipher"

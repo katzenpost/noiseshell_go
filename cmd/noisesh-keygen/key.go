@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/katzenpost/noiseshell_go/config"
+	fpvisual "github.com/katzenpost/noiseshell_go/fingerprint"
 	"github.com/katzenpost/noiseshell_go/keyfile"
 )
 
@@ -124,39 +126,64 @@ func keyPubCommand() *cobra.Command {
 }
 
 func keyFingerprintCommand() *cobra.Command {
-	return &cobra.Command{
-		Use:   "fingerprint <keyfile|pubfile>",
+	var visual bool
+	cmd := &cobra.Command{
+		Use:   "fingerprint <keyfile|pubfile> [--visual]",
 		Short: "print a key's fingerprint, scheme and comment",
-		Args:  cobra.ExactArgs(1),
+		Long: `fingerprint prints the key's fingerprint, scheme and comment on one line.
+--visual adds the identicon and word phrase noisesh shows when it first
+meets a host key, for comparing by eye or reading aloud.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			b, err := os.ReadFile(args[0])
 			if err != nil {
 				return err
 			}
-			w := cmd.OutOrStdout()
+			var fp, scheme, line string
 			if f, err := keyfile.Decode(b); err == nil {
-				line := f.Fingerprint() + " " + f.Scheme
+				fp, scheme = f.Fingerprint(), f.Scheme
+				line = fp + " " + scheme
 				if f.Comment != "" {
 					line += " " + f.Comment
 				}
-				_, err = fmt.Fprintln(w, line)
-				return err
+			} else {
+				pubs, err := keyfile.ParsePublicPEMAnyKind(b)
+				if err != nil {
+					return err
+				}
+				pub := pubs[0]
+				fp, scheme = keyfile.Fingerprint(pub.Scheme, pub.Public), pub.Scheme
+				line = fp + " " + scheme
+				if len(pubs) > 1 {
+					// The fingerprint is the same either way; the kind is
+					// not known from the file.
+					line += " (" + keyfile.ErrAmbiguous.Error() + ")"
+				}
 			}
-			pubs, err := keyfile.ParsePublicPEMAnyKind(b)
-			if err != nil {
-				return err
-			}
-			pub := pubs[0]
-			line := keyfile.Fingerprint(pub.Scheme, pub.Public) + " " + pub.Scheme
-			if len(pubs) > 1 {
-				// The fingerprint is the same either way; the kind is not
-				// known from the file.
-				line += " (" + keyfile.ErrAmbiguous.Error() + ")"
-			}
-			_, err = fmt.Fprintln(w, line)
-			return err
+			return printFingerprint(cmd.OutOrStdout(), line, fp, scheme, visual)
 		},
 	}
+	cmd.Flags().BoolVar(&visual, flagVisual, false, "also print the identicon and word phrase")
+	return cmd
+}
+
+// printFingerprint writes line and, with visual, the identicon and words,
+// in colour when w is a colour terminal.
+func printFingerprint(w io.Writer, line, fp, scheme string, visual bool) error {
+	if _, err := fmt.Fprintln(w, line); err != nil || !visual {
+		return err
+	}
+	f, _ := w.(*os.File)
+	art, err := fpvisual.Art(fp, fpvisual.UseColour(f))
+	if err != nil {
+		return err
+	}
+	words, err := fpvisual.Words(fp)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w, "%swords: %s\n", art, words)
+	return err
 }
 
 func keyPasswdCommand() *cobra.Command {

@@ -28,7 +28,9 @@ const (
 	maxPassphraseSize = 4096
 
 	promptPassphrase = "Enter passphrase for %s: "
-	promptHostKey    = "The authenticity of host %s cannot be established.\n%s key fingerprint is %s.\nAre you sure you want to continue connecting (yes/no)? "
+	promptHostKey    = "The authenticity of host %s cannot be established.\n%s key fingerprint is %s.\n"
+	promptWords      = "words: %s\n"
+	promptContinue   = "Are you sure you want to continue connecting (yes/no)? "
 	answerYes        = "yes"
 	// msgAllocatedPort reports the port the server chose for -R 0 (ssh's
 	// wording).

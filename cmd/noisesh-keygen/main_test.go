@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/katzenpost/noiseshell_go/config"
+	fpvisual "github.com/katzenpost/noiseshell_go/fingerprint"
 	"github.com/katzenpost/noiseshell_go/keyfile"
 	"github.com/katzenpost/noiseshell_go/protocol"
 )
@@ -107,6 +108,14 @@ func TestKeyNewPassphraseFileAndSubcommands(t *testing.T) {
 	}
 	if !strings.HasPrefix(fpPub, f.Fingerprint()) {
 		t.Fatalf("fingerprint of pub file %q", fpPub)
+	}
+	// --visual adds the identicon and the words.
+	vis, err := run(t, "key", "fingerprint", "--visual", out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if words, _ := fpvisual.Words(f.Fingerprint()); !strings.HasPrefix(vis, fpOut) || !strings.Contains(vis, "words: "+words) || !strings.Contains(vis, "┌") {
+		t.Fatalf("visual fingerprint %q", vis)
 	}
 
 	nf := writeFile(t, filepath.Join(dir, "newpass"), "s3cret")
