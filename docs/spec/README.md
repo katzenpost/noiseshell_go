@@ -808,10 +808,11 @@ Which file decides for the account `<user>` depends on how the server
 runs. A privileged `noiseshd` reads, in this order and the first one that
 exists wins: the operator's `/etc/noisesh/authorized.d/<user>.toml`, else
 the user's own `<home>/.noisesh/authorized.toml` (the server cannot
-see the user's environment and honours nothing else). An unprivileged
 `noiseshd` serves only the account it runs as and reads that account's
-`$NOISESH_HOME/authorized.toml` (default `~/.noisesh`). In every case the file is read with sshd's
-strict modes: the file and the directory holding it must be owned by the account or by root and be neither group
+see the user's environment and honours nothing else). An unprivileged
+`$NOISESH_HOME/authorized.toml` (default `~/.noisesh`). In every case
+the file is read with sshd's strict modes: the file and the directory
+holding it must be owned by the account or by root and be neither group
 nor world writable, and the file must be a regular file; otherwise the
 file is ignored and the login refused. `<user>` must be a plain file name
 (no path separator, not starting with a dot) or it is treated as an
