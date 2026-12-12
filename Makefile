@@ -68,8 +68,10 @@ completions: build
 	done
 
 # Native Go fuzzing of the peer-facing parsers, FUZZTIME per target (go
-# test takes one -fuzz target at a time). CI runs it on pull requests.
-FUZZTIME ?= 30s
+# test takes one -fuzz target at a time). Run by hand for as long as you
+# like, e.g. make fuzz FUZZTIME=2h; not in CI. Plain go test still runs
+# each target's seed corpus and any crashers saved under testdata/fuzz.
+FUZZTIME ?= 10m
 FUZZ = $(GO) test -run '^$$' -fuzztime $(FUZZTIME)
 
 fuzz:
