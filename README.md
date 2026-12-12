@@ -24,7 +24,9 @@ forwarding, a connection master shared by concurrent invocations, and the
 `ssh` flag subset that rsync and git use. Transports are QUIC, TCP and
 SOCKS (for Tor). The server is privilege-separated like sshd, each role
 sandboxed where the platform allows. On a terminal, the client predicts
-local echo and roams across networks the way mosh does.
+local echo and roams across networks the way mosh does, and a terminal
+that speaks [OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume)
+reconnects an interactive session after it restarts.
 
 It does not speak the SSH protocol or SFTP, does not read OpenSSH config
 files, and does not forward the agent. It is pre-alpha and has had no
@@ -177,6 +179,7 @@ a client on one machine from this build.
 - [`forward`](forward): `-L`, `-R` and `-D` port forwarding.
 - [`filemode`](filemode): the file transfer protocol and its client and server.
 - [`master`](master): the connection master.
+- [`osc7577`](osc7577): OSC 7577 resume reports, so a terminal reconnects a shell after it restarts.
 - [`privsep`](privsep): the server's roles (broker, key, transport, session) and their IPC.
 - [`sandbox`](sandbox): Capsicum, Landlock and pledge confinement ([docs/sandbox.md](docs/sandbox.md)).
 - [`agent`](agent), [`keyfile`](keyfile), [`config`](config), [`sshcompat`](sshcompat), [`term`](term), [`frame`](frame), [`channel`](channel): the agent protocol, key files, config files, ssh flags, terminals, frames, channel types.
