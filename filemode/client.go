@@ -57,6 +57,10 @@ func NewClient(ctx context.Context, rw io.ReadWriteCloser) (*Client, error) {
 		rw.Close()
 		return nil, fmt.Errorf("%w: server speaks file protocol version %d, this client %d", ErrProtocol, c.hello.Version, Version)
 	}
+	if c.hello.MaxRead == 0 || c.hello.MaxWrite == 0 {
+		rw.Close()
+		return nil, fmt.Errorf("%w: server limits max_read %d, max_write %d", ErrProtocol, c.hello.MaxRead, c.hello.MaxWrite)
+	}
 	return c, nil
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -172,38 +173,50 @@ func (c *Client) Get(ctx context.Context, remote []string, local string, progres
 	if st, err := os.Stat(local); err == nil && st.IsDir() {
 		local = filepath.Join(local, name)
 	}
-	return c.getFile(ctx, dir, name, filepath.ToSlash(filepath.Join(remote...)), a, local, progress)
+	root, err := os.OpenRoot(filepath.Dir(local))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return c.getFile(ctx, dir, name, filepath.ToSlash(filepath.Join(remote...)), a, root, filepath.Base(local), progress)
 }
 
 // getFile transfers one regular file whose attributes are known. The open,
 // the reads and the close are sent as one burst against a client-chosen
 // handle, so a small file costs one round trip.
-func (c *Client) getFile(ctx context.Context, dir Handle, name, remotePath string, a *Attrs, local string, progress Progress) error {
+// Every local operation goes through root, so a symlink (one a hostile
+// server had the client create, say) cannot lead a write or a chmod out
+// of the directory being written.
+func (c *Client) getFile(ctx context.Context, dir Handle, name, remotePath string, a *Attrs, root *os.Root, local string, progress Progress) error {
 	if a.Type != TypeRegular {
 		return fmt.Errorf("%w: %s", ErrNotRegular, remotePath)
 	}
 	if a.Size == nil || a.Mtime == nil {
 		return fmt.Errorf("%w: server omitted size or mtime", ErrProtocol)
 	}
+	if *a.Size > math.MaxInt64 {
+		return fmt.Errorf("%w: size %d of %s", ErrProtocol, *a.Size, remotePath)
+	}
 	size := int64(*a.Size)
 	rep := &reporter{fn: progress, path: remotePath, total: size}
-	if st, err := os.Stat(local); err == nil && st.Mode().IsRegular() && st.Size() == size && sameTime(st.ModTime(), a.Mtime) {
+	if st, err := root.Stat(local); err == nil && st.Mode().IsRegular() && st.Size() == size && sameTime(st.ModTime(), a.Mtime) {
 		rep.finish()
 		return nil
 	}
 	part := local + PartSuffix
 	var offset int64
-	if st, err := os.Stat(part); err == nil && st.Mode().IsRegular() && st.Size() <= size && sameTime(st.ModTime(), a.Mtime) {
+	if st, err := root.Lstat(part); err == nil && st.Mode().IsRegular() && st.Size() <= size && sameTime(st.ModTime(), a.Mtime) {
 		offset = st.Size()
 	}
 	flags := os.O_WRONLY | os.O_CREATE
 	if offset == 0 {
 		flags |= os.O_TRUNC
 	}
-	f, err := os.OpenFile(part, flags, fs.FileMode(DefaultCreateMode))
+	f, err := root.OpenFile(part, flags, fs.FileMode(PartFileMode))
 	if err != nil {
 		return err
 	}
+	f.Chmod(fs.FileMode(PartFileMode)) // a resumed part from before may be wider
 	// Whatever happens, the part is cut to the contiguous prefix that
 	// arrived and keeps the remote mtime, so a later run may resume it.
 	mtime := fromTime(a.Mtime)
@@ -213,7 +226,7 @@ func (c *Client) getFile(ctx context.Context, dir Handle, name, remotePath strin
 		if !complete {
 			f.Truncate(prefix)
 			f.Close()
-			os.Chtimes(part, mtime, mtime)
+			root.Chtimes(part, mtime, mtime)
 		}
 	}()
 	h := c.NewHandle()
@@ -239,10 +252,10 @@ func (c *Client) getFile(ctx context.Context, dir Handle, name, remotePath strin
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Chtimes(part, mtime, mtime); err != nil {
+	if err := root.Chtimes(part, mtime, mtime); err != nil {
 		return err
 	}
-	if err := os.Rename(part, local); err != nil {
+	if err := root.Rename(part, local); err != nil {
 		return err
 	}
 	complete = true
@@ -280,6 +293,9 @@ func (c *Client) readInto(ctx context.Context, h Handle, f *os.File, offset, siz
 			var res DataResult
 			if err := pend.wait(ctx, &res); err != nil {
 				return err
+			}
+			if int64(len(res.Data)) > n {
+				return fmt.Errorf("%w: read of %d bytes returned %d", ErrProtocol, n, len(res.Data))
 			}
 			if _, err := f.WriteAt(res.Data, off); err != nil {
 				return err
@@ -462,6 +478,11 @@ func (c *Client) GetTree(ctx context.Context, remote []string, local string, pro
 	if err := os.MkdirAll(local, fs.FileMode(DefaultMkdirMode)); err != nil {
 		return err
 	}
+	root, err := os.OpenRoot(local)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	var entries []Entry
 	if err := c.Tree(ctx, dir, 0, WantTransfer, func(e Entry) error {
 		entries = append(entries, e)
@@ -469,12 +490,15 @@ func (c *Client) GetTree(ctx context.Context, remote []string, local string, pro
 	}); err != nil {
 		return err
 	}
+	if err := checkTree(entries); err != nil {
+		return err
+	}
 	// Directories first, in order, so every file has its parent; then
 	// files concurrently; then directory modes, children before parents.
 	var dirs []Entry
 	for _, e := range entries {
 		if e.Attrs.Type == TypeDirectory {
-			if err := os.MkdirAll(filepath.Join(local, filepath.Join(e.Components...)), fs.FileMode(DefaultMkdirMode)); err != nil {
+			if err := root.MkdirAll(filepath.Join(e.Components...), fs.FileMode(DefaultMkdirMode)); err != nil {
 				return err
 			}
 			dirs = append(dirs, e)
@@ -489,7 +513,7 @@ func (c *Client) GetTree(ctx context.Context, remote []string, local string, pro
 			break
 		}
 		e := e
-		target := filepath.Join(local, filepath.Join(e.Components...))
+		target := filepath.Join(e.Components...)
 		parent := e.Components[:len(e.Components)-1]
 		name := e.Components[len(e.Components)-1]
 		remotePath := filepath.ToSlash(filepath.Join(append(append([]string{}, remote...), e.Components...)...))
@@ -500,7 +524,7 @@ func (c *Client) GetTree(ctx context.Context, remote []string, local string, pro
 				if err != nil {
 					return err
 				}
-				return c.getFile(ctx, d, name, remotePath, &e.Attrs, target, progress)
+				return c.getFile(ctx, d, name, remotePath, &e.Attrs, root, target, progress)
 			})
 		case TypeSymlink:
 			p.run(func(ctx context.Context) error {
@@ -512,8 +536,8 @@ func (c *Client) GetTree(ctx context.Context, remote []string, local string, pro
 				if err != nil {
 					return err
 				}
-				os.Remove(target)
-				return os.Symlink(t, target)
+				root.Remove(target)
+				return root.Symlink(t, target)
 			})
 		case TypeDirectory:
 		default:
@@ -526,8 +550,39 @@ func (c *Client) GetTree(ctx context.Context, remote []string, local string, pro
 		return err
 	}
 	for i := len(dirs) - 1; i >= 0; i-- {
-		if m := dirs[i].Attrs.Mode; m != nil {
-			os.Chmod(filepath.Join(local, filepath.Join(dirs[i].Components...)), fs.FileMode(*m&0o777))
+		m := dirs[i].Attrs.Mode
+		p := filepath.Join(dirs[i].Components...)
+		// Lstat: only a directory this transfer made gets the mode, never
+		// whatever a symlink in its place would lead to.
+		if st, err := root.Lstat(p); m != nil && err == nil && st.IsDir() {
+			root.Chmod(p, fs.FileMode(*m&0o777))
+		}
+	}
+	return nil
+}
+
+// checkTree refuses a tree listing that could make GetTree write
+// somewhere other than a fresh copy of it: every entry's parent must be a
+// directory listed before it, and no path may appear twice (a directory
+// later replaced by a symlink, say).
+func checkTree(entries []Entry) error {
+	seen := map[string]bool{}
+	dirs := map[string]bool{"": true}
+	for _, e := range entries {
+		if len(e.Components) == 0 {
+			return fmt.Errorf("%w: tree entry with no path", ErrProtocol)
+		}
+		p := strings.Join(e.Components, "/")
+		parent := strings.Join(e.Components[:len(e.Components)-1], "/")
+		if seen[p] {
+			return fmt.Errorf("%w: tree lists %q twice", ErrProtocol, p)
+		}
+		if !dirs[parent] {
+			return fmt.Errorf("%w: tree lists %q before its directory", ErrProtocol, p)
+		}
+		seen[p] = true
+		if e.Attrs.Type == TypeDirectory {
+			dirs[p] = true
 		}
 	}
 	return nil
