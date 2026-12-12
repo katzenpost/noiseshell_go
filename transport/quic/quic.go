@@ -50,9 +50,10 @@ func New(_ transport.Options) (transport.Transport, error) {
 
 func quicConfig() *quicgo.Config {
 	return &quicgo.Config{
-		KeepAlivePeriod:    KeepAlivePeriod,
-		MaxIdleTimeout:     MaxIdleTimeout,
-		MaxIncomingStreams: MaxIncomingStreams,
+		KeepAlivePeriod:      KeepAlivePeriod,
+		MaxIdleTimeout:       MaxIdleTimeout,
+		HandshakeIdleTimeout: HandshakeIdleTimeout,
+		MaxIncomingStreams:   MaxIncomingStreams,
 	}
 }
 
