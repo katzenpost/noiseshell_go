@@ -14,7 +14,11 @@ and `drainChannels` with the rotation.
 numbers modulo M; one hot channel; bulk channels each send data then an
 (urgent) EOF; a saturating hot producer (`HotSat`) refills whenever its
 queue is short. The timer may fire at any moment once armed, fairly only
-if `TimerFair`. Flush, close and rekey are not modelled here.
+if `TimerFair`. Flush, close and rekey are not modelled here. Nor is
+the cap on unread replies to the peer (`MaxQueuedControl`, PR #46): below
+it a reply is enqueued exactly like any control frame, and at it the
+connection fails, which is a close; the model's `CtrlFrames` stays far
+below the cap.
 
 **Checked.** `FifoOK` (per queue: nothing lost, duplicated or reordered on
 the wire), `ListsConsistent` (a channel is listed exactly when it has
