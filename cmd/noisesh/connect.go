@@ -59,7 +59,7 @@ func prepare(inv *sshcompat.Invocation, stderr io.Writer) (*target, error) {
 	if t.host.Protocol == "" {
 		return nil, fmt.Errorf("%s: %w", inv.Host, errNoProtocol)
 	}
-	pf, err := config.LoadProtocolNamed(filepath.Join(cfgDir, config.ProtocolsDir), t.host.Protocol)
+	pf, err := config.LoadProtocolNamed(cfgDir, t.host.Protocol)
 	if err != nil {
 		return nil, err
 	}

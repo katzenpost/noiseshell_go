@@ -3,7 +3,7 @@
 // number. Files and their locations (~/.noisesh is $NOISESH_HOME if set):
 //
 //	~/.noisesh/config.toml                        Client
-//	~/.noisesh/protocols/*.toml                   ProtocolFile (shared shape)
+//	~/.noisesh/<name>.toml                        ProtocolFile (shared shape)
 //	~/.noisesh/known_hosts.toml                   pinned host keys
 //	~/.noisesh/authorized.toml                    keys allowed to log in as me
 //	~/.noisesh/keys/                              identity key files

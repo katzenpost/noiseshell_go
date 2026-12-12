@@ -55,7 +55,7 @@ experimental at once.
 )
 
 var (
-	errNoProtocol = errors.New("no protocol for this host: add a [[host]] entry with protocol = \"<name>\" or set [defaults] protocol, where <name>.toml is in ~/.noisesh/protocols")
+	errNoProtocol = errors.New("no protocol for this host: add a [[host]] entry with protocol = \"<name>\" or set [defaults] protocol, where <name>.toml is in ~/.noisesh")
 	errNotYet     = errors.New("not implemented in this phase")
 )
 

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -125,13 +126,19 @@ func TestServerRefusesForeignPeer(t *testing.T) {
 	ownUID = func() int { return os.Getuid() + 1 }
 	path := serveAt(t) // the agent captures the faked uid at Listen
 	ownUID = os.Getuid
-	c, err := Dial(path) // the client's check passes: the agent is us
-	if err != nil {
+	// The client's check passes (the agent is us), unless the agent has
+	// already hung up on it: macOS then fails LOCAL_PEERCRED with
+	// ENOTCONN, where Linux and FreeBSD still answer. Either way the agent
+	// refused.
+	c, err := Dial(path)
+	switch {
+	case err == nil:
+		defer c.Close()
+		if _, err := c.List(); err == nil {
+			t.Fatal("agent answered a peer of another uid")
+		}
+	case !errors.Is(err, syscall.ENOTCONN):
 		t.Fatalf("client refused its own agent: %v", err)
-	}
-	defer c.Close()
-	if _, err := c.List(); err == nil {
-		t.Fatal("agent answered a peer of another uid")
 	}
 	raw, err := net.Dial("unix", path)
 	if err != nil {

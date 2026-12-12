@@ -856,7 +856,7 @@ noisesh://host:port/#proto=<canonical protocol string>&key=<base64 or PEM public
 
 The fragment is `application/x-www-form-urlencoded`, so `+`, `/` and `=`
 of the base64 are percent-encoded. `host add` pins the key under
-`host:port` and writes `protocols/<name>.toml` for the protocol string.
+`host:port` and writes `<name>.toml`, beside `config.toml`, for the protocol string.
 `host add -` reads the line from stdin, for keys (Classic McEliece) whose
 line is too long for a command-line argument.
 

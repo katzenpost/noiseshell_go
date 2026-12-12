@@ -598,7 +598,7 @@ line numbers. One per-user directory, `~/.noisesh` (`$NOISESH_HOME` if set), lik
 
 ```
 ~/.noisesh/config.toml                        client
-~/.noisesh/protocols/*.toml                   protocol instances (shared shape)
+~/.noisesh/<name>.toml                        protocol instances (shared shape)
 ~/.noisesh/known_hosts.toml                   pinned host keys
 ~/.noisesh/authorized.toml                    keys allowed to log in as me
 ~/.noisesh/keys/                              identity key files

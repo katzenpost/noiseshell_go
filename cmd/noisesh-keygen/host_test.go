@@ -38,7 +38,7 @@ func TestHostAdd(t *testing.T) {
 	if e == nil || e.Scheme != "x25519" || !bytes.Equal(e.Key, key) {
 		t.Fatalf("entry %+v", e)
 	}
-	p, err := config.LoadProtocolNamed(filepath.Join(dir, config.ProtocolsDir), "classic")
+	p, err := config.LoadProtocolNamed(dir, "classic")
 	if err != nil || p.Protocol.NIKE != "x25519" || p.Protocol.Name != "classic" {
 		t.Fatalf("%+v %v", p, err)
 	}
@@ -71,4 +71,26 @@ func TestHostAdd(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = os.Remove
+}
+
+// Protocol files sit beside config.toml, known_hosts.toml and
+// authorized.toml, so those names are refused, before anything is written.
+func TestHostAddReservedName(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(config.EnvHome, dir)
+	q := url.Values{}
+	q.Set("proto", "Noise_XX_x25519_ChaChaPoly_BLAKE2b")
+	q.Set("key", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{5}, 32)))
+	line := "noisesh://example.net:7447/#" + q.Encode()
+	for _, name := range []string{"config", "known_hosts", "authorized"} {
+		if _, err := run(t, "host", "add", line, "--name", name); !errors.Is(err, config.ErrProtocolName) {
+			t.Fatalf("%s: %v, want ErrProtocolName", name, err)
+		}
+		if _, err := run(t, "protocol", "new", "--kind", "noise", "--nike", "x25519", "--name", name); !errors.Is(err, config.ErrProtocolName) {
+			t.Fatalf("protocol new %s: %v, want ErrProtocolName", name, err)
+		}
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("wrote %v", entries)
+	}
 }
