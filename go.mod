@@ -2,6 +2,8 @@ module github.com/katzenpost/noiseshell_go
 
 go 1.27
 
+toolchain go1.27.5
+
 require (
 	github.com/charmbracelet/x/ansi v0.11.6
 	github.com/creack/pty v1.1.24

@@ -126,10 +126,6 @@ func addClientKey(t *testing.T, f *fixture, sock string) {
 	}
 }
 
-func agentEnv(f *fixture, sock string) []string {
-	return append(homeEnv(f.clientHome), agent.EnvAuthSock+"="+sock)
-}
-
 func TestAgentHandshake(t *testing.T) {
 	for _, proto := range []protoSpec{classical, pq} {
 		t.Run(proto.scheme, func(t *testing.T) {

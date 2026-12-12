@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -42,8 +41,6 @@ type Supervisor struct {
 	authorize conn.Authorizer
 	// userLookup resolves an account to spawn a session as; set in root mode.
 	userLookup *conn.UserAuthorizer
-
-	hostLinePrinted sync.Once
 
 	// sandbox is the policy the roles' SandboxStatus reports are held to.
 	sandbox sandboxPolicy

@@ -32,9 +32,3 @@ const (
 	cborOneByteLen = 0x18
 	cborTwoByteLen = 0x19
 )
-
-// Envelope keys.
-const (
-	keyKind = 0
-	keyBody = 1
-)
