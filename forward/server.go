@@ -2,9 +2,11 @@ package forward
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/katzenpost/noiseshell_go/channel"
 	"github.com/katzenpost/noiseshell_go/mux"
@@ -58,21 +60,25 @@ func (s *Server) OpenDirect(in mux.Incoming) error {
 	if p.Port == 0 || p.Port > MaxPort || p.Host == "" {
 		return in.Reject(mux.OpenErrRefused, rejectBadParams)
 	}
-	d := net.Dialer{Timeout: ConnectTimeout}
-	c, err := d.Dial("tcp", ListenAddrDial(p.Host, p.Port))
-	if err != nil {
-		s.Log.Debug("direct_tcp connect failed", "host", p.Host, "port", p.Port, "err", err)
-		return in.Reject(mux.OpenErrRefused, rejectConnect+": "+err.Error())
-	}
-	ch, err := in.Accept()
-	if err != nil {
-		c.Close()
-		return err
-	}
-	s.Log.Debug("direct_tcp", "host", p.Host, "port", p.Port, "origin", p.OrigHost)
+	// The connect may take ConnectTimeout: it runs on its own so the
+	// connection's other opens are not held up behind it.
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		d := net.Dialer{Timeout: ConnectTimeout}
+		c, err := d.Dial("tcp", ListenAddrDial(p.Host, p.Port))
+		if err != nil {
+			s.Log.Debug("direct_tcp connect failed", "host", p.Host, "port", p.Port, "err", err)
+			in.Reject(mux.OpenErrRefused, rejectConnect+": "+err.Error())
+			return
+		}
+		ch, err := in.Accept()
+		if err != nil {
+			s.Log.Debug("direct_tcp accept failed", "err", err)
+			c.Close()
+			return
+		}
+		s.Log.Debug("direct_tcp", "host", p.Host, "port", p.Port, "origin", p.OrigHost)
 		Bridge(ch, c)
 	}()
 	return nil
@@ -162,12 +168,27 @@ func (s *Server) forward(ctx context.Context, m mux.Mux, req *mux.Request) {
 }
 
 // accept opens a forwarded_tcp channel for each connection.
+// An error other than the listener closing (EMFILE, say) is retried after
+// a growing pause, as net/http does, rather than leaving the port bound
+// and unserved.
 func (s *Server) accept(ctx context.Context, m mux.Mux, rl *remoteListener) {
+	var pause time.Duration
 	for {
 		c, err := rl.l.Accept()
-		if err != nil {
+		if errors.Is(err, net.ErrClosed) {
 			return
 		}
+		if err != nil {
+			pause = min(max(2*pause, AcceptRetryMin), AcceptRetryMax)
+			s.Log.Debug("tcpip_forward accept failed; retrying", "err", err, "in", pause)
+			select {
+			case <-time.After(pause):
+				continue
+			case <-ctx.Done():
+				return
+			}
+		}
+		pause = 0
 		oh, op := splitOrigin(c.RemoteAddr())
 		params, err := Marshal(&ForwardedTCP{BindAddr: rl.bindAddr, BindPort: rl.bindPort, OrigHost: oh, OrigPort: op})
 		if err != nil {
