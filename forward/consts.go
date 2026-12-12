@@ -20,6 +20,10 @@ const (
 	// ConnectTimeout bounds the server's connect for a direct_tcp open and
 	// the client's for a forwarded_tcp open.
 	ConnectTimeout = 30 * time.Second
+	// AcceptRetryMin and AcceptRetryMax bound the pause before a -R
+	// listener retries a failed accept.
+	AcceptRetryMin = 5 * time.Millisecond
+	AcceptRetryMax = time.Second
 	// specSeparator separates the fields of -L, -R and -D arguments; ssh
 	// also accepts "/".
 	specSeparator    = ":"

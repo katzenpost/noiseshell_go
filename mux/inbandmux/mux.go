@@ -123,6 +123,17 @@ func (m *Mux) enqueueLocked(f frame.Frame) error {
 	return nil
 }
 
+// enqueueReplyLocked queues a control frame sent in answer to the peer
+// (pong, open_err, global_reply). Past MaxQueuedControl the peer is
+// asking faster than it reads, and the connection fails rather than
+// queueing without bound. Caller holds mu.
+func (m *Mux) enqueueReplyLocked(f frame.Frame) error {
+	if len(m.ctrl) >= MaxQueuedControl {
+		return fmt.Errorf("%w: peer left %d control replies unread", mux.ErrProtocol, len(m.ctrl))
+	}
+	return m.enqueueLocked(f)
+}
+
 // enqueueChannelLocked appends f to ch's queue, behind the channel's
 // earlier frames (open, data, stderr, eof, eor, close, request and reply
 // keep their order within a channel, so an exit_status request still
@@ -586,7 +597,7 @@ func (m *Mux) dispatchLocked(f frame.Frame) error {
 		select {
 		case m.incoming <- in:
 		default:
-			return m.enqueueLocked(&frame.OpenErr{Ch: f.Ch, Code: mux.OpenErrResource, Msg: "too many pending opens"})
+			return m.enqueueReplyLocked(&frame.OpenErr{Ch: f.Ch, Code: mux.OpenErrResource, Msg: "too many pending opens"})
 		}
 		return nil
 	case *frame.Global:
@@ -597,7 +608,7 @@ func (m *Mux) dispatchLocked(f frame.Frame) error {
 		select {
 		case m.globals <- req:
 		default:
-			return m.enqueueLocked(&frame.GlobalReply{ID: f.ID, OK: false})
+			return m.enqueueReplyLocked(&frame.GlobalReply{ID: f.ID, OK: false})
 		}
 		return nil
 	case *frame.GlobalReply:
@@ -612,7 +623,7 @@ func (m *Mux) dispatchLocked(f frame.Frame) error {
 		m.rekeyRecv = true
 		return nil
 	case *frame.Ping:
-		return m.enqueueLocked(&frame.Pong{})
+		return m.enqueueReplyLocked(&frame.Pong{})
 	case *frame.Pong:
 		for _, w := range m.pingWaiters {
 			close(w)

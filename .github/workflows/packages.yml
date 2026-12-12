@@ -1,0 +1,166 @@
+name: Packages
+
+# Builds and install-tests the best-effort packages: Debian and Arch (nfpm),
+# Nix (flake), FreeBSD/HardenedBSD (the port). A v* tag also publishes them
+# as a GitHub release.
+on:
+  pull_request:
+    paths:
+      - "packaging/**"
+      - "flake.nix"
+      - "flake.lock"
+      - "Makefile"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/packages.yml"
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: "1"
+  HIGHCTIDH_PORTABLE: "1"
+
+jobs:
+  linux:
+    name: debian and arch
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # git describe for the version
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Install nfpm
+        run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
+      - name: Build packages
+        run: make linux-packages NFPM="$(go env GOPATH)/bin/nfpm"
+      - name: Install and first start on Debian
+        run: |
+          docker run --rm -v "$PWD/dist:/dist" debian:stable sh -euc '
+            apt-get update -qq && apt-get install -y -qq /dist/*.deb
+            NOISESHD_KEM=MLKEM768-X25519 /usr/lib/noiseshell/noiseshd-firstrun
+            grep -q "^\[\[listener\]\]" /etc/noisesh/noiseshd.toml
+            noiseshd host-line && noiseshd fingerprint && noisesh --version'
+      - name: Install and first start on Arch
+        run: |
+          docker run --rm -v "$PWD/dist:/dist" archlinux:latest sh -euc '
+            pacman -Sy --noconfirm --needed grep coreutils >/dev/null
+            pacman -U --noconfirm /dist/*.pkg.tar.zst
+            NOISESHD_KEM=MLKEM768-X25519 /usr/lib/noiseshell/noiseshd-firstrun
+            noiseshd host-line && noiseshd fingerprint && noisesh --version'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+
+  nix:
+    name: nix
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+      # path: not the git checkout: the repository uses sha256 objects,
+      # which nix (libgit2) cannot open.
+      - name: Build
+        run: nix build -L "path:$PWD#default"
+      - name: Run
+        run: ./result/bin/noisesh --version && ./result/bin/noisesh-keygen --help >/dev/null
+      - name: NixOS module evaluates
+        run: |
+          nix eval --impure --raw --expr '
+            let
+              f = builtins.getFlake "path:${toString ./.}";
+              sys = f.inputs.nixpkgs.lib.nixosSystem {
+                system = "x86_64-linux";
+                modules = [ f.nixosModules.default {
+                  services.noiseshd = { enable = true; port = 41234; openFirewall = true; };
+                  boot.loader.grub.enable = false;
+                  fileSystems."/" = { device = "none"; fsType = "tmpfs"; };
+                  system.stateVersion = "25.11";
+                } ];
+              };
+            in sys.config.systemd.units."noiseshd.service".text' | grep ExecStart
+
+  freebsd:
+    # Built through the port from the pushed commit or tag, so only on main
+    # and tags (a PR's merge commit is not fetchable by the module proxy).
+    # The package also installs on HardenedBSD (same pkg ABI).
+    name: freebsd and hardenedbsd
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build the port's package in a FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          envs: "GITHUB_SHA GITHUB_REF_TYPE GITHUB_REF_NAME"
+          prepare: |
+            pkg install -y go git
+          run: |
+            set -e
+            git config --global --add safe.directory "*"
+            export GOTOOLCHAIN=auto
+            ref=$GITHUB_SHA
+            [ "$GITHUB_REF_TYPE" = tag ] && ref=$GITHUB_REF_NAME
+            modver=$(GOFLAGS=-mod=mod go list -m -f '{{.Version}}' "github.com/katzenpost/noiseshell_go@$ref")
+            portver=$(echo "$modver" | sed -e 's/^v//' -e 's/-.*//')
+            [ "$GITHUB_REF_TYPE" = tag ] || portver="$portver.$(date -u +%Y%m%d)"
+            cd packaging/freebsd/security/noiseshell
+            make BATCH=yes GO_MODULE="github.com/katzenpost/noiseshell_go@$modver" PORTVERSION="$portver" makesum package
+            mkdir -p "$GITHUB_WORKSPACE/dist"
+            cp work/pkg/*.pkg "$GITHUB_WORKSPACE/dist/"
+            pkg install -y work/pkg/*.pkg
+            noisesh --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: freebsd
+          path: dist/*.pkg
+
+  release:
+    name: release
+    if: github.ref_type == 'tag'
+    needs: [linux, nix, freebsd]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # Unversioned copies too, so releases/latest/download/<name>
+          # is a stable URL for the README.
+          cp dist/noiseshell_*_amd64.deb dist/noiseshell_amd64.deb
+          cp dist/noiseshell-*-x86_64.pkg.tar.zst dist/noiseshell-x86_64.pkg.tar.zst
+          cp dist/noiseshell-*.pkg dist/noiseshell-freebsd.pkg
+          cat > notes.md <<NOTES
+          Best-effort packages (not in the distributions' official repositories).
+
+          - Debian/Ubuntu: \`sudo apt install ./noiseshell_*.deb\`
+          - Arch: \`sudo pacman -U noiseshell-*.pkg.tar.zst\`
+          - FreeBSD/HardenedBSD: \`pkg install ./noiseshell-*.pkg\`
+          - Nix: \`nix profile install github:${GITHUB_REPOSITORY}/${TAG}\`; NixOS: \`nixosModules.default\`, \`services.noiseshd.enable = true;\`
+
+          The server is installed disabled: \`systemctl enable --now noiseshd\` (Linux) or \`sysrc noiseshd_enable=YES && service noiseshd start\` (FreeBSD).
+          NOTES
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file notes.md dist/*
