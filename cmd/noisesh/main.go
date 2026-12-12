@@ -236,8 +236,9 @@ func client(cmd *cobra.Command, args []string, resumeToken string, stdin io.Read
 	if ptyReq != nil {
 		restore, req.Resize = terminalSession(ctx, stdinFile)
 	}
-	resume.report()
-	code, err := session.Run(ctx, c.Mux, req, session.Stdio{Stdin: stdin, Stdout: stdout, Stderr: stderr}, log)
+	sessionOut, stopResume := resume.watch(stdout)
+	code, err := session.Run(ctx, c.Mux, req, session.Stdio{Stdin: stdin, Stdout: sessionOut, Stderr: stderr}, log)
+	stopResume()
 	restore()
 	if err != nil {
 		if ctx.Err() != nil {
