@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/katzenpost/noiseshell_go/osc7577"
@@ -40,25 +43,64 @@ func newResumer(token string, inv *sshcompat.Invocation, args []string, pty bool
 	return &resumer{token: token, argv: append([]string{exe}, args...), cwd: cwd, out: out, log: log}
 }
 
-// report tells the terminal how to resume; call it once the session is
-// about to run, with a fresh time each call.
+// sequence is a fresh report, or a clear when the command cannot be
+// reported, so an older report never outlives it.
+func (r *resumer) sequence() string {
+	s, err := osc7577.Report(r.token, os.Getpid(), time.Now().Unix(), r.argv, r.cwd)
+	if err == nil {
+		return s
+	}
+	r.log.Debug("not reporting resume command", "err", err)
+	s, _ = osc7577.Clear(r.token, os.Getpid(), time.Now().Unix())
+	return s
+}
+
+// report tells the terminal how to resume, once, while nothing else is
+// writing to the terminal (the thin client: the master writes the passed
+// descriptor itself, so a report on SIGCONT could land inside its output).
 func (r *resumer) report() {
 	if r == nil {
 		return
 	}
-	s, err := osc7577.Report(r.token, os.Getpid(), time.Now().Unix(), r.argv, r.cwd)
-	if err != nil {
-		r.log.Debug("not reporting resume command", "err", err)
-		// A command that cannot be reported must not leave an older one.
-		r.clear()
-		return
-	}
-	io.WriteString(r.out, s)
+	io.WriteString(r.out, r.sequence())
 }
 
-// clear withdraws the report. Call it only when the remote shell exited;
-// a signal or a lost connection leaves the report so the terminal brings
-// the session back.
+// watch reports now and again each time the process is continued after a
+// stop (kill -STOP, then SIGCONT), when the shell that had the terminal in
+// the meantime may have replaced the report. The session writes through
+// the returned writer, which puts each report between the remote side's
+// escape sequences. Call stop when the session ends.
+func (r *resumer) watch(out io.Writer) (w io.Writer, stop func()) {
+	if r == nil {
+		return out, func() {}
+	}
+	sp := osc7577.NewSplicer(out)
+	sp.Splice(r.sequence())
+	ctx, cancel := context.WithCancel(context.Background())
+	cont := make(chan os.Signal, 1)
+	signal.Notify(cont, syscall.SIGCONT)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-cont:
+				sp.Splice(r.sequence())
+			}
+		}
+	}()
+	return sp, func() {
+		signal.Stop(cont)
+		cancel()
+		<-done
+	}
+}
+
+// clear withdraws the report. Call it only when the remote shell exited,
+// after the session's writes: a signal or a lost connection leaves the
+// report so the terminal brings the session back.
 func (r *resumer) clear() {
 	if r == nil {
 		return
