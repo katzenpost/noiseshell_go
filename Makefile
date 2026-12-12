@@ -12,7 +12,7 @@ VERSION_FLAG = -X $(MODULE)/internal/version.Version=$$(git describe --tags --al
 SYSCONFDIR ?= /etc/noisesh
 SYSCONFDIR_FLAG = -X $(MODULE)/config.SystemConfigDir=$(SYSCONFDIR)
 
-.PHONY: all build test vet fmt-check lint completions clean build-pigeonhole test-pigeonhole vet-pigeonhole
+.PHONY: all build test vet fmt-check lint fuzz completions clean build-pigeonhole test-pigeonhole vet-pigeonhole
 
 all: build
 
@@ -66,6 +66,17 @@ completions: build
 		$(BIN)/$$b completion zsh  > completions/zsh/_$$b || exit 1; \
 		$(BIN)/$$b completion fish > completions/fish/$$b.fish || exit 1; \
 	done
+
+# Native Go fuzzing of the peer-facing parsers, FUZZTIME per target (go
+# test takes one -fuzz target at a time). CI runs it on pull requests.
+FUZZTIME ?= 30s
+FUZZ = $(GO) test -run '^$$' -fuzztime $(FUZZTIME)
+
+fuzz:
+	$(FUZZ) -fuzz '^FuzzUnmarshal$$' ./frame
+	$(FUZZ) -fuzz '^FuzzDecodeBatch$$' ./frame
+	$(FUZZ) -fuzz '^FuzzReadFrame$$' ./filemode
+	$(FUZZ) -fuzz '^FuzzParseHostLine$$' ./cmd/noisesh-keygen
 
 clean:
 	rm -rf ./bin
