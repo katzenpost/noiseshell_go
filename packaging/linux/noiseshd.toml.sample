@@ -1,0 +1,25 @@
+# noiseshd configuration. See the specification, section 9 and 11:
+# https://github.com/katzenpost/noiseshell_go/blob/main/docs/spec/README.md
+#
+# noiseshd refuses to start without a [[listener]]: there is no default
+# port. The first start of noiseshd.service adds one on a random high port.
+
+host_key  = "/etc/noisesh/host_key"
+
+# Environment variables a client may set (sshd's AcceptEnv).
+# accept_env = ["GIT_PROTOCOL"]
+
+# [[listener]]
+# transport = "tcp"
+# listen    = "tcp:0.0.0.0:PORT"
+# protocol  = "/etc/noisesh/pq.toml"     # the listener's protocol file
+#
+# [[listener]]
+# transport = "quic"
+# listen    = "0.0.0.0:PORT"
+# protocol  = "/etc/noisesh/pq.toml"     # the listener's protocol file
+#
+# On Linux each role is confined with Landlock and no_new_privs. On a
+# kernel without Landlock noiseshd refuses to start unless you acknowledge
+# sandbox_allow_partial = ["key-no-landlock", "transport-no-landlock"]
+# (docs/sandbox.md).

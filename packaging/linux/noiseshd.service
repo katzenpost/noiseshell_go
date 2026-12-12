@@ -1,0 +1,21 @@
+[Unit]
+Description=noiseshell server (noiseshd)
+Documentation=https://github.com/katzenpost/noiseshell_go
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# NOISESHD_KEM, NOISESHD_PORT (first start) and NOISESHD_FLAGS.
+EnvironmentFile=-/etc/default/noiseshd
+# First start only: host key, protocol file and a config with one tcp
+# listener on a random high port, as the FreeBSD rc.d script does.
+ExecStartPre=/usr/lib/noiseshell/noiseshd-firstrun
+ExecStart=/usr/bin/noiseshd --config /etc/noisesh/noiseshd.toml $NOISESHD_FLAGS
+Restart=on-failure
+RestartSec=5
+# Like sshd: a restart does not kill the sessions it started.
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

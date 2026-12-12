@@ -1,0 +1,71 @@
+# nfpm (https://nfpm.goreleaser.com) builds the Debian (.deb) and Arch
+# (.pkg.tar.zst) packages from the same files: make linux-packages.
+# Binaries are built first into bin/ by make build SYSCONFDIR=/etc/noisesh.
+name: noiseshell
+arch: ${NFPM_ARCH}
+version: ${NFPM_VERSION}
+maintainer: katzenpost <noreply@katzenpost.network>
+description: |
+  Remote shell and file transfer over Noise and post-quantum Noise.
+  noisesh, noiseshd (privilege-separated server), noisesh-agent and
+  noisesh-keygen. The service is installed disabled.
+homepage: https://github.com/katzenpost/noiseshell_go
+license: AGPL-3.0-only
+section: net
+priority: optional
+
+contents:
+  - src: bin/noisesh
+    dst: /usr/bin/noisesh
+  - src: bin/noiseshd
+    dst: /usr/bin/noiseshd
+  - src: bin/noisesh-agent
+    dst: /usr/bin/noisesh-agent
+  - src: bin/noisesh-keygen
+    dst: /usr/bin/noisesh-keygen
+
+  - src: packaging/linux/noiseshd-firstrun
+    dst: /usr/lib/noiseshell/noiseshd-firstrun
+    file_info: {mode: 0755}
+  - src: packaging/linux/noiseshd.service
+    dst: /usr/lib/systemd/system/noiseshd.service
+  - src: packaging/linux/noiseshd.toml.sample
+    dst: /usr/share/noiseshell/noiseshd.toml.sample
+  - src: packaging/linux/noiseshd.default
+    dst: /etc/default/noiseshd
+    type: config|noreplace
+  - dst: /etc/noisesh
+    type: dir
+    file_info: {mode: 0755}
+  - dst: /etc/noisesh/authorized.d
+    type: dir
+    file_info: {mode: 0755}
+
+  - src: completions/bash/noisesh
+    dst: /usr/share/bash-completion/completions/noisesh
+  - src: completions/bash/noiseshd
+    dst: /usr/share/bash-completion/completions/noiseshd
+  - src: completions/bash/noisesh-agent
+    dst: /usr/share/bash-completion/completions/noisesh-agent
+  - src: completions/bash/noisesh-keygen
+    dst: /usr/share/bash-completion/completions/noisesh-keygen
+  - src: completions/zsh/
+    dst: /usr/share/zsh/vendor-completions/
+    packager: deb
+  - src: completions/zsh/
+    dst: /usr/share/zsh/site-functions/
+    packager: archlinux
+  - src: completions/fish/
+    dst: /usr/share/fish/vendor_completions.d/
+
+  - src: README.md
+    dst: /usr/share/doc/noiseshell/README.md
+  - src: LICENSE
+    dst: /usr/share/licenses/noiseshell/LICENSE
+
+scripts:
+  postinstall: packaging/linux/postinstall.sh
+
+deb:
+  fields:
+    Bugs: https://github.com/katzenpost/noiseshell_go/issues
