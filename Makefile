@@ -12,7 +12,7 @@ VERSION_FLAG = -X $(MODULE)/internal/version.Version=$$(git describe --tags --al
 SYSCONFDIR ?= /etc/noisesh
 SYSCONFDIR_FLAG = -X $(MODULE)/config.SystemConfigDir=$(SYSCONFDIR)
 
-.PHONY: all build test vet fmt-check lint vulncheck completions clean build-pigeonhole test-pigeonhole vet-pigeonhole
+.PHONY: all build test vet fmt-check lint vulncheck completions clean build-pigeonhole test-pigeonhole vet-pigeonhole linux-packages
 
 all: build
 
@@ -70,4 +70,23 @@ completions: build
 	done
 
 clean:
-	rm -rf ./bin
+	rm -rf ./bin ./dist
+
+# Linux packages: a .deb and an Arch .pkg.tar.zst in dist/, from the same
+# files (packaging/linux/nfpm.yaml). Needs nfpm
+# (go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest). The version
+# is git describe without the leading v, '-' turned into '.' (Arch allows
+# no '-' in a version).
+NFPM ?= nfpm
+NFPM_ARCH ?= amd64
+DIST = dist
+LINUX_PACKAGERS = deb archlinux
+
+linux-packages:
+	$(MAKE) build SYSCONFDIR=/etc/noisesh
+	@mkdir -p $(DIST)
+	@v=$$(git describe --tags 2>/dev/null || echo 0.0.0-$$(git rev-parse --short HEAD)); \
+	v=$$(echo "$$v" | sed -e 's/^v//' -e 's/-/./g'); \
+	for p in $(LINUX_PACKAGERS); do \
+		NFPM_VERSION=$$v NFPM_ARCH=$(NFPM_ARCH) $(NFPM) package --config packaging/linux/nfpm.yaml --packager $$p --target $(DIST)/ || exit 1; \
+	done

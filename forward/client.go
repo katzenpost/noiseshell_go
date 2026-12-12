@@ -190,17 +190,22 @@ func (f *Forwards) Open(in mux.Incoming) error {
 		in.Reject(mux.OpenErrRefused, rejectNoForward)
 		return ErrUnknownForward
 	}
-	d := net.Dialer{Timeout: ConnectTimeout}
-	c, err := d.Dial("tcp", ListenAddrDial(sp.Host, sp.Port))
-	if err != nil {
-		return in.Reject(mux.OpenErrRefused, rejectConnect+": "+err.Error())
-	}
-	ch, err := in.Accept()
-	if err != nil {
-		c.Close()
-		return err
-	}
-	go Bridge(ch, c)
+	// The connect may take ConnectTimeout: it runs on its own so the
+	// server's other forwarded opens are not held up behind it.
+	go func() {
+		d := net.Dialer{Timeout: ConnectTimeout}
+		c, err := d.Dial("tcp", ListenAddrDial(sp.Host, sp.Port))
+		if err != nil {
+			in.Reject(mux.OpenErrRefused, rejectConnect+": "+err.Error())
+			return
+		}
+		ch, err := in.Accept()
+		if err != nil {
+			c.Close()
+			return
+		}
+		Bridge(ch, c)
+	}()
 	return nil
 }
 

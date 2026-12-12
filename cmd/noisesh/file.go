@@ -9,9 +9,12 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -284,7 +287,7 @@ func runFileVerb(ctx context.Context, fc *filemode.Client, fi *fileInvocation, s
 		fmt.Fprint(stdout, formatAttrs(remotePath, a))
 		if a.Type == filemode.TypeSymlink {
 			if target, err := fc.Readlink(ctx, d, name); err == nil {
-				fmt.Fprintf(stdout, "target: %s\n", target)
+				fmt.Fprintf(stdout, "target: %s\n", terminalSafe(target))
 			}
 		}
 		return nil
@@ -310,7 +313,11 @@ func runFileVerb(ctx context.Context, fc *filemode.Client, fi *fileInvocation, s
 	case verbPut:
 		if fi.recursive {
 			remote := fi.remote
-			if _, err := fc.WalkPath(ctx, filemode.RootHandle, remote); err == nil || len(remote) == 0 {
+			h, err := fc.WalkPath(ctx, filemode.RootHandle, remote)
+			if err == nil && h != filemode.RootHandle {
+				fc.CloseHandle(ctx, h) // only probing that it exists
+			}
+			if err == nil || len(remote) == 0 {
 				// An existing directory (or the root) receives the tree
 				// under the local name, as cp -r does.
 				remote = append(append([]string{}, remote...), filepath.Base(fi.local))
@@ -374,12 +381,12 @@ func formatEntry(name string, a *filemode.Attrs) string {
 	}
 	owner, group := "-", "-"
 	if a.Owner != nil {
-		owner = *a.Owner
+		owner = terminalSafe(*a.Owner)
 	}
 	if a.Group != nil {
-		group = *a.Group
+		group = terminalSafe(*a.Group)
 	}
-	return fmt.Sprintf("%c%s %-8s %-8s %10d %s %s", letter, mode.String()[1:], owner, group, size, when, name)
+	return fmt.Sprintf("%c%s %-8s %-8s %10d %s %s", letter, mode.String()[1:], owner, group, size, when, terminalSafe(name))
 }
 
 // lsTimeFormat is the mtime column.
@@ -388,7 +395,7 @@ const lsTimeFormat = "2006-01-02 15:04"
 // formatAttrs prints every provided attribute, one per line.
 func formatAttrs(p string, a *filemode.Attrs) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "path: %s\ntype: %s\n", p, typeName(a.Type))
+	fmt.Fprintf(&b, "path: %s\ntype: %s\n", terminalSafe(p), typeName(a.Type))
 	if a.Size != nil {
 		fmt.Fprintf(&b, "size: %d\n", *a.Size)
 	}
@@ -399,10 +406,10 @@ func formatAttrs(p string, a *filemode.Attrs) string {
 		fmt.Fprintf(&b, "mode: %04o\n", *a.Mode)
 	}
 	if a.Owner != nil {
-		fmt.Fprintf(&b, "owner: %s\n", *a.Owner)
+		fmt.Fprintf(&b, "owner: %s\n", terminalSafe(*a.Owner))
 	}
 	if a.Group != nil {
-		fmt.Fprintf(&b, "group: %s\n", *a.Group)
+		fmt.Fprintf(&b, "group: %s\n", terminalSafe(*a.Group))
 	}
 	if a.Nlink != nil {
 		fmt.Fprintf(&b, "nlink: %d\n", *a.Nlink)
@@ -433,6 +440,7 @@ func typeName(t uint8) string {
 // newProgress prints transfer progress lines to w.
 func newProgress(w io.Writer) filemode.Progress {
 	return func(p string, done, total int64) {
+		p = terminalSafe(p)
 		switch {
 		case total == 0:
 			fmt.Fprintf(w, "%s\n", p)
@@ -457,4 +465,15 @@ func humanSize(n int64) string {
 		return fmt.Sprintf("%d %s", n, units[i])
 	}
 	return fmt.Sprintf("%.1f %s", v, units[i])
+}
+
+// terminalSafe returns s unchanged when it is printable UTF-8 and quoted
+// with Go escapes otherwise: names, owners and link targets come from the
+// server, and a control sequence in one must not reach the terminal
+// (scp's CVE-2019-6109).
+func terminalSafe(s string) string {
+	if !utf8.ValidString(s) || strings.IndexFunc(s, unicode.IsControl) >= 0 {
+		return strconv.Quote(s)
+	}
+	return s
 }

@@ -221,6 +221,10 @@ const (
 	// PartSuffix is appended to a transfer's temporary name, which is
 	// renamed over the target when the data is complete.
 	PartSuffix = ".noisesh-part"
+	// PartFileMode is a download's mode until it is complete: the remote
+	// mode is applied only then, so a private file is never readable by
+	// others half-written.
+	PartFileMode = 0o600
 	// ProgressInterval is how often a transfer reports progress.
 	ProgressInterval = 500 * time.Millisecond
 )

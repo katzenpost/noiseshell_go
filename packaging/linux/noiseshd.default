@@ -1,0 +1,10 @@
+# /etc/default/noiseshd: read by noiseshd.service.
+
+# Host key scheme generated on the first start.
+#NOISESHD_KEM=X448-CTIDH1024-sntrup761-HQC256
+
+# Listener port written on the first start (default: random 20000-60000).
+#NOISESHD_PORT=
+
+# Extra noiseshd flags, e.g. -v.
+#NOISESHD_FLAGS=
