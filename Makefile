@@ -12,7 +12,7 @@ VERSION_FLAG = -X $(MODULE)/internal/version.Version=$$(git describe --tags --al
 SYSCONFDIR ?= /etc/noisesh
 SYSCONFDIR_FLAG = -X $(MODULE)/config.SystemConfigDir=$(SYSCONFDIR)
 
-.PHONY: all build test vet fmt-check lint fuzz completions clean build-pigeonhole test-pigeonhole vet-pigeonhole linux-packages
+.PHONY: all build test vet fmt-check lint vulncheck fuzz completions clean build-pigeonhole test-pigeonhole vet-pigeonhole linux-packages
 
 all: build
 
@@ -49,13 +49,15 @@ vet-pigeonhole:
 fmt-check:
 	@out=$$(gofmt -l . ); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
-# golangci-lint is optional: skip with a note when it is not installed.
+# Pinned linters, fetched by go run: no separate install. CI runs both.
+STATICCHECK = honnef.co/go/tools/cmd/staticcheck@2026.2.2
+GOVULNCHECK = golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
 lint:
-	@if command -v golangci-lint >/dev/null 2>&1; then \
-		golangci-lint run ./...; \
-	else \
-		echo "lint: golangci-lint not installed, skipping"; \
-	fi
+	$(GO) run $(STATICCHECK) ./...
+
+vulncheck:
+	$(GO) run $(GOVULNCHECK) ./...
 
 # Regenerates the checked-in completion files from the built binaries.
 completions: build
