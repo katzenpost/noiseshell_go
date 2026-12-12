@@ -1143,8 +1143,8 @@ and frames are those of sections 2 to 6, and a `Conn` is a byte stream
 (PLAN D9). Clients reach a server with Contact Vouchers, one per client,
 minted by the operator; what the transport defines follows.
 
-**Daemon protocol.** The transport reaches kpclientd through the
-`thinclient` package (phase 4d), which speaks the daemon's thin-client
+**Daemon protocol.** The transport reaches kpclientd through
+katzenpost's Go thin client (`client/thin`), which speaks the daemon's
 wire protocol: 4-byte big-endian length-prefixed CBOR maps, `Request`
 from the client and `Response` from the daemon, string keys as in the
 upstream Go struct tags; the handshake is the daemon's
@@ -1163,8 +1163,7 @@ Contact Voucher requests `VoucherMint`, `VoucherDeriveStream`,
 `VoucherInduct` and `VoucherOpen`, which the daemon serves from
 hpqc/voucher without mixnet traffic (upstream `client/voucher.go`; the
 same four the Rust thin client sends for hushphone). Capabilities and
-indices travel in hpqc's binary form. Encodings are checked against the
-upstream thin_client test vectors (`thinclient/testdata`).
+indices travel in hpqc's binary form.
 
 **Vouchers.** A voucher is hpqc/voucher's 32-byte Contact Voucher token.
 Its text form, the *voucher code*, is standard base64 with padding (44
@@ -1320,4 +1319,4 @@ Under privilege separation the transport role opens the listener itself
 before its sandbox (there is no socket to inherit); the broker spawns it
 with the entry's `daemon` and `state_dir`, and the connection is relayed
 to the session as a bare stream (section 11.2). Reference:
-`transport/pigeonhole`, `thinclient`, `cmd/noiseshd/pigeonhole.go`.
+`transport/pigeonhole`, `cmd/noiseshd/pigeonhole.go`.

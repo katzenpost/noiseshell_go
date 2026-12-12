@@ -2,7 +2,7 @@
 
 `transport = "pigeonhole"` carries connections over the Katzenpost mixnet
 (spec section 13), reached through a local `kpclientd` (whose socket the
-entry names with `daemon`) by way of our own `thinclient` package. It is
+entry names with `daemon`) by way of katzenpost's `client/thin`. It is
 optional and experimental, and built only on request:
 
 ```sh
@@ -48,16 +48,12 @@ over it without the voucher. Read the caveats before using it:
   `--no-privsep`, or with `NOISESH_NO_SANDBOX=1`, and `sandbox =
   "best-effort"` in `noiseshd.toml` (under the default `required` both are
   startup errors), until the store works through a directory descriptor.
-- **Dependency.** The daemon is reached through `thinclient`, a client of
-  this repository that speaks kpclientd's wire protocol (length-prefixed
-  CBOR request and response maps over the daemon socket) as of katzenpost
-  v0.0.113 and implements only the handshake, the Pigeonhole requests and
-  the four voucher requests the transport needs. The price is wire
-  compatibility: the daemon protocol is pre-1.0 and unversioned, so a
-  kpclientd from another release may not understand these messages;
-  `thinclient`'s tests check its encodings against the upstream
-  thin_client test vectors. With the tag, `noisesh` links 375 packages
-  in 27 modules (11.8 MB stripped), against 366 in 25 (11.6 MB) without;
-  the katzenpost monorepo import `thinclient` replaced had made it 556
-  packages in 140 modules (19.9 MB).
+- **Dependency.** The daemon is reached through katzenpost's own Go thin
+  client, `github.com/katzenpost/katzenpost/client/thin`, pinned to
+  v0.0.113 in go.mod; the daemon protocol is pre-1.0 and unversioned, so
+  the pin moves only with a tested kpclientd release. Its imports bring
+  the CLI styling, prometheus, protobuf, quic-go and websocket libraries
+  into tagged builds: with the tag, `noisesh` links 561 packages in 69
+  modules (19.4 MB stripped), against 381 in 31 (11.5 MB) without. Default
+  builds are unaffected.
 

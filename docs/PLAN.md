@@ -756,7 +756,7 @@ Each phase ends with a PR per repo, tests, and README updates.
 | 1 | `protocol` (TOML to protocol instance to nyquist handshake), frames, channels, key file format, `noisesh-keygen` | Agility by string |
 | 2 | `noisesh` and a single-process `noiseshd --no-privsep` over both MVP transports (`quic`, `tcp`, `socks`; tested against a local Tor onion service): exec, pty, exit status, ssh flag subset, connection master (first `noisesh` holds the connection, later ones pass fds over a unix socket and open a channel); rsync and git end-to-end tests | Drop-in compatibility; transport interface holds |
 | 3 | Four-process `noiseshd` with sandboxes; `noisesh-agent`; nyquist delegation | Authority separation |
-| 4 | File mode; port forwarding (`-L`, `-R`, `-D`); `pigeonhole` transport to kpclientd (our own thin client since 4d) | File protocol, forwarding, mixnet transport |
+| 4 | File mode; port forwarding (`-L`, `-R`, `-D`); `pigeonhole` transport to kpclientd | File protocol, forwarding, mixnet transport |
 | 5 | Predictive echo with `echo_ack`, QUIC roaming via `AddPath`, output pacing | mosh parity |
 | 6 | Spec freeze for v1, CDDL schemas, test vectors | Rust and Lean can start |
 | later | Out-of-process transport plugins (separate programs over IPC); Reticulum; hardware key backends (PIV, OpenPGP card, PKCS#11); other handshake patterns only if a use case appears | Post-MVP |
@@ -829,17 +829,17 @@ Comparison, published as a table in `docs/` and kept current by CI:
 - Clean and incremental compile time.
 - Dependency chain: direct and transitive count, depth, number of distinct
   maintainers, unsafe or FFI code in the chain.
-  Decision (2026-12-09, phase 4d): the pigeonhole transport speaks to
-  kpclientd through our own `thinclient` package rather than importing the
-  `katzenpost` monorepo's Go thin client, whose removal took the build
-  from 140 to 57 modules and noisesh from 556 to 374 packages and from
-  19.9 to 11.8 MB stripped (TUI, prometheus, protobuf and websocket
-  gone); the wire protocol is pinned to katzenpost v0.0.113 and checked
-  against the upstream test vectors, and the pin moves only with a
-  tested daemon.
+  Decision (2026-12-12, reversing 2026-12-09): the pigeonhole transport
+  uses katzenpost's own Go thin client (`client/thin`, pinned to
+  v0.0.113) rather than a copy of it in this repository. The copy saved
+  size in tagged builds but duplicated code the katzenpost project owns
+  and would drift from the unversioned daemon protocol. The size is a
+  dependency problem to fix upstream (`client/thin` reaches prometheus
+  and the CLI helpers through `client/config` and `core/wire`), and it
+  costs only `-tags pigeonhole` builds.
   Decision (2026-12-10): the transport is optional and experimental,
   built only with `-tags pigeonhole` (default builds neither include nor
-  link it nor `thinclient`), and clients reach a server with Contact
+  link it), and clients reach a server with Contact
   Vouchers minted per client by the operator, replacing the rendezvous
   address, whose write capability let any client read others' connect
   boxes and write into their streams (spec section 13).

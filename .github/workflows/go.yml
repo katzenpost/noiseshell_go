@@ -45,8 +45,8 @@ jobs:
         run: go test -v ./...
 
   pigeonhole:
-    # The experimental pigeonhole transport and thinclient are built only
-    # with this tag; this job keeps them from rotting.
+    # The experimental pigeonhole transport is built only with this tag;
+    # this job keeps it from rotting.
     name: pigeonhole (-tags pigeonhole)
     runs-on: ubuntu-latest
     timeout-minutes: 30

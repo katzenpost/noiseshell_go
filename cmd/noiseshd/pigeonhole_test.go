@@ -13,7 +13,7 @@ import (
 
 	"github.com/katzenpost/noiseshell_go/config"
 	"github.com/katzenpost/noiseshell_go/internal/testutil"
-	"github.com/katzenpost/noiseshell_go/thinclient/thintest"
+	"github.com/katzenpost/noiseshell_go/internal/thintest"
 	"github.com/katzenpost/noiseshell_go/transport/pigeonhole"
 )
 

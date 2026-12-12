@@ -29,7 +29,7 @@ test:
 vet:
 	$(GO) vet ./...
 
-# The experimental pigeonhole transport and thinclient: built only with
+# The experimental pigeonhole transport: built only with
 # this tag (docs/spec section 13).
 PIGEONHOLE_TAGS = -tags pigeonhole
 

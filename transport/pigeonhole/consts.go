@@ -28,9 +28,6 @@ const (
 	RetryInterval = 2 * time.Second
 	// DialTimeout bounds connecting to kpclientd and its handshake.
 	DialTimeout = time.Minute
-	// LocalRequestTimeout bounds a daemon request that needs no mixnet
-	// traffic (deriving a capability, the voucher cryptography).
-	LocalRequestTimeout = 30 * time.Second
 
 	// Box layout: u32be connection number, u16be data length, data, zero
 	// padding to the box size.
