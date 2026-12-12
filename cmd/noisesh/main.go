@@ -26,6 +26,7 @@ import (
 	"github.com/katzenpost/noiseshell_go/internal/version"
 	"github.com/katzenpost/noiseshell_go/master"
 	"github.com/katzenpost/noiseshell_go/mux"
+	"github.com/katzenpost/noiseshell_go/osc7577"
 	"github.com/katzenpost/noiseshell_go/session"
 	"github.com/katzenpost/noiseshell_go/sshcompat"
 	"github.com/katzenpost/noiseshell_go/term"
@@ -65,6 +66,9 @@ func main() {
 
 // run is main without the process: tests call it with their own streams.
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	// Taken before anything else so no child and no -o SendEnv can pass
+	// the terminal's resume token on (OSC 7577 forbids sending it).
+	resumeToken, _ := osc7577.TakeToken()
 	root := cli.NewRoot(use, short, long)
 	root.DisableFlagParsing = true
 	root.Args = cobra.ArbitraryArgs
@@ -73,7 +77,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	code := 0
 	root.RunE = func(cmd *cobra.Command, args []string) error {
 		var err error
-		code, err = client(cmd, args, stdin, stdout, stderr)
+		code, err = client(cmd, args, resumeToken, stdin, stdout, stderr)
 		return err
 	}
 	// The file subcommand is dispatched here, on the first argument alone,
@@ -99,7 +103,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return code
 }
 
-func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+func client(cmd *cobra.Command, args []string, resumeToken string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	inv, err := sshcompat.Parse(args)
 	if err != nil {
 		return sshcompat.ExitConnectionError, err
@@ -146,6 +150,7 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 	if wantTTY(inv, stdinIsTTY) {
 		ptyReq = ptyRequest(stdinFile)
 	}
+	resume := newResumer(resumeToken, inv, args, ptyReq != nil && isTerminal(stdout), stdout, log)
 	predicted, err := predictMode(inv, ptyReq, stdout)
 	if err != nil {
 		return sshcompat.ExitConnectionError, err
@@ -162,6 +167,7 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 				if ptyReq != nil {
 					restore, resize = terminalSession(mctx, stdinFile)
 				}
+				resume.report()
 				code, err := mc.Run(mctx, master.Request{Command: inv.Command, Env: sendEnv(inv), PTY: ptyReq, Predict: modeName(predicted)}, stdinFile, outFile, errFile, resize)
 				restore()
 				mcancel()
@@ -172,6 +178,7 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 				case err != nil:
 					return sshcompat.ExitConnectionError, err
 				default:
+					resume.clear()
 					return code, nil
 				}
 			}
@@ -229,6 +236,7 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 	if ptyReq != nil {
 		restore, req.Resize = terminalSession(ctx, stdinFile)
 	}
+	resume.report()
 	code, err := session.Run(ctx, c.Mux, req, session.Stdio{Stdin: stdin, Stdout: stdout, Stderr: stderr}, log)
 	restore()
 	if err != nil {
@@ -240,6 +248,7 @@ func client(cmd *cobra.Command, args []string, stdin io.Reader, stdout, stderr i
 		}
 		return sshcompat.ExitConnectionError, err
 	}
+	resume.clear()
 	waitMaster()
 	return code, nil
 }
