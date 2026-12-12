@@ -2,5 +2,11 @@
 # Checked against the coalescer of PR #14 (phase5-interactive-v2); PR #16
 # adds to mux.go only the echo_ack dispatch and the queued-bytes count,
 # which models/tla_plus/echo describes; the coalescer is unchanged.
-checked-against: e0c32d0eb9fc96f6b53d7956d96d853021e186c2409f9600314acb27b80307ed
+# PR #46 routes the replies to the peer (pong, open_err, global_reply)
+# through enqueueReplyLocked: below MaxQueuedControl (4096) it is
+# enqueueLocked; at the cap it queues nothing and fails the connection,
+# which this model does not cover (close is out of scope, and CtrlFrames
+# stays far below the cap). The coalescer is unchanged; re-read at the
+# commit below.
+checked-against: 02574df26328320cd8ef071e6ad82d2214e67fcadc396381e92467c8326cc343
 mux/inbandmux/mux.go
