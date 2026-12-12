@@ -25,6 +25,12 @@ const (
 	// MaxIdleTimeout is how long without any packet before the connection
 	// is dead. Keepalives keep it from firing on an idle shell.
 	MaxIdleTimeout = 2 * time.Minute
+	// HandshakeIdleTimeout is how long without any packet before the QUIC
+	// handshake completes (the client's HANDSHAKE_DONE). quic-go's default
+	// of 5 s is short when the Noise handshake's megabyte-sized messages
+	// (Classic McEliece) follow at once on a loaded host or a slow link,
+	// and it fails with the same "no recent network activity" error.
+	HandshakeIdleTimeout = 30 * time.Second
 	// MaxIncomingStreams is the number of channels a peer may have open.
 	MaxIncomingStreams = 1024
 

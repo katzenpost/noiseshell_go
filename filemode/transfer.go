@@ -16,7 +16,8 @@ import (
 // Progress reports a transfer's state: the file (remote path for Get,
 // local for Put), bytes done and the total, at most every
 // ProgressInterval and once when the file completes. Skipped files report
-// done == total at once.
+// done == total at once. Calls are made one at a time, though a tree
+// transfer moves several files at once, so a Progress needs no lock.
 type Progress func(path string, done, total int64)
 
 // Transfer errors.
@@ -157,6 +158,7 @@ func chunk(limit uint32) uint32 { return min(ChunkSize, limit) }
 // with the remote's size and mtime is left alone; a part file with the
 // remote's mtime is resumed from its size.
 func (c *Client) Get(ctx context.Context, remote []string, local string, progress Progress) error {
+	progress = serial(progress)
 	if len(remote) == 0 {
 		return fmt.Errorf("%w: the root", ErrNotRegular)
 	}
@@ -326,6 +328,7 @@ func (c *Client) readInto(ctx context.Context, h Handle, f *os.File, offset, siz
 // with the local's size and mtime is left alone; a part with the local's
 // mtime is resumed from its size.
 func (c *Client) Put(ctx context.Context, local string, remote []string, progress Progress) error {
+	progress = serial(progress)
 	st, err := os.Stat(local)
 	if err != nil {
 		return err
@@ -470,6 +473,7 @@ func (c *Client) writeFrom(ctx context.Context, f *os.File, h Handle, offset, si
 // time with Outstanding requests across them. Symlinks are recreated;
 // other special files are skipped.
 func (c *Client) GetTree(ctx context.Context, remote []string, local string, progress Progress) error {
+	progress = serial(progress)
 	dir, err := c.WalkPath(ctx, RootHandle, remote)
 	if err != nil {
 		return err
@@ -627,6 +631,7 @@ func (d *dirHandles) closeAll(ctx context.Context) {
 // PutTree copies the local directory to the remote components (created if
 // missing). Symlinks are recreated; other special files are skipped.
 func (c *Client) PutTree(ctx context.Context, local string, remote []string, progress Progress) error {
+	progress = serial(progress)
 	if len(remote) > 0 {
 		parent, err := c.WalkPath(ctx, RootHandle, remote[:len(remote)-1])
 		if err != nil {
@@ -807,4 +812,18 @@ func (c *Client) RemoveTree(ctx context.Context, comps []string) error {
 	}
 	c.CloseHandle(ctx, top)
 	return c.Unlink(ctx, pd, name, UnlinkRemoveDir)
+}
+
+// serial makes p safe to call from the transfer's goroutines: calls are
+// made one at a time, as Progress promises. nil stays nil.
+func serial(p Progress) Progress {
+	if p == nil {
+		return nil
+	}
+	var mu sync.Mutex
+	return func(path string, done, total int64) {
+		mu.Lock()
+		defer mu.Unlock()
+		p(path, done, total)
+	}
 }
