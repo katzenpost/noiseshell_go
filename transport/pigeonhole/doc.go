@@ -3,7 +3,7 @@
 // Package pigeonhole is the experimental transport over Katzenpost
 // Pigeonhole streams (PLAN sections 3.1 and 10, phase 4c; research/05
 // section 1; spec section 13), reached through a local kpclientd by way of
-// the thinclient package. It is built only with -tags pigeonhole. It
+// katzenpost's client/thin. It is built only with -tags pigeonhole. It
 // implements transport.Conn as a byte stream (D9): the boxes beneath are
 // hidden.
 //

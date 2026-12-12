@@ -7,7 +7,7 @@ import (
 
 	"github.com/katzenpost/hpqc/voucher"
 
-	"github.com/katzenpost/noiseshell_go/thinclient"
+	"github.com/katzenpost/katzenpost/client/thin"
 )
 
 // The Contact Voucher requests are pure cryptography, served as kpclientd
@@ -18,19 +18,19 @@ import (
 func voucherErrorCode(err error) uint8 {
 	switch {
 	case errors.Is(err, voucher.ErrVoucherHashMismatch):
-		return thinclient.ThinClientErrorVoucherHashMismatch
+		return thin.ThinClientErrorVoucherHashMismatch
 	case errors.Is(err, voucher.ErrSignatureVerificationFailed):
-		return thinclient.ThinClientErrorVoucherSignatureInvalid
+		return thin.ThinClientErrorVoucherSignatureInvalid
 	case errors.Is(err, voucher.ErrSealOpenFailed):
-		return thinclient.ThinClientErrorVoucherSealOpenFailed
+		return thin.ThinClientErrorVoucherSealOpenFailed
 	}
-	return thinclient.ThinClientErrorInvalidRequest
+	return thin.ThinClientErrorInvalidRequest
 }
 
-func voucherMint(q *thinclient.VoucherMint) *thinclient.VoucherMintReply {
-	r := &thinclient.VoucherMintReply{QueryID: q.QueryID}
+func voucherMint(q *thin.VoucherMint) *thin.VoucherMintReply {
+	r := &thin.VoucherMintReply{QueryID: q.QueryID}
 	mint := voucher.VoucherMintCompact
-	if q.Form == thinclient.VoucherFormLong {
+	if q.Form == thin.VoucherFormLong {
 		mint = voucher.VoucherMintLong
 	}
 	m, err := mint(q.MessageWriteCap, q.DisplayName, nil)
@@ -43,8 +43,8 @@ func voucherMint(q *thinclient.VoucherMint) *thinclient.VoucherMintReply {
 	return r
 }
 
-func voucherInduct(q *thinclient.VoucherInduct) *thinclient.VoucherInductReply {
-	r := &thinclient.VoucherInductReply{QueryID: q.QueryID}
+func voucherInduct(q *thin.VoucherInduct) *thin.VoucherInductReply {
+	r := &thin.VoucherInductReply{QueryID: q.QueryID}
 	i, err := voucher.VoucherInduct(q.Voucher, q.VoucherPayload, q.WhoReply, nil, nil)
 	if err != nil {
 		r.ErrorCode = voucherErrorCode(err)
@@ -55,8 +55,8 @@ func voucherInduct(q *thinclient.VoucherInduct) *thinclient.VoucherInductReply {
 	return r
 }
 
-func voucherOpen(q *thinclient.VoucherOpen) *thinclient.VoucherOpenReply {
-	r := &thinclient.VoucherOpenReply{QueryID: q.QueryID}
+func voucherOpen(q *thin.VoucherOpen) *thin.VoucherOpenReply {
+	r := &thin.VoucherOpenReply{QueryID: q.QueryID}
 	o, err := voucher.VoucherOpenReply(q.VoucherSecretKey, q.SealedReply, q.MessageWriteCap)
 	if err != nil {
 		r.ErrorCode = voucherErrorCode(err)
@@ -66,8 +66,8 @@ func voucherOpen(q *thinclient.VoucherOpen) *thinclient.VoucherOpenReply {
 	return r
 }
 
-func voucherDeriveStream(q *thinclient.VoucherDeriveStream) *thinclient.VoucherDeriveStreamReply {
-	r := &thinclient.VoucherDeriveStreamReply{QueryID: q.QueryID}
+func voucherDeriveStream(q *thin.VoucherDeriveStream) *thin.VoucherDeriveStreamReply {
+	r := &thin.VoucherDeriveStreamReply{QueryID: q.QueryID}
 	s, err := voucher.DeriveVoucherStream(q.Voucher)
 	if err != nil {
 		r.ErrorCode = voucherErrorCode(err)

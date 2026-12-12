@@ -1,21 +1,19 @@
 //go:build pigeonhole
 
-// Package thintest is an in-process fake kpclientd for tests of the
-// thinclient package and the pigeonhole transport. It speaks the daemon's
-// framing and handshake, answers the Pigeonhole requests thinclient
-// implements, and keeps boxes in memory, addressed by their real BACAP box
-// IDs, so two clients of one Daemon see each other's writes as they would
-// through the mixnet. Envelopes are fakes: the "ciphertext" the daemon
-// returns is a CBOR note of the box and plaintext it stands for, and no
-// BACAP encryption happens. It is not for production use.
+// Package thintest is an in-process fake kpclientd, the Katzenpost client
+// daemon, for tests of the pigeonhole transport. It speaks the protocol of
+// katzenpost's client/thin, using that package's own message types:
+// framing, the handshake and the Pigeonhole requests the transport makes.
+// It keeps boxes in memory, addressed by their real BACAP box IDs, so two
+// clients of one Daemon see each other's writes as they would through the
+// mixnet. Envelopes are fakes: the descriptor the daemon returns is a CBOR
+// note of the box and plaintext it stands for, and no BACAP encryption
+// happens. It is not for production use.
 package thintest
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
-	"errors"
-	"fmt"
 	mrand "math/rand/v2"
 	"net"
 	"os"
@@ -23,10 +21,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fxamacker/cbor/v2"
 	"github.com/katzenpost/hpqc/bacap"
 	"golang.org/x/crypto/blake2b"
 
-	"github.com/katzenpost/noiseshell_go/thinclient"
+	"github.com/katzenpost/katzenpost/client/thin"
+	sgeo "github.com/katzenpost/katzenpost/core/sphinx/geo"
+	"github.com/katzenpost/katzenpost/pigeonhole"
+	pgeo "github.com/katzenpost/katzenpost/pigeonhole/geo"
 )
 
 // Defaults of a Daemon.
@@ -63,9 +65,9 @@ type stored struct {
 // and may be set before.
 type Daemon struct {
 	// Geometry is announced in the handshake.
-	Geometry thinclient.PigeonholeGeometry
+	Geometry pgeo.Geometry
 	// Sphinx is announced in the handshake.
-	Sphinx thinclient.SphinxGeometry
+	Sphinx sgeo.Geometry
 	// Offline announces the daemon as not connected to the mixnet.
 	Offline bool
 	// PKIDocument is sent in the handshake; empty means none yet.
@@ -76,13 +78,13 @@ type Daemon struct {
 	// NoGeometry omits the geometries, as an older daemon would.
 	NoGeometry bool
 	// InstanceToken is the daemon's own.
-	InstanceToken [thinclient.SessionTokenLength]byte
+	InstanceToken [sessionTokenLength]byte
 
 	mu       sync.Mutex
 	boxes    map[[32]byte]stored
-	sessions map[[thinclient.SessionTokenLength]byte][]byte
+	sessions map[[sessionTokenLength]byte][]byte
 	resends  map[[32]byte]chan struct{} // in flight, cancellable
-	requests []*thinclient.Request
+	requests []*thin.Request
 	conns    map[*conn]struct{}
 	writes   int
 
@@ -154,12 +156,12 @@ func (d *Daemon) Disconnect() {
 
 // Shutdown sends every client a ShutdownEvent and drops it.
 func (d *Daemon) Shutdown() {
-	d.Broadcast(&thinclient.Response{ShutdownEvent: &thinclient.ShutdownEvent{}})
+	d.Broadcast(&thin.Response{ShutdownEvent: &thin.ShutdownEvent{}})
 	d.Disconnect()
 }
 
 // Broadcast sends an unsolicited response to every client.
-func (d *Daemon) Broadcast(r *thinclient.Response) {
+func (d *Daemon) Broadcast(r *thin.Response) {
 	d.mu.Lock()
 	conns := make([]*conn, 0, len(d.conns))
 	for c := range d.conns {
@@ -176,14 +178,14 @@ func (d *Daemon) SetConnected(connected bool) {
 	d.mu.Lock()
 	d.Offline = !connected
 	d.mu.Unlock()
-	d.Broadcast(&thinclient.Response{ConnectionStatusEvent: &thinclient.ConnectionStatusEvent{IsConnected: connected, InstanceToken: d.InstanceToken}})
+	d.Broadcast(&thin.Response{ConnectionStatusEvent: &thin.ConnectionStatusEvent{IsConnected: connected, InstanceToken: d.InstanceToken}})
 }
 
 // Requests returns every request received so far, SessionToken included.
-func (d *Daemon) Requests() []*thinclient.Request {
+func (d *Daemon) Requests() []*thin.Request {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return append([]*thinclient.Request(nil), d.requests...)
+	return append([]*thin.Request(nil), d.requests...)
 }
 
 // Writes counts box writes, tombstones included.
@@ -209,16 +211,16 @@ func (d *Daemon) Box(readCap *bacap.ReadCap, idx *bacap.MessageBoxIndex) ([]byte
 func (d *Daemon) init() {
 	d.once.Do(func() {
 		d.boxes = make(map[[32]byte]stored)
-		d.sessions = make(map[[thinclient.SessionTokenLength]byte][]byte)
+		d.sessions = make(map[[sessionTokenLength]byte][]byte)
 		d.resends = make(map[[32]byte]chan struct{})
 		d.conns = make(map[*conn]struct{})
 		if d.Geometry.MaxPlaintextPayloadLength == 0 {
-			d.Geometry = thinclient.PigeonholeGeometry{MaxPlaintextPayloadLength: DefaultMaxPlaintext, NIKEName: "x25519", SignatureSchemeName: "Ed25519"}
+			d.Geometry = pgeo.Geometry{MaxPlaintextPayloadLength: DefaultMaxPlaintext, NIKEName: "x25519", SignatureSchemeName: "Ed25519"}
 		}
 		if d.Sphinx.UserForwardPayloadLength == 0 {
-			d.Sphinx = thinclient.SphinxGeometry{UserForwardPayloadLength: DefaultUserForwardPayloadLength, NIKEName: "x25519"}
+			d.Sphinx = sgeo.Geometry{UserForwardPayloadLength: DefaultUserForwardPayloadLength, NIKEName: "x25519"}
 		}
-		if d.InstanceToken == ([thinclient.SessionTokenLength]byte{}) {
+		if d.InstanceToken == ([sessionTokenLength]byte{}) {
 			rand.Read(d.InstanceToken[:])
 		}
 	})
@@ -238,22 +240,22 @@ func (d *Daemon) Serve(nc net.Conn) {
 		d.mu.Unlock()
 		nc.Close()
 	}()
-	status := &thinclient.ConnectionStatusEvent{IsConnected: !d.Offline, InstanceToken: d.InstanceToken}
+	status := &thin.ConnectionStatusEvent{IsConnected: !d.Offline, InstanceToken: d.InstanceToken}
 	if !d.NoGeometry {
 		geo, sphinx := d.Geometry, d.Sphinx
 		status.PigeonholeGeometry, status.SphinxGeometry = &geo, &sphinx
 	}
-	if err := c.send(&thinclient.Response{ConnectionStatusEvent: status}); err != nil {
+	if err := c.send(&thin.Response{ConnectionStatusEvent: status}); err != nil {
 		return
 	}
-	if err := c.send(&thinclient.Response{NewPKIDocumentEvent: &thinclient.NewPKIDocumentEvent{Payload: d.PKIDocument}}); err != nil {
+	if err := c.send(&thin.Response{NewPKIDocumentEvent: &thin.NewPKIDocumentEvent{Payload: d.PKIDocument}}); err != nil {
 		return
 	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
-		var req thinclient.Request
-		if err := thinclient.ReadFrame(nc, &req); err != nil {
+		var req thin.Request
+		if err := readFrame(nc, &req); err != nil {
 			return
 		}
 		d.mu.Lock()
@@ -274,10 +276,10 @@ func (d *Daemon) Serve(nc net.Conn) {
 	}
 }
 
-func (c *conn) send(r *thinclient.Response) error {
+func (c *conn) send(r *thin.Response) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return thinclient.WriteFrame(c.c, r)
+	return writeFrame(c.c, r)
 }
 
 // delay waits out one mixnet round trip.
@@ -289,113 +291,113 @@ func (d *Daemon) delay() {
 }
 
 // handle answers one request.
-func (d *Daemon) handle(req *thinclient.Request) *thinclient.Response {
+func (d *Daemon) handle(req *thin.Request) *thin.Response {
 	switch {
 	case req.SessionToken != nil:
 		d.mu.Lock()
 		app, resumed := d.sessions[req.SessionToken.ClientInstanceToken]
 		if !resumed {
-			app = make([]byte, thinclient.SessionTokenLength)
+			app = make([]byte, sessionTokenLength)
 			rand.Read(app)
 			d.sessions[req.SessionToken.ClientInstanceToken] = app
 		}
 		d.mu.Unlock()
-		return &thinclient.Response{SessionTokenReply: &thinclient.SessionTokenReply{AppID: app, Resumed: resumed}}
+		return &thin.Response{SessionTokenReply: &thin.SessionTokenReply{AppID: app, Resumed: resumed}}
 	case req.NewKeypair != nil:
-		return &thinclient.Response{NewKeypairReply: d.newKeypair(req.NewKeypair)}
+		return &thin.Response{NewKeypairReply: d.newKeypair(req.NewKeypair)}
 	case req.EncryptRead != nil:
-		return &thinclient.Response{EncryptReadReply: d.encryptRead(req.EncryptRead)}
+		return &thin.Response{EncryptReadReply: d.encryptRead(req.EncryptRead)}
 	case req.EncryptWrite != nil:
-		return &thinclient.Response{EncryptWriteReply: d.encryptWrite(req.EncryptWrite)}
+		return &thin.Response{EncryptWriteReply: d.encryptWrite(req.EncryptWrite)}
 	case req.StartResendingEncryptedMessage != nil:
-		return &thinclient.Response{StartResendingEncryptedMessageReply: d.resend(req.StartResendingEncryptedMessage)}
+		return &thin.Response{StartResendingEncryptedMessageReply: d.resend(req.StartResendingEncryptedMessage)}
 	case req.CancelResendingEncryptedMessage != nil:
-		return &thinclient.Response{CancelResendingEncryptedMessageReply: &thinclient.CancelResendingEncryptedMessageReply{
+		return &thin.Response{CancelResendingEncryptedMessageReply: &thin.CancelResendingEncryptedMessageReply{
 			QueryID: req.CancelResendingEncryptedMessage.QueryID, ErrorCode: d.cancel(req.CancelResendingEncryptedMessage.EnvelopeHash)}}
 	case req.StartResendingCopyCommand != nil:
-		return &thinclient.Response{StartResendingCopyCommandReply: d.copyCommand(req.StartResendingCopyCommand)}
+		return &thin.Response{StartResendingCopyCommandReply: d.copyCommand(req.StartResendingCopyCommand)}
 	case req.CancelResendingCopyCommand != nil:
-		return &thinclient.Response{CancelResendingCopyCommandReply: &thinclient.CancelResendingCopyCommandReply{
+		return &thin.Response{CancelResendingCopyCommandReply: &thin.CancelResendingCopyCommandReply{
 			QueryID: req.CancelResendingCopyCommand.QueryID, ErrorCode: d.cancel(req.CancelResendingCopyCommand.WriteCapHash)}}
 	case req.NextMessageBoxIndex != nil:
-		r := &thinclient.NextMessageBoxIndexReply{QueryID: req.NextMessageBoxIndex.QueryID}
+		r := &thin.NextMessageBoxIndexReply{QueryID: req.NextMessageBoxIndex.QueryID}
 		if req.NextMessageBoxIndex.MessageBoxIndex == nil {
-			r.ErrorCode = thinclient.ThinClientErrorInvalidRequest
-			return &thinclient.Response{NextMessageBoxIndexReply: r}
+			r.ErrorCode = thin.ThinClientErrorInvalidRequest
+			return &thin.Response{NextMessageBoxIndexReply: r}
 		}
 		next, err := req.NextMessageBoxIndex.MessageBoxIndex.NextIndex()
 		if err != nil {
-			r.ErrorCode = thinclient.ThinClientErrorInternalError
+			r.ErrorCode = thin.ThinClientErrorInternalError
 		}
 		r.NextMessageBoxIndex = next
-		return &thinclient.Response{NextMessageBoxIndexReply: r}
+		return &thin.Response{NextMessageBoxIndexReply: r}
 	case req.CreateCourierEnvelopesFromPayload != nil:
-		return &thinclient.Response{CreateCourierEnvelopesFromPayloadReply: d.createEnvelopes(req.CreateCourierEnvelopesFromPayload)}
+		return &thin.Response{CreateCourierEnvelopesFromPayloadReply: d.createEnvelopes(req.CreateCourierEnvelopesFromPayload)}
 	case req.VoucherMint != nil:
-		return &thinclient.Response{VoucherMintReply: voucherMint(req.VoucherMint)}
+		return &thin.Response{VoucherMintReply: voucherMint(req.VoucherMint)}
 	case req.VoucherInduct != nil:
-		return &thinclient.Response{VoucherInductReply: voucherInduct(req.VoucherInduct)}
+		return &thin.Response{VoucherInductReply: voucherInduct(req.VoucherInduct)}
 	case req.VoucherOpen != nil:
-		return &thinclient.Response{VoucherOpenReply: voucherOpen(req.VoucherOpen)}
+		return &thin.Response{VoucherOpenReply: voucherOpen(req.VoucherOpen)}
 	case req.VoucherDeriveStream != nil:
-		return &thinclient.Response{VoucherDeriveStreamReply: voucherDeriveStream(req.VoucherDeriveStream)}
+		return &thin.Response{VoucherDeriveStreamReply: voucherDeriveStream(req.VoucherDeriveStream)}
 	}
 	return nil
 }
 
-func (d *Daemon) newKeypair(q *thinclient.NewKeypair) *thinclient.NewKeypairReply {
-	r := &thinclient.NewKeypairReply{QueryID: q.QueryID}
-	if len(q.Seed) != thinclient.SeedLength {
-		r.ErrorCode = thinclient.ThinClientErrorInvalidRequest
+func (d *Daemon) newKeypair(q *thin.NewKeypair) *thin.NewKeypairReply {
+	r := &thin.NewKeypairReply{QueryID: q.QueryID}
+	if len(q.Seed) != seedLength {
+		r.ErrorCode = thin.ThinClientErrorInvalidRequest
 		return r
 	}
-	var seed [thinclient.SeedLength]byte
+	var seed [seedLength]byte
 	copy(seed[:], q.Seed)
 	wc, err := bacap.NewWriteCap(mrand.NewChaCha8(seed))
 	if err != nil {
-		r.ErrorCode = thinclient.ThinClientImpossibleNewWriteCapError
+		r.ErrorCode = thin.ThinClientImpossibleNewWriteCapError
 		return r
 	}
 	r.WriteCap, r.ReadCap, r.FirstMessageIndex = wc, wc.ReadCap(), wc.GetMessageBoxIndex()
 	return r
 }
 
-func (d *Daemon) encryptRead(q *thinclient.EncryptRead) *thinclient.EncryptReadReply {
-	r := &thinclient.EncryptReadReply{QueryID: q.QueryID}
+func (d *Daemon) encryptRead(q *thin.EncryptRead) *thin.EncryptReadReply {
+	r := &thin.EncryptReadReply{QueryID: q.QueryID}
 	if q.ReadCap == nil || q.MessageBoxIndex == nil {
-		r.ErrorCode = thinclient.ThinClientErrorInvalidRequest
+		r.ErrorCode = thin.ThinClientErrorInvalidRequest
 		return r
 	}
 	id, err := q.ReadCap.DeriveBoxID(q.MessageBoxIndex)
 	if err != nil {
-		r.ErrorCode = thinclient.ThinClientErrorInvalidReadCapability
+		r.ErrorCode = thin.ThinClientErrorInvalidReadCapability
 		return r
 	}
 	r.MessageCiphertext, r.EnvelopeDescriptor, r.EnvelopeHash = d.envelope(fakeEnvelope{BoxID: id.Bytes()})
 	if r.NextMessageBoxIndex, err = q.MessageBoxIndex.NextIndex(); err != nil {
-		r.ErrorCode = thinclient.ThinClientErrorInternalError
+		r.ErrorCode = thin.ThinClientErrorInternalError
 	}
 	return r
 }
 
-func (d *Daemon) encryptWrite(q *thinclient.EncryptWrite) *thinclient.EncryptWriteReply {
-	r := &thinclient.EncryptWriteReply{QueryID: q.QueryID}
+func (d *Daemon) encryptWrite(q *thin.EncryptWrite) *thin.EncryptWriteReply {
+	r := &thin.EncryptWriteReply{QueryID: q.QueryID}
 	if q.WriteCap == nil || q.MessageBoxIndex == nil {
-		r.ErrorCode = thinclient.ThinClientErrorInvalidRequest
+		r.ErrorCode = thin.ThinClientErrorInvalidRequest
 		return r
 	}
 	if len(q.Plaintext) > d.Geometry.MaxPlaintextPayloadLength {
-		r.ErrorCode = thinclient.ThinClientErrorPayloadTooLarge
+		r.ErrorCode = thin.ThinClientErrorPayloadTooLarge
 		return r
 	}
 	id, err := q.WriteCap.DeriveBoxID(q.MessageBoxIndex)
 	if err != nil {
-		r.ErrorCode = thinclient.ThinClientErrorInvalidWriteCapability
+		r.ErrorCode = thin.ThinClientErrorInvalidWriteCapability
 		return r
 	}
 	r.MessageCiphertext, r.EnvelopeDescriptor, r.EnvelopeHash = d.envelope(fakeEnvelope{Write: true, BoxID: id.Bytes(), Plaintext: bytes.Clone(q.Plaintext)})
 	if r.NextMessageBoxIndex, err = q.MessageBoxIndex.NextIndex(); err != nil {
-		r.ErrorCode = thinclient.ThinClientErrorInternalError
+		r.ErrorCode = thin.ThinClientErrorInternalError
 	}
 	return r
 }
@@ -403,7 +405,7 @@ func (d *Daemon) encryptWrite(q *thinclient.EncryptWrite) *thinclient.EncryptWri
 // envelope encodes a fake envelope: the descriptor carries the operation,
 // the ciphertext is a random stand-in, the hash is of the descriptor.
 func (d *Daemon) envelope(e fakeEnvelope) (ct, desc []byte, hash *[32]byte) {
-	desc, err := thinclient.Marshal(&e)
+	desc, err := cbor.Marshal(&e)
 	if err != nil {
 		panic(err)
 	}
@@ -415,11 +417,11 @@ func (d *Daemon) envelope(e fakeEnvelope) (ct, desc []byte, hash *[32]byte) {
 
 // resend performs the envelope's operation after a round trip, unless it is
 // cancelled first.
-func (d *Daemon) resend(q *thinclient.StartResendingEncryptedMessage) *thinclient.StartResendingEncryptedMessageReply {
-	r := &thinclient.StartResendingEncryptedMessageReply{QueryID: q.QueryID}
+func (d *Daemon) resend(q *thin.StartResendingEncryptedMessage) *thin.StartResendingEncryptedMessageReply {
+	r := &thin.StartResendingEncryptedMessageReply{QueryID: q.QueryID}
 	var e fakeEnvelope
-	if q.EnvelopeHash == nil || thinclient.Unmarshal(q.EnvelopeDescriptor, &e) != nil || len(e.BoxID) != 32 || (q.ReadCap == nil) == (q.WriteCap == nil) {
-		r.ErrorCode = thinclient.ThinClientErrorInvalidRequest
+	if q.EnvelopeHash == nil || cbor.Unmarshal(q.EnvelopeDescriptor, &e) != nil || len(e.BoxID) != 32 || (q.ReadCap == nil) == (q.WriteCap == nil) {
+		r.ErrorCode = thin.ThinClientErrorInvalidRequest
 		return r
 	}
 	cancelled := d.track(*q.EnvelopeHash)
@@ -436,7 +438,7 @@ func (d *Daemon) resend(q *thinclient.StartResendingEncryptedMessage) *thinclien
 		d.delay()
 		select {
 		case <-cancelled:
-			r.ErrorCode = thinclient.ThinClientErrorStartResendingCancelled
+			r.ErrorCode = thin.ThinClientErrorStartResendingCancelled
 			return r
 		default:
 		}
@@ -449,7 +451,7 @@ func (d *Daemon) resend(q *thinclient.StartResendingEncryptedMessage) *thinclien
 			// write of a box wins, and a tombstone replaces whatever is there.
 			if ok && len(e.Plaintext) > 0 {
 				if q.NoIdempotentBoxAlreadyExists {
-					r.ErrorCode = thinclient.ReplicaErrorBoxAlreadyExists
+					r.ErrorCode = pigeonhole.ReplicaErrorBoxAlreadyExists
 				}
 			} else {
 				d.boxes[k] = stored{plaintext: e.Plaintext, tombstone: len(e.Plaintext) == 0}
@@ -458,15 +460,15 @@ func (d *Daemon) resend(q *thinclient.StartResendingEncryptedMessage) *thinclien
 			return r
 		case !ok:
 			d.mu.Unlock()
-			r.ErrorCode = thinclient.ReplicaErrorBoxIDNotFound
+			r.ErrorCode = pigeonhole.ReplicaErrorBoxIDNotFound
 			continue
 		case s.tombstone:
 			d.mu.Unlock()
-			r.ErrorCode = thinclient.ReplicaErrorTombstone
+			r.ErrorCode = pigeonhole.ReplicaErrorTombstone
 			return r
 		}
 		d.mu.Unlock()
-		r.ErrorCode = thinclient.ThinClientSuccess
+		r.ErrorCode = thin.ThinClientSuccess
 		r.Plaintext = bytes.Clone(s.plaintext)
 		return r
 	}
@@ -492,7 +494,7 @@ func (d *Daemon) untrack(h [32]byte) {
 // flight is not an error, as upstream.
 func (d *Daemon) cancel(h *[32]byte) uint8 {
 	if h == nil {
-		return thinclient.ThinClientErrorInvalidRequest
+		return thin.ThinClientErrorInvalidRequest
 	}
 	d.mu.Lock()
 	ch, ok := d.resends[*h]
@@ -501,15 +503,15 @@ func (d *Daemon) cancel(h *[32]byte) uint8 {
 		close(ch)
 	}
 	d.mu.Unlock()
-	return thinclient.ThinClientSuccess
+	return thin.ThinClientSuccess
 }
 
 // createEnvelopes chunks the payload into fake copy-stream envelopes, each
 // a write of one destination box.
-func (d *Daemon) createEnvelopes(q *thinclient.CreateCourierEnvelopesFromPayload) *thinclient.CreateCourierEnvelopesFromPayloadReply {
-	r := &thinclient.CreateCourierEnvelopesFromPayloadReply{QueryID: q.QueryID}
+func (d *Daemon) createEnvelopes(q *thin.CreateCourierEnvelopesFromPayload) *thin.CreateCourierEnvelopesFromPayloadReply {
+	r := &thin.CreateCourierEnvelopesFromPayloadReply{QueryID: q.QueryID}
 	if q.DestWriteCap == nil || q.DestStartIndex == nil {
-		r.ErrorCode = thinclient.ThinClientErrorInvalidRequest
+		r.ErrorCode = thin.ThinClientErrorInvalidRequest
 		return r
 	}
 	idx := q.DestStartIndex
@@ -519,13 +521,13 @@ func (d *Daemon) createEnvelopes(q *thinclient.CreateCourierEnvelopesFromPayload
 		payload = payload[len(chunk):]
 		id, err := q.DestWriteCap.DeriveBoxID(idx)
 		if err != nil {
-			r.ErrorCode = thinclient.ThinClientErrorInvalidWriteCapability
+			r.ErrorCode = thin.ThinClientErrorInvalidWriteCapability
 			return r
 		}
 		_, desc, _ := d.envelope(fakeEnvelope{Write: true, BoxID: id.Bytes(), Plaintext: bytes.Clone(chunk)})
 		r.Envelopes = append(r.Envelopes, desc)
 		if idx, err = idx.NextIndex(); err != nil {
-			r.ErrorCode = thinclient.ThinClientErrorInternalError
+			r.ErrorCode = thin.ThinClientErrorInternalError
 			return r
 		}
 	}
@@ -535,15 +537,15 @@ func (d *Daemon) createEnvelopes(q *thinclient.CreateCourierEnvelopesFromPayload
 
 // copyCommand replays the envelopes stored in the temporary stream, from
 // its capability's own index on, into their destination boxes.
-func (d *Daemon) copyCommand(q *thinclient.StartResendingCopyCommand) *thinclient.StartResendingCopyCommandReply {
-	r := &thinclient.StartResendingCopyCommandReply{QueryID: q.QueryID}
+func (d *Daemon) copyCommand(q *thin.StartResendingCopyCommand) *thin.StartResendingCopyCommandReply {
+	r := &thin.StartResendingCopyCommandReply{QueryID: q.QueryID}
 	if q.WriteCap == nil {
-		r.ErrorCode = thinclient.ThinClientErrorInvalidRequest
+		r.ErrorCode = thin.ThinClientErrorInvalidRequest
 		return r
 	}
 	wcb, err := q.WriteCap.MarshalBinary()
 	if err != nil {
-		r.ErrorCode = thinclient.ThinClientErrorInvalidWriteCapability
+		r.ErrorCode = thin.ThinClientErrorInvalidWriteCapability
 		return r
 	}
 	h := blake2b.Sum256(wcb)
@@ -552,7 +554,7 @@ func (d *Daemon) copyCommand(q *thinclient.StartResendingCopyCommand) *thinclien
 	d.delay()
 	select {
 	case <-cancelled:
-		r.ErrorCode = thinclient.ThinClientErrorStartResendingCancelled
+		r.ErrorCode = thin.ThinClientErrorStartResendingCancelled
 		return r
 	default:
 	}
@@ -570,9 +572,9 @@ func (d *Daemon) copyCommand(q *thinclient.StartResendingCopyCommand) *thinclien
 			break
 		}
 		var e fakeEnvelope
-		if thinclient.Unmarshal(s.plaintext, &e) != nil || !e.Write || len(e.BoxID) != 32 {
-			r.ErrorCode = thinclient.ThinClientErrorCopyCommandFailed
-			r.ReplicaErrorCode = thinclient.ReplicaErrorInvalidPayload
+		if cbor.Unmarshal(s.plaintext, &e) != nil || !e.Write || len(e.BoxID) != 32 {
+			r.ErrorCode = thin.ThinClientErrorCopyCommandFailed
+			r.ReplicaErrorCode = pigeonhole.ReplicaErrorInvalidPayload
 			r.FailedEnvelopeIndex = uint64(n + 1)
 			return r
 		}
@@ -588,7 +590,7 @@ func (d *Daemon) copyCommand(q *thinclient.StartResendingCopyCommand) *thinclien
 		}
 	}
 	if n == 0 {
-		r.ErrorCode = thinclient.ThinClientErrorCopyCommandFailed
+		r.ErrorCode = thin.ThinClientErrorCopyCommandFailed
 	}
 	return r
 }
@@ -597,12 +599,4 @@ func key(b []byte) [32]byte {
 	var k [32]byte
 	copy(k[:], b)
 	return k
-}
-
-// Dial connects a thinclient to the Daemon's socket.
-func (d *Daemon) Dial(ctx context.Context) (*thinclient.Client, error) {
-	if d.l == nil {
-		return nil, errors.New("thintest: Daemon is not listening")
-	}
-	return thinclient.Dial(ctx, fmt.Sprintf("%s%s", thinclient.AddrPrefixUnix, d.Addr()))
 }

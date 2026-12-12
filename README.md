@@ -168,7 +168,6 @@ a client on one machine from this build.
 - [`privsep`](privsep): the server's roles (broker, key, transport, session) and their IPC.
 - [`sandbox`](sandbox): Capsicum, Landlock and pledge confinement ([docs/sandbox.md](docs/sandbox.md)).
 - [`agent`](agent), [`keyfile`](keyfile), [`config`](config), [`sshcompat`](sshcompat), [`term`](term), [`frame`](frame), [`channel`](channel): the agent protocol, key files, config files, ssh flags, terminals, frames, channel types.
-- [`thinclient`](thinclient): a kpclientd client for the experimental pigeonhole transport ([docs/pigeonhole.md](docs/pigeonhole.md)).
 - [`e2e`](e2e): end-to-end tests of the built binaries.
 - [`models`](models/README.md): TLA+ models of the concurrency structure.
 - [`packaging/freebsd`](packaging/freebsd/README.md): the FreeBSD port and rc.d script.

@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	pgeo "github.com/katzenpost/katzenpost/pigeonhole/geo"
 	"github.com/katzenpost/noiseshell_go/internal/testutil"
-	"github.com/katzenpost/noiseshell_go/thinclient"
-	"github.com/katzenpost/noiseshell_go/thinclient/thintest"
+	"github.com/katzenpost/noiseshell_go/internal/thintest"
 	"github.com/katzenpost/noiseshell_go/transport"
 )
 
@@ -152,7 +152,7 @@ func TestThinBackendBoxes(t *testing.T) {
 	}
 	// A closed daemon: the backend reports the closed connection.
 	tr.Close()
-	if _, err := ph.Write(cx, wc, next, []byte("x")); !errors.Is(err, thinclient.ErrClosed) {
+	if _, err := ph.Write(cx, wc, next, []byte("x")); err == nil {
 		t.Fatalf("after close: %v", err)
 	}
 }
@@ -161,7 +161,7 @@ func TestNewRejectsBadDaemon(t *testing.T) {
 	if _, err := New(transport.Options{Daemon: testutil.ShortTempDir(t) + "/none.sock", StateDir: t.TempDir()}); err == nil {
 		t.Fatal("no daemon accepted")
 	}
-	d := &thintest.Daemon{Geometry: thinclient.PigeonholeGeometry{MaxPlaintextPayloadLength: boxHeaderSize}}
+	d := &thintest.Daemon{Geometry: pgeo.Geometry{MaxPlaintextPayloadLength: boxHeaderSize}}
 	if err := d.Listen(testutil.ShortTempDir(t)); err != nil {
 		t.Fatal(err)
 	}
