@@ -109,8 +109,14 @@ jobs:
         with:
           usesh: true
           envs: "GITHUB_SHA GITHUB_REF_TYPE GITHUB_REF_NAME"
+          # The VM image has no ports tree, and bsd.port.mk comes from it.
+          # A shallow sparse clone has what this port needs (the
+          # framework, UIDs/GIDs and the lang/go127 it names), about 10 MB;
+          # go127 itself comes from packages.
           prepare: |
-            pkg install -y go git
+            pkg install -y go go127 git
+            git clone -q --depth 1 --filter=blob:none --sparse https://git.freebsd.org/ports.git /usr/ports
+            git -C /usr/ports sparse-checkout set Mk Templates Keywords lang/go127
           run: |
             set -e
             git config --global --add safe.directory "*"
