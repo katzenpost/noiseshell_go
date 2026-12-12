@@ -7,14 +7,13 @@ const (
 	AppDir = "noisesh"
 
 	// HomeDirName is the per-user directory under $HOME, like ~/.ssh:
-	// client config, protocols, known hosts, authorized keys and key
+	// client config, protocol files, known hosts, authorized keys and key
 	// files all live there. EnvHome overrides its location.
 	HomeDirName = ".noisesh"
 	EnvHome     = "NOISESH_HOME"
 
 	// File and directory names under the noisesh home directory.
 	ClientConfigFile = "config.toml"
-	ProtocolsDir     = "protocols"
 	KnownHostsFile   = "known_hosts.toml"
 	AuthorizedFile   = "authorized.toml"
 	// AuthorizedDir, under SystemConfigDir, holds the operator's per-user
@@ -40,7 +39,7 @@ const (
 	runtimeFallbackPrefix = "noisesh-"
 
 	// ProtocolFileSuffix is appended to a protocol name for its file in
-	// ProtocolsDir.
+	// the noisesh home directory (ProtocolPath).
 	ProtocolFileSuffix = ".toml"
 	// PrivateFileMode is used for known_hosts and authorized files, DirMode
 	// for directories created for them.

@@ -76,6 +76,18 @@ ssh myserver mkdir -p .noisesh/keys
 scp ~/.noisesh/keys/id_x448-ctidh1024-sntrup761-hqc256.pub myserver:.noisesh/keys/laptop.pub
 ```
 
+Step 6 pinned the host key in `~/.noisesh/known_hosts.toml` and wrote
+the server's protocol to `~/.noisesh/myserver.toml`:
+
+```toml
+[protocol]
+name = 'myserver'
+kind = 'pqnoise'
+kem = 'X448-CTIDH1024-sntrup761-HQC256'
+cipher = 'ChaChaPoly'
+hash = 'BLAKE2b'
+```
+
 8. On the laptop, add the server to `~/.noisesh/config.toml`, using
    the port from step 3:
 
@@ -84,7 +96,7 @@ scp ~/.noisesh/keys/id_x448-ctidh1024-sntrup761-hqc256.pub myserver:.noisesh/key
    name      = "myserver"
    address   = "203.0.113.7:PORT"
    transport = "tcp"
-   protocol  = "myserver"
+   protocol  = "myserver"           # ~/.noisesh/myserver.toml
    ```
 
 9. On the server, authorize the key in `~/.noisesh/authorized.toml`:
@@ -119,7 +131,7 @@ files noisesh reads (the full program, with key loading, is
 c, err := conn.Dial(ctx, conn.DialOptions{
 	Registry:   all.Registry(),          // quic, tcp, socks
 	Host:       cfg.Resolve("myserver", 0),
-	Protocol:   pf.Protocol,              // from ~/.noisesh/protocols/myserver.toml
+	Protocol:   pf.Protocol,              // from ~/.noisesh/myserver.toml
 	Identity:   identity,                 // agent.SoftKey of your decrypted key
 	User:       "alice",
 	KnownHosts: &conn.FileKnownHosts{Path: knownHostsPath},

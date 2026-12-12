@@ -32,7 +32,7 @@ const (
 	// defaultProtocolName names a protocol file when --name is not given.
 	defaultProtocolName = "default"
 	// protocolFileSuffix is appended to the protocol name for the default
-	// path under ~/.noisesh/protocols.
+	// path in ~/.noisesh.
 	protocolFileSuffix = ".toml"
 
 	promptPassphrase = "Enter passphrase: "

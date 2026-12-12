@@ -166,7 +166,7 @@ func (h *Host) TransportOptions() TransportOptions {
 	return TransportOptions{Proxy: h.Proxy, Daemon: h.Daemon, StateDir: h.StateDir}
 }
 
-// ProtocolFile is one protocols/*.toml file.
+// ProtocolFile is one protocol file, ~/.noisesh/<name>.toml.
 type ProtocolFile struct {
 	Protocol protocol.Instance `toml:"protocol"`
 }

@@ -47,7 +47,7 @@ func protocolShowCommand() *cobra.Command {
 // addOutFlags registers --name and --out shared by import and new.
 func addOutFlags(cmd *cobra.Command) {
 	cmd.Flags().String(flagName, defaultProtocolName, "the protocol's name field, used by [[host]] and [[listener]] entries")
-	cmd.Flags().String(flagOut, "", "file to write; default ~/.noisesh/protocols/<name>.toml")
+	cmd.Flags().String(flagOut, "", "file to write; default ~/.noisesh/<name>.toml")
 }
 
 func writeProtocol(cmd *cobra.Command, in protocol.Instance) error {
@@ -57,7 +57,9 @@ func writeProtocol(cmd *cobra.Command, in protocol.Instance) error {
 		if err != nil {
 			return err
 		}
-		out = filepath.Join(dir, config.ProtocolsDir, in.Name+protocolFileSuffix)
+		if out, err = config.ProtocolPath(dir, in.Name); err != nil {
+			return err
+		}
 	}
 	s, err := in.String()
 	if err != nil {

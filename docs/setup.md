@@ -19,7 +19,7 @@ terminal into the other.
    ```
 
 2. On the laptop, paste the protocol file into
-   `~/.noisesh/protocols/myserver.toml`, and set `name = "myserver"` in
+   `~/.noisesh/myserver.toml`, and set `name = "myserver"` in
    it. Then add the host to `~/.noisesh/config.toml`, using the
    server's address and the port from the `listen` line:
 

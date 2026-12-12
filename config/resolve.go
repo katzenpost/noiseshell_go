@@ -6,20 +6,41 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-// ErrProtocolName is a protocol name that is not a plain file name.
-var ErrProtocolName = errors.New("config: protocol name must not contain a path separator")
+// ErrProtocolName is a protocol name that cannot be a protocol file's
+// name: empty, with a path separator, or the name of one of the noisesh
+// home directory's own files.
+var ErrProtocolName = errors.New("config: protocol name must be a plain name other than config, known_hosts or authorized")
+
+// reservedProtocolNames are the home directory's own TOML files, which
+// protocol files sit beside.
+var reservedProtocolNames = []string{
+	strings.TrimSuffix(ClientConfigFile, ProtocolFileSuffix),
+	strings.TrimSuffix(KnownHostsFile, ProtocolFileSuffix),
+	strings.TrimSuffix(AuthorizedFile, ProtocolFileSuffix),
+}
+
+// ProtocolPath is the file of the protocol called name: <dir>/<name>.toml,
+// directly in the noisesh home directory.
+func ProtocolPath(dir, name string) (string, error) {
+	if name == "" || name != filepath.Base(name) || strings.ContainsAny(name, `/\`) || slices.Contains(reservedProtocolNames, name) {
+		return "", fmt.Errorf("%w: %q", ErrProtocolName, name)
+	}
+	return filepath.Join(dir, name+ProtocolFileSuffix), nil
+}
 
 // LoadProtocolNamed reads <dir>/<name>.toml. The instance's Name is set to
 // name when the file leaves it empty.
 func LoadProtocolNamed(dir, name string) (*ProtocolFile, error) {
-	if name == "" || name != filepath.Base(name) || strings.ContainsAny(name, `/\`) {
-		return nil, fmt.Errorf("%w: %q", ErrProtocolName, name)
+	path, err := ProtocolPath(dir, name)
+	if err != nil {
+		return nil, err
 	}
-	f, err := os.Open(filepath.Join(dir, name+ProtocolFileSuffix))
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("config: protocol %q: %w", name, err)
 	}

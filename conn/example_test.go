@@ -29,7 +29,7 @@ func ExampleDial() {
 		log.Fatal(err)
 	}
 	host := cfg.Resolve("myserver", 0)
-	pf, err := config.LoadProtocolNamed(filepath.Join(dir, config.ProtocolsDir), host.Protocol)
+	pf, err := config.LoadProtocolNamed(dir, host.Protocol)
 	if err != nil {
 		log.Fatal(err)
 	}

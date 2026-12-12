@@ -266,7 +266,7 @@ func TestProtocolImportDefaultsToHome(t *testing.T) {
 	if _, err := run(t, "protocol", "import", pqString, "--name", "pq-default"); err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Join(cfg, config.ProtocolsDir, "pq-default"+protocolFileSuffix)
+	want := filepath.Join(cfg, "pq-default"+protocolFileSuffix)
 	show, err := run(t, "protocol", "show", want)
 	if err != nil {
 		t.Fatal(err)
