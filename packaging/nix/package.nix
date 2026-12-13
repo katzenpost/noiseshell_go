@@ -6,7 +6,7 @@ buildGoModule {
   src = lib.cleanSource ../..;
 
   # Update when go.sum changes: the nix job fails and prints the new value.
-  vendorHash = "sha256-cMaHqCQFz8MCkNoYpHiCnQ/t72DHrw7QKMt02PVPtm0=";
+  vendorHash = "sha256-Eo0O0Z+87PnXhHhty9Rgsf/sACzvHYQvRjDxfuXSs5Y=";
 
   subPackages = [ "cmd/noisesh" "cmd/noiseshd" "cmd/noisesh-agent" "cmd/noisesh-keygen" ];
   # hpqc's CTIDH legs are cgo; portable C, not -march=native.

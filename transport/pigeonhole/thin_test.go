@@ -3,170 +3,133 @@
 package pigeonhole
 
 import (
+	"bytes"
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/fxamacker/cbor/v2"
+
+	cpki "github.com/katzenpost/katzenpost/core/pki"
 	pgeo "github.com/katzenpost/katzenpost/pigeonhole/geo"
 	"github.com/katzenpost/noiseshell_go/internal/testutil"
 	"github.com/katzenpost/noiseshell_go/internal/thintest"
 	"github.com/katzenpost/noiseshell_go/transport"
 )
 
-// fakeDaemon starts an in-process kpclientd and returns a transport over it
-// through New, the production constructor.
-func fakeDaemon(t *testing.T, d *thintest.Daemon, voucherFile string) (*thintest.Daemon, *Transport) {
+// fakeDaemon starts an in-process kpclientd that hands its thin clients a
+// PKI document (an empty one: no routers, no directories).
+func fakeDaemon(t *testing.T, d *thintest.Daemon) *thintest.Daemon {
 	t.Helper()
-	if d == nil {
-		d = &thintest.Daemon{}
-	}
-	if d.Addr() == "" {
-		if err := d.Listen(testutil.ShortTempDir(t)); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(d.Close)
-	}
-	tr, err := New(transport.Options{Daemon: d.Addr(), StateDir: t.TempDir(), VoucherFile: voucherFile})
+	doc, err := cbor.Marshal(&cpki.Document{Epoch: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { tr.(*Transport).Close() })
-	tr.(*Transport).poll = testPoll
-	return d, tr.(*Transport)
+	d.PKIDocument = doc
+	if err := d.Listen(testutil.ShortTempDir(t)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	return d
 }
 
-// TestThinBackend runs a voucher's whole life through two thin clients and
-// one fake daemon: the wire protocol end to end, the four voucher requests
-// (served from hpqc/voucher, as kpclientd serves them) and the box mapping
-// (idempotent writes, boxes not yet written, tombstones).
+// TestThinBackend connects through New, the production constructor, to an
+// in-process fake kpclientd, on first use and once: the box geometry
+// reaches MaxPlaintext, and boxes written through it read back.
 func TestThinBackend(t *testing.T) {
-	d, server := fakeDaemon(t, &thintest.Daemon{Latency: 5 * time.Millisecond}, "")
-	l, err := server.Listen(context.Background(), "")
+	d := fakeDaemon(t, &thintest.Daemon{})
+	tr, err := New(transport.Options{Daemon: d.Addr()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
-	v, err := server.MintVoucher(ctx(t), "", "alice")
+	pt := tr.(*Transport)
+	defer pt.Close()
+	if pt.ph != nil {
+		t.Fatal("connected before first use")
+	}
+	ph, err := pt.backend()
 	if err != nil {
 		t.Fatal(err)
 	}
-	file := filepath.Join(t.TempDir(), "voucher")
-	os.WriteFile(file, []byte(FormatVoucherCode(v)), StateFileMode)
-	_, client := fakeDaemon(t, d, file)
-	w := &world{lis: l}
-	cc, sc := w.connect(t, client, "srv")
-	if caps := cc.Caps(); caps.RecordSizeHint != thintest.DefaultMaxPlaintext-boxHeaderSize {
-		t.Fatalf("caps %+v", caps)
+	if again, _ := pt.backend(); again != ph {
+		t.Fatal("second backend call reconnected")
 	}
-	data := make([]byte, thintest.DefaultMaxPlaintext+5)
-	for i := range data {
-		data[i] = byte(i)
-	}
-	for _, dir := range []struct{ w, r transport.Conn }{{cc, sc}, {sc, cc}} {
-		go dir.w.Write(data)
-		if got := readN(t, dir.r, len(data)); got != string(data) {
-			t.Fatal("bytes differ")
-		}
-	}
-	// A second redemption of the code over the daemon is refused.
-	_, again := fakeDaemon(t, d, file)
-	if _, err := again.Dial(ctx(t), "srv"); !errors.Is(err, ErrVoucherSpent) {
-		t.Fatalf("second redemption: %v", err)
-	}
-	// The voucher requests were the daemon's to answer.
-	seen := map[string]bool{}
-	for _, r := range d.Requests() {
-		switch {
-		case r.VoucherMint != nil:
-			seen["mint"] = true
-		case r.VoucherDeriveStream != nil:
-			seen["derive"] = true
-		case r.VoucherInduct != nil:
-			seen["induct"] = true
-		case r.VoucherOpen != nil:
-			seen["open"] = true
-		}
-	}
-	if len(seen) != 4 {
-		t.Fatalf("voucher requests %v", seen)
-	}
-	// A deadline ends a read of an unwritten box.
-	cc.SetDeadline(time.Now().Add(50 * time.Millisecond))
-	if _, err := cc.Read(make([]byte, 1)); err == nil {
-		t.Fatal("read past deadline")
-	}
-}
-
-// TestThinBackendBoxes checks the backend's mapping of the daemon's
-// outcomes to the seam's.
-func TestThinBackendBoxes(t *testing.T) {
-	_, tr := fakeDaemon(t, nil, "")
-	ph := tr.ph
 	if ph.MaxPlaintext() != thintest.DefaultMaxPlaintext {
-		t.Fatalf("box size %d", ph.MaxPlaintext())
+		t.Fatalf("max plaintext %d", ph.MaxPlaintext())
 	}
-	wc, rc, first, err := ph.NewStream()
+	wc, rc, idx, err := ph.NewStream()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cx := context.Background()
-	if _, _, err := ph.Read(cx, rc, first); !errors.Is(err, ErrBoxNotFound) {
-		t.Fatalf("unwritten: %v", err)
+	ctx := context.Background()
+	if _, err := ph.Write(ctx, wc, idx, []byte("box")); err != nil {
+		t.Fatal(err)
 	}
-	next, err := ph.Write(cx, wc, first, []byte("one"))
+	got, _, err := ph.Read(ctx, rc, idx)
+	if err != nil || !bytes.Equal(got, []byte("box")) {
+		t.Fatalf("read %q %v", got, err)
+	}
+	// A mixnet without a directory: the client cannot look a service up.
+	if _, err := tr.Dial(ctx, FormatServiceID([32]byte{1})); !errors.Is(err, ErrNoDirectory) {
+		t.Fatalf("dial: %v", err)
+	}
+	if err := pt.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if pt.ph != nil {
+		t.Fatal("still connected after Close")
+	}
+	// And a service over it: unadvertised, its id from its key.
+	state := t.TempDir()
+	st, err := New(transport.Options{Daemon: d.Addr(), StateDir: state})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Again: idempotent.
-	if _, err := ph.Write(cx, wc, first, []byte("one")); err != nil {
+	defer st.(*Transport).Close()
+	l, err := st.Listen(ctx, "main")
+	if err != nil {
 		t.Fatal(err)
 	}
-	b, got, err := ph.Read(cx, rc, first)
-	if err != nil || string(b) != "one" {
-		t.Fatalf("%q %v", b, err)
+	id, err := ServiceID(state, "main")
+	if err != nil || l.Addr() != FormatServiceID(id) {
+		t.Fatalf("listener %s, key %x %v", l.Addr(), id, err)
 	}
-	nb, _ := next.MarshalBinary()
-	gb, _ := got.MarshalBinary()
-	if string(nb) != string(gb) {
-		t.Fatal("next index differs between write and read")
-	}
-	// A tombstone is skipped with its next index.
-	if err := ph.Tombstone(cx, wc, next); err != nil {
+	if err := l.Close(); err != nil {
 		t.Fatal(err)
-	}
-	if _, after, err := ph.Read(cx, rc, next); !errors.Is(err, ErrTombstone) || after == nil {
-		t.Fatalf("tombstone: %v %v", after, err)
-	}
-	// readWait polls until the box appears; writeRetry survives a failure.
-	wc2, rc2, first2, _ := ph.NewStream()
-	go func() {
-		time.Sleep(30 * time.Millisecond)
-		ph.Write(cx, wc2, first2, []byte("late"))
-	}()
-	b, _, err = readWait(cx, ph, rc2, first2, 10*time.Millisecond)
-	if err != nil || string(b) != "late" {
-		t.Fatalf("readWait %q %v", b, err)
-	}
-	// A closed daemon: the backend reports the closed connection.
-	tr.Close()
-	if _, err := ph.Write(cx, wc, next, []byte("x")); err == nil {
-		t.Fatalf("after close: %v", err)
 	}
 }
 
-func TestNewRejectsBadDaemon(t *testing.T) {
-	if _, err := New(transport.Options{Daemon: testutil.ShortTempDir(t) + "/none.sock", StateDir: t.TempDir()}); err == nil {
+func TestThinRejectsBadDaemon(t *testing.T) {
+	if _, _, err := dialThin(testutil.ShortTempDir(t) + "/none.sock"); err == nil {
 		t.Fatal("no daemon accepted")
 	}
-	d := &thintest.Daemon{Geometry: pgeo.Geometry{MaxPlaintextPayloadLength: boxHeaderSize}}
+	tr, err := New(transport.Options{Daemon: testutil.ShortTempDir(t) + "/none.sock"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.Dial(context.Background(), FormatServiceID([32]byte{1})); err == nil {
+		t.Fatal("dial without a daemon")
+	}
+	d := fakeDaemon(t, &thintest.Daemon{Geometry: pgeo.Geometry{MaxPlaintextPayloadLength: flagsSize}})
+	if _, _, err := dialThin(d.Addr()); err == nil {
+		t.Fatal("boxes without room for data accepted")
+	}
+}
+
+// TestThinWaitsForPKI: a daemon that holds no PKI document yet is not
+// handed to the framework, whose router and directory lookups need one.
+func TestThinWaitsForPKI(t *testing.T) {
+	old := dialTimeout
+	dialTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { dialTimeout = old })
+	d := &thintest.Daemon{}
 	if err := d.Listen(testutil.ShortTempDir(t)); err != nil {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	if _, err := New(transport.Options{Daemon: d.Addr(), StateDir: t.TempDir()}); err == nil {
-		t.Fatal("boxes without room for the header accepted")
+	if _, _, err := dialThin(d.Addr()); err == nil || !strings.Contains(err.Error(), "no PKI document") {
+		t.Fatalf("daemon without a document: %v", err)
 	}
 }

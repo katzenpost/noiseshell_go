@@ -210,8 +210,9 @@ above works end to end; nothing has had a security review.
   hpqc and nyquist.
 - **Dependencies:** hpqc (a pre-release commit), nyquist v0.0.13,
   quic-go v0.66.0, creack/pty, go-landlock and charmbracelet/x/ansi. The
-  pigeonhole transport talks to kpclientd at katzenpost v0.0.113's wire
-  protocol and is built only with `-tags pigeonhole`.
+  pigeonhole transport, built only with `-tags pigeonhole`, runs on
+  pigeonhole_protocols' Go service framework (a pinned commit) and
+  katzenpost v0.0.113's thin client to kpclientd.
 - **Known limitations:** host keys have no passphrase; forwards do not go
   through a running connection master; the session role, which runs as
   the user, is not sandboxed.

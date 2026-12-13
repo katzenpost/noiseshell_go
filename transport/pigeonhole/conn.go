@@ -9,29 +9,51 @@ import (
 	"sync"
 	"time"
 
+	"github.com/katzenpost/pigeonhole_protocols/go/protocols/stream"
+
 	"github.com/katzenpost/noiseshell_go/transport"
 )
 
-// Conn is one connection over a link: the boxes numbered seq in each
-// direction. It is a transport.Conn.
-type Conn struct {
-	l   *link
-	seq uint32
+// msgConn is the framework's two-way connection, message by message: a
+// *pigeonservice.Session on noiseshd, the *voucher_router.Conn that
+// pigeonservice.Dial returns on noisesh. Each message is one box.
+type msgConn interface {
+	Send(ctx context.Context, msg []byte) error
+	Recv(ctx context.Context) ([]byte, error)
+}
 
-	// rbuf is data read and not yet returned; mu guards it.
+// Conn is a transport.Conn over one framework connection: a byte stream
+// in boxes of pigeonhole_protocols' protocols/stream form, a flags byte
+// (bit 0 on the sender's last box) and data.
+type Conn struct {
+	mc     msgConn
+	max    int // data bytes per box
+	rtt    time.Duration
+	remote string
+
+	writeMu sync.Mutex
+	sentEnd bool // under writeMu
+	readMu  sync.Mutex
+
+	// rbuf is data read and not yet returned, eof whether the peer's end
+	// box came; mu guards them.
 	mu   sync.Mutex
 	rbuf []byte
-	// eof: the peer started a newer connection (server).
-	eof bool
+	eof  bool
 
 	deadline deadlineValue
 	// closeCtx ends with Close; every box operation derives from it.
 	closeCtx    context.Context
 	closeCancel context.CancelFunc
-	// release runs once on Close: the client's link lock, the server's
-	// hand-back of the link to its listener.
-	release   func()
-	closeOnce sync.Once
+	closeOnce   sync.Once
+	// endCtx bounds the end box Close sends: the listener's context on
+	// noiseshd, so closing the listener stops it.
+	endCtx context.Context
+	// release runs once the end box is sent or given up on: noiseshd's
+	// ends the framework session.
+	release func()
+	// done is closed after release.
+	done chan struct{}
 }
 
 // deadlineValue is the SetDeadline time behind a mutex.
@@ -42,13 +64,26 @@ type deadlineValue struct {
 
 var _ transport.Conn = (*Conn)(nil)
 
-func (t *Transport) newConn(l *link, seq uint32, release func()) *Conn {
-	ctx, cancel := context.WithCancel(context.Background())
-	return &Conn{l: l, seq: seq, closeCtx: ctx, closeCancel: cancel, release: release}
-}
+// ErrNotStreamBox reports a box that is not of the stream form: the peer
+// is not a noisesh endpoint.
+var ErrNotStreamBox = errors.New("pigeonhole: peer sent a box that is not a stream box")
 
-// Seq is the connection's number on its link.
-func (c *Conn) Seq() uint32 { return c.seq }
+// newConn wraps mc; maxPlaintext is the box size, endCtx and release as
+// in Conn.
+func newConn(mc msgConn, maxPlaintext int, rtt time.Duration, remote string, endCtx context.Context, release func()) *Conn {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Conn{
+		mc:          mc,
+		max:         maxPlaintext - flagsSize,
+		rtt:         rtt,
+		remote:      remote,
+		closeCtx:    ctx,
+		closeCancel: cancel,
+		endCtx:      endCtx,
+		release:     release,
+		done:        make(chan struct{}),
+	}
+}
 
 // ctx returns a context for one box operation: ended by Close and by the
 // deadline, if any.
@@ -62,21 +97,22 @@ func (c *Conn) ctx() (context.Context, context.CancelFunc) {
 	return context.WithDeadline(c.closeCtx, d)
 }
 
-// Write packs p into boxes and writes them in order; it returns once every
-// box is stored (each one a mixnet round trip).
+// Write packs p into boxes and sends them in order; it returns once every
+// box is stored (each one a mixnet round trip). A write cut short by Close
+// or the deadline may have stored its box all the same, so the stream
+// cannot go on after one; the layers above close the connection.
 func (c *Conn) Write(p []byte) (int, error) {
-	c.l.writeMu.Lock()
-	defer c.l.writeMu.Unlock()
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	if c.isClosed() {
 		return 0, io.ErrClosedPipe
 	}
 	ctx, cancel := c.ctx()
 	defer cancel()
-	size := c.l.payload()
 	written := 0
 	for len(p) > 0 {
-		n := min(len(p), size)
-		if err := c.l.writeBox(ctx, c.seq, p[:n]); err != nil {
+		n := min(len(p), c.max)
+		if err := c.mc.Send(ctx, stream.Encode(p[:n], false)); err != nil {
 			return written, c.opError(err)
 		}
 		p = p[n:]
@@ -85,62 +121,44 @@ func (c *Conn) Write(p []byte) (int, error) {
 	return written, nil
 }
 
-// Read returns buffered bytes, or waits for the peer's next box of this
-// connection. Boxes of earlier connections are skipped; a box of a later
-// one ends this connection with io.EOF on the server, where it starts the
-// next, and is an error on the client.
+// Read returns buffered bytes, or waits for the peer's next box. After the
+// peer's end box it returns io.EOF.
 func (c *Conn) Read(p []byte) (int, error) {
-	c.l.readMu.Lock()
-	defer c.l.readMu.Unlock()
-	c.mu.Lock()
-	if len(c.rbuf) > 0 {
-		n := copy(p, c.rbuf)
-		c.rbuf = c.rbuf[n:]
-		c.mu.Unlock()
-		return n, nil
-	}
-	eof := c.eof
-	c.mu.Unlock()
-	if c.isClosed() {
-		return 0, io.ErrClosedPipe
-	}
-	if eof {
-		return 0, io.EOF
-	}
-	ctx, cancel := c.ctx()
-	defer cancel()
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
 	for {
-		b, err := c.l.readBox(ctx)
+		c.mu.Lock()
+		if len(c.rbuf) > 0 {
+			n := copy(p, c.rbuf)
+			c.rbuf = c.rbuf[n:]
+			c.mu.Unlock()
+			return n, nil
+		}
+		eof := c.eof
+		c.mu.Unlock()
+		if c.isClosed() {
+			return 0, io.ErrClosedPipe
+		}
+		if eof {
+			return 0, io.EOF
+		}
+		if len(p) == 0 {
+			return 0, nil
+		}
+		ctx, cancel := c.ctx()
+		box, err := c.mc.Recv(ctx)
+		cancel()
 		if err != nil {
 			return 0, c.opError(err)
 		}
-		switch {
-		case b.seq < c.seq:
-			if err := c.l.advance(b.next); err != nil {
-				return 0, err
-			}
-			continue
-		case b.seq > c.seq && c.l.client:
-			return 0, ErrPeerAhead
-		case b.seq > c.seq:
-			c.l.hold(b)
-			c.mu.Lock()
-			c.eof = true
-			c.mu.Unlock()
-			return 0, io.EOF
-		}
-		if err := c.l.advance(b.next); err != nil {
-			return 0, err
+		data, last, err := stream.Decode(box)
+		if err != nil {
+			return 0, ErrNotStreamBox
 		}
 		c.mu.Lock()
-		c.rbuf = append(c.rbuf, b.data...)
-		n := copy(p, c.rbuf)
-		c.rbuf = c.rbuf[n:]
+		c.rbuf = append(c.rbuf, data...)
+		c.eof = last
 		c.mu.Unlock()
-		if n == 0 && len(p) > 0 {
-			continue // an empty box
-		}
-		return n, nil
 	}
 }
 
@@ -166,17 +184,43 @@ func (*timeoutError) Temporary() bool { return true }
 
 func (c *Conn) isClosed() bool { return c.closeCtx.Err() != nil }
 
-// Close ends the connection locally: pending operations return and the
-// link is released (the client's lock, the server's listener takes the
-// link back). The link and its position stay in the store.
+// Close ends the connection locally: pending operations return at once.
+// The end box, which tells the peer the stream is over, goes in the
+// background, within endTimeout; the release (noiseshd's end of the
+// framework session) follows it.
 func (c *Conn) Close() error {
 	c.closeOnce.Do(func() {
 		c.closeCancel()
-		if c.release != nil {
-			c.release()
-		}
+		go c.finish(true)
 	})
 	return nil
+}
+
+// abort ends the connection without the end box, waiting for the release:
+// the listener's shutdown.
+func (c *Conn) abort() {
+	c.closeOnce.Do(func() {
+		c.closeCancel()
+		c.finish(false)
+	})
+	<-c.done
+}
+
+func (c *Conn) finish(sendEnd bool) {
+	defer close(c.done)
+	if sendEnd {
+		c.writeMu.Lock()
+		if !c.sentEnd {
+			c.sentEnd = true
+			ctx, cancel := context.WithTimeout(c.endCtx, endTimeout)
+			_ = c.mc.Send(ctx, stream.Encode(nil, true))
+			cancel()
+		}
+		c.writeMu.Unlock()
+	}
+	if c.release != nil {
+		c.release()
+	}
 }
 
 // SetDeadline implements transport.Conn: a zero time clears it.
@@ -189,13 +233,14 @@ func (c *Conn) SetDeadline(t time.Time) error {
 
 // Caps implements transport.Conn: a long RTT and records that fill a box.
 func (c *Conn) Caps() transport.Caps {
-	return transport.Caps{RTTHint: c.l.t.rtt, RecordSizeHint: c.l.payload()}
+	return transport.Caps{RTTHint: c.rtt, RecordSizeHint: c.max}
 }
 
-// Binding implements transport.Conn: none; the link's capabilities
+// Binding implements transport.Conn: none; the framework's capabilities
 // authenticate nothing to Noise.
 func (c *Conn) Binding() []byte { return nil }
 
-// RemoteAddr implements transport.Conn: "pigeonhole:<label>", the client's
-// link label or, on the server, the name the operator gave the voucher.
-func (c *Conn) RemoteAddr() string { return c.l.remote }
+// RemoteAddr implements transport.Conn: "pigeonhole:<service id>" on
+// noisesh; on noiseshd, which learns nothing of the client,
+// "pigeonhole:session-<random>" to tell its connections apart in logs.
+func (c *Conn) RemoteAddr() string { return c.remote }

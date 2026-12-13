@@ -34,15 +34,10 @@ type Host struct {
 	Protocol  string `toml:"protocol,omitempty"`
 	// Proxy is the SOCKS5 proxy URL for the socks transport.
 	Proxy string `toml:"proxy,omitempty"`
-	// Daemon is the kpclientd unix socket and StateDir the directory of
-	// persisted indices, for the pigeonhole transport.
-	Daemon   string `toml:"daemon,omitempty"`
-	StateDir string `toml:"state_dir,omitempty"`
-	// VoucherFile is the file holding the voucher code the operator
-	// handed out, which the pigeonhole transport redeems on the first
-	// connection to this host (the code is a secret: keep it out of the
-	// command line and this file).
-	VoucherFile string `toml:"voucher_file,omitempty"`
+	// Daemon is the kpclientd socket for the pigeonhole transport, whose
+	// Address is "pigeonhole:" and the service id; a client keeps no
+	// state.
+	Daemon string `toml:"daemon,omitempty"`
 }
 
 // Server is noiseshd.toml.
@@ -138,13 +133,13 @@ func (s *Server) EnvAccepted(name string) bool {
 type Listener struct {
 	Transport string `toml:"transport"`
 	// Listen is "tcp:host:port", "unix:/path", for quic "host:port", for
-	// pigeonhole a label naming the listener's persisted state.
+	// pigeonhole a label naming the service's directory under StateDir.
 	Listen string `toml:"listen"`
 	// Protocol is the path of the listener's protocol file; LoadServer
 	// takes a relative path from the directory of the config file.
 	Protocol string `toml:"protocol"`
 	// Daemon and StateDir are the pigeonhole transport's kpclientd socket
-	// and state directory.
+	// and state directory (the service key and database, per label).
 	Daemon   string `toml:"daemon,omitempty"`
 	StateDir string `toml:"state_dir,omitempty"`
 }
@@ -163,7 +158,7 @@ type TransportOptions struct {
 
 // TransportOptions are the host's transport settings.
 func (h *Host) TransportOptions() TransportOptions {
-	return TransportOptions{Proxy: h.Proxy, Daemon: h.Daemon, StateDir: h.StateDir}
+	return TransportOptions{Proxy: h.Proxy, Daemon: h.Daemon}
 }
 
 // ProtocolFile is one protocol file, ~/.noisesh/<name>.toml.

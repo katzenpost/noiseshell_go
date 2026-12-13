@@ -4,133 +4,108 @@ package pigeonhole
 
 import (
 	"context"
-	"errors"
-	"math/rand/v2"
+	"fmt"
+	"log/slog"
+	"strings"
 	"time"
 
-	"github.com/katzenpost/hpqc/bacap"
+	logging "gopkg.in/op/go-logging.v1"
+
+	kpconfig "github.com/katzenpost/katzenpost/client/config"
+	"github.com/katzenpost/katzenpost/client/thin"
+	thintransport "github.com/katzenpost/katzenpost/client/thin/transport"
+	"github.com/katzenpost/katzenpost/pigeonservice/common"
 )
 
-// Pigeonhole is the mixnet seam: what the transport needs from Pigeonhole
-// storage, shaped like the katzenpost pigeonservice/common.Pigeonhole
-// interface it was first written against. The thin client provides it in
-// production (thinBackend); tests use an in-memory network.
-type Pigeonhole interface {
-	// NewStream creates a fresh stream: its write capability, read
-	// capability and first index.
-	NewStream() (*bacap.WriteCap, *bacap.ReadCap, *bacap.MessageBoxIndex, error)
-	// Write writes one box and returns the index after it. Writing a box
-	// that already holds the same data succeeds.
-	Write(ctx context.Context, writeCap *bacap.WriteCap, idx *bacap.MessageBoxIndex, plaintext []byte) (*bacap.MessageBoxIndex, error)
-	// Read reads one box once, without waiting for it to be written, and
-	// returns its plaintext and the index after it. It returns
-	// ErrBoxNotFound for a box nobody has written, or ErrTombstone with the
-	// index after it.
-	Read(ctx context.Context, readCap *bacap.ReadCap, idx *bacap.MessageBoxIndex) ([]byte, *bacap.MessageBoxIndex, error)
-	// Tombstone overwrites one box with a tombstone.
-	Tombstone(ctx context.Context, writeCap *bacap.WriteCap, idx *bacap.MessageBoxIndex) error
-	// MaxPlaintext is the largest plaintext one box holds.
-	MaxPlaintext() int
-
-	// The Contact Voucher operations: pure cryptography, which kpclientd
-	// serves from hpqc/voucher without mixnet traffic.
-
-	// VoucherMint mints a voucher for the stream messageWriteCap writes.
-	VoucherMint(ctx context.Context, messageWriteCap *bacap.WriteCap, displayName string) (*MintResult, error)
-	// VoucherDeriveStream derives a voucher's rendezvous stream.
-	VoucherDeriveStream(ctx context.Context, voucher []byte) (*bacap.WriteCap, *bacap.ReadCap, error)
-	// VoucherInduct checks the payload read from box 0 and seals whoReply
-	// to the voucher's minter.
-	VoucherInduct(ctx context.Context, voucher, payload, whoReply []byte) (*InductResult, error)
-	// VoucherOpen opens the sealed reply with the minter's secret key.
-	VoucherOpen(ctx context.Context, secretKey, sealedReply []byte, messageWriteCap *bacap.WriteCap) (*OpenResult, error)
-}
-
-// MintResult is a minted voucher: the code handed over out of band, the
-// payload for box 0 of its rendezvous stream, that stream's write cap, and
-// the secret key that opens the reply.
-type MintResult struct {
-	Voucher         []byte
-	Payload         []byte
-	VoucherWriteCap *bacap.WriteCap
-	SecretKey       []byte
-}
-
-// InductResult is an induction: the minter's stream as the salt moved it,
-// and the sealed reply to write from box 1.
-type InductResult struct {
-	MutatedReadCap *bacap.ReadCap
-	SealedReply    []byte
-}
-
-// OpenResult is an opened reply: the inductor's WhoReply and the minter's
-// write cap as the salt moved it.
-type OpenResult struct {
-	WhoReply        []byte
-	MutatedWriteCap *bacap.WriteCap
-}
-
-var (
-	// ErrBoxNotFound reports a read of a box nobody has written yet.
-	ErrBoxNotFound = errors.New("pigeonhole: box not found")
-	// ErrTombstone reports a read of a box its owner tombstoned.
-	ErrTombstone = errors.New("pigeonhole: box is a tombstone")
+// Address prefixes of a kpclientd address; a bare path is a unix socket.
+const (
+	addrPrefixUnix = "unix:"
+	addrPrefixTCP  = "tcp:"
 )
 
-// sleepJitter waits for d plus up to a quarter more, or until ctx ends;
-// the jitter keeps many readers from asking in lockstep.
-func sleepJitter(ctx context.Context, d time.Duration) error {
-	d += time.Duration(rand.Int64N(int64(d)/4 + 1))
-	t := time.NewTimer(d)
-	defer t.Stop()
+// dialConfig is the thin client's dial configuration for address (a unix
+// socket path, "unix:path" or "tcp:host:port").
+func dialConfig(address string) *thin.Config {
+	switch {
+	case strings.HasPrefix(address, addrPrefixTCP):
+		return &thin.Config{Dial: &thintransport.DialConfig{Tcp: &thintransport.TcpDialConfig{Address: strings.TrimPrefix(address, addrPrefixTCP)}}}
+	default:
+		return &thin.Config{Dial: &thintransport.DialConfig{Unix: &thintransport.UnixDialConfig{Address: strings.TrimPrefix(address, addrPrefixUnix)}}}
+	}
+}
+
+// dialTimeout bounds dialThin: DialTimeout, shorter in tests.
+var dialTimeout = DialTimeout
+
+// pkiPollInterval is how often dialThin looks for the daemon's first PKI
+// document.
+const pkiPollInterval = 50 * time.Millisecond
+
+// dialThin connects a thin client to kpclientd at address and returns the
+// Pigeonhole the framework runs over (katzenpost's
+// common.NewThinPigeonhole) with a close function. The thin client's Dial
+// takes no context, so the timeout is enforced by closing the client. It
+// returns only once the client holds a PKI document: the framework lists
+// routers and directories from it, and katzenpost's thin.GetServices
+// panics without one.
+func dialThin(address string) (common.Pigeonhole, func() error, error) {
+	c := thin.NewThinClient(dialConfig(address), &kpconfig.Logging{Disable: true, Level: "ERROR"})
+	done := make(chan error, 1)
+	go func() { done <- c.Dial() }()
+	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+	defer cancel()
 	select {
-	case <-t.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-// readWait reads a box, waiting until it is written: each attempt is a
-// fresh read every interval (the daemon's own retry is tied to one replica
-// epoch and would stall across an epoch change). A tombstone is returned as
-// ErrTombstone with the index after it. Other failures are retried every
-// RetryInterval until ctx ends.
-func readWait(ctx context.Context, ph Pigeonhole, readCap *bacap.ReadCap, idx *bacap.MessageBoxIndex, interval time.Duration) ([]byte, *bacap.MessageBoxIndex, error) {
-	if interval <= 0 {
-		interval = DefaultPollInterval
-	}
-	for {
-		plaintext, next, err := ph.Read(ctx, readCap, idx)
-		switch {
-		case err == nil, errors.Is(err, ErrTombstone):
-			return plaintext, next, err
-		case ctx.Err() != nil:
-			return nil, nil, ctx.Err()
-		case errors.Is(err, ErrBoxNotFound):
-			err = sleepJitter(ctx, interval)
-		default:
-			err = sleepJitter(ctx, RetryInterval)
-		}
+	case err := <-done:
 		if err != nil {
-			return nil, nil, err
+			c.Close()
+			return nil, nil, fmt.Errorf("pigeonhole: kpclientd at %s: %w", address, err)
+		}
+	case <-ctx.Done():
+		c.Close()
+		<-done
+		return nil, nil, fmt.Errorf("pigeonhole: kpclientd at %s: %w", address, ctx.Err())
+	}
+	if g := c.GetPigeonholeGeometry(); g == nil || g.MaxPlaintextPayloadLength <= flagsSize {
+		c.Close()
+		return nil, nil, fmt.Errorf("pigeonhole: kpclientd at %s: unusable box geometry %+v", address, g)
+	}
+	for c.PKIDocument() == nil {
+		select {
+		case <-ctx.Done():
+			c.Close()
+			return nil, nil, fmt.Errorf("pigeonhole: kpclientd at %s holds no PKI document (is it connected to the mixnet?): %w", address, ctx.Err())
+		case <-time.After(pkiPollInterval):
 		}
 	}
+	return common.NewThinPigeonhole(c), c.Close, nil
 }
 
-// writeRetry writes a box, retrying failures every RetryInterval until ctx
-// ends; a repeated write of the same box is an idempotent success.
-func writeRetry(ctx context.Context, ph Pigeonhole, writeCap *bacap.WriteCap, idx *bacap.MessageBoxIndex, plaintext []byte) (*bacap.MessageBoxIndex, error) {
-	for {
-		next, err := ph.Write(ctx, writeCap, idx, plaintext)
-		if err == nil {
-			return next, nil
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if err := sleepJitter(ctx, RetryInterval); err != nil {
-			return nil, err
-		}
+// slogBackend forwards the framework's go-logging records to slog's
+// default logger, so its warnings land with noiseshd's own log lines.
+type slogBackend struct{}
+
+func (slogBackend) Log(level logging.Level, _ int, r *logging.Record) error {
+	var l slog.Level
+	switch level {
+	case logging.CRITICAL, logging.ERROR:
+		l = slog.LevelError
+	case logging.WARNING:
+		l = slog.LevelWarn
+	case logging.NOTICE, logging.INFO:
+		l = slog.LevelInfo
+	default:
+		l = slog.LevelDebug
 	}
+	slog.Default().Log(context.Background(), l, r.Message(), "module", r.Module)
+	return nil
+}
+
+// newLogger is the framework's logger: its notices and worse, through
+// slog. It changes no go-logging global.
+func newLogger() *logging.Logger {
+	b := logging.AddModuleLevel(slogBackend{})
+	b.SetLevel(logging.NOTICE, "")
+	l := logging.MustGetLogger(logModule)
+	l.SetBackend(b)
+	return l
 }
