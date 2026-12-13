@@ -5,8 +5,6 @@ package pigeonhole
 import (
 	"context"
 	"io"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -42,17 +40,15 @@ func (allowAll) Authorize(string, string, []byte) error { return nil }
 
 // TestNoiseOverPigeonhole runs the real handshake, multiplexer and a
 // channel echo over the in-memory mixnet with a simulated latency, through
-// conn.Dial and conn.Accept and the transport registry: the handshake
-// timer scales from RTTHint and records are sized to the box.
+// conn.Dial and conn.Accept and the transport registry, the client
+// reaching the service by its id through the directory and a router: the
+// handshake timer scales from RTTHint and records are sized to the box.
 func TestNoiseOverPigeonhole(t *testing.T) {
 	if testing.Short() {
 		t.Skip("the send clock on a 30 s RTT makes this a half-minute test")
 	}
-	net := newMemNet()
-	net.Latency = 20 * time.Millisecond
-	server := NewWith(net, &MemStore{}, testPoll)
-	client := NewWith(net, &MemStore{}, testPoll)
-	reg := transport.Registry{Name: func(transport.Options) (transport.Transport, error) { return client, nil }}
+	net := newNet(t, 1, true, 20*time.Millisecond)
+	server := NewWith(net, t.TempDir(), testPoll)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	l, err := server.Listen(ctx, "")
@@ -60,16 +56,16 @@ func TestNoiseOverPigeonhole(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
+	waitAdvertised(t, net, l.(*Listener).ID(), 1)
+	noiseEcho(t, ctx, l, NewWith(net, "", testPoll), 5000)
+}
+
+// noiseEcho dials the service l is through client with conn.Dial, accepts
+// it with conn.Accept, and echoes n bytes over a session channel.
+func noiseEcho(t *testing.T, ctx context.Context, l transport.Listener, client transport.Transport, n int) {
+	t.Helper()
+	reg := transport.Registry{Name: func(transport.Options) (transport.Transport, error) { return client, nil }}
 	host := static(t)
-	v, err := server.MintVoucher(ctx, "", "alice")
-	if err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(t.TempDir(), "voucher")
-	if err := os.WriteFile(file, []byte(VoucherCode(v)), StateFileMode); err != nil {
-		t.Fatal(err)
-	}
-	client.SetVoucherFile(file)
 	type res struct {
 		s   *conn.Server
 		err error
@@ -86,7 +82,7 @@ func TestNoiseOverPigeonhole(t *testing.T) {
 	}()
 	cl, err := conn.Dial(ctx, conn.DialOptions{
 		Registry: reg,
-		Host:     config.Host{Address: AddrScheme + "srv", Transport: Name, VoucherFile: file},
+		Host:     config.Host{Address: l.Addr(), Transport: Name},
 		Protocol: xxInst,
 		Identity: static(t),
 		User:     "alice",
@@ -123,7 +119,7 @@ func TestNoiseOverPigeonhole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data := make([]byte, 5000)
+	data := make([]byte, n)
 	for i := range data {
 		data[i] = byte(i)
 	}

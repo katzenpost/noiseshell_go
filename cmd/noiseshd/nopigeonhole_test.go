@@ -12,7 +12,7 @@ import (
 func TestPigeonholeNotBuilt(t *testing.T) {
 	path := ""
 	c := pigeonholeCommand(&path)
-	c.SetArgs([]string{"voucher", "new", "--name", "alice"})
+	c.SetArgs([]string{"id"})
 	err := c.Execute()
 	if err == nil || !strings.Contains(err.Error(), "-tags pigeonhole") {
 		t.Fatalf("got %v", err)

@@ -3,7 +3,8 @@
 // Package thintest is an in-process fake kpclientd, the Katzenpost client
 // daemon, for tests of the pigeonhole transport. It speaks the protocol of
 // katzenpost's client/thin, using that package's own message types:
-// framing, the handshake and the Pigeonhole requests the transport makes.
+// framing, the handshake and the box and voucher requests (not requests to
+// mixnet services, so no voucher router or service directory).
 // It keeps boxes in memory, addressed by their real BACAP box IDs, so two
 // clients of one Daemon see each other's writes as they would through the
 // mixnet. Envelopes are fakes: the descriptor the daemon returns is a CBOR

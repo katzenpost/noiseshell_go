@@ -12,73 +12,61 @@ import (
 	"testing"
 
 	"github.com/katzenpost/noiseshell_go/config"
-	"github.com/katzenpost/noiseshell_go/internal/testutil"
-	"github.com/katzenpost/noiseshell_go/internal/thintest"
 	"github.com/katzenpost/noiseshell_go/transport/pigeonhole"
 )
 
-// runVoucher runs `noiseshd pigeonhole voucher args...` against config.
-func runVoucher(t *testing.T, configPath string, args ...string) (stdout, stderr string, err error) {
+// runPigeonhole runs `noiseshd pigeonhole args...` against config.
+func runPigeonhole(t *testing.T, configPath string, args ...string) (stdout string, err error) {
 	t.Helper()
 	path := configPath
 	c := pigeonholeCommand(&path)
 	var out, errb bytes.Buffer
 	c.SetOut(&out)
 	c.SetErr(&errb)
-	c.SetArgs(append([]string{"voucher"}, args...))
+	c.SetArgs(args)
 	err = c.ExecuteContext(context.Background())
-	return out.String(), errb.String(), err
+	return out.String(), err
 }
 
-// TestVoucherCommands mints, lists and revokes through the command line,
-// against an in-process fake kpclientd.
-func TestVoucherCommands(t *testing.T) {
-	d := &thintest.Daemon{}
-	if err := d.Listen(testutil.ShortTempDir(t)); err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+// TestIDCommand prints the service id from the key under state_dir,
+// generating it once, with no kpclientd; the startup note names the same
+// address.
+func TestIDCommand(t *testing.T) {
 	state := t.TempDir()
 	cfgPath := filepath.Join(t.TempDir(), "noiseshd.toml")
-	cfg := fmt.Sprintf("[[listener]]\ntransport = \"pigeonhole\"\nlisten = \"shell\"\nprotocol = \"p\"\ndaemon = %q\nstate_dir = %q\n", d.Addr(), state)
+	cfg := fmt.Sprintf("[[listener]]\ntransport = \"pigeonhole\"\nlisten = \"shell\"\nprotocol = \"p\"\ndaemon = \"/nonexistent/kpclientd.sock\"\nstate_dir = %q\n", state)
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, errs, err := runVoucher(t, cfgPath, "new", "--name", "alice")
+	out, err := runPigeonhole(t, cfgPath, "id")
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := pigeonhole.ParseVoucherCode(out)
-	if err != nil {
+	addr := strings.TrimSpace(out)
+	if _, err := pigeonhole.ParseServiceID(addr); err != nil {
 		t.Fatalf("stdout %q: %v", out, err)
 	}
-	if !strings.Contains(errs, "check "+pigeonhole.VoucherCheck(v)) {
-		t.Fatalf("stderr %q", errs)
+	if again, err := runPigeonhole(t, cfgPath, "id", "--listener", "shell"); err != nil || strings.TrimSpace(again) != addr {
+		t.Fatalf("second run %q %v, first %q", again, err, addr)
 	}
-	if _, _, err := runVoucher(t, cfgPath, "new", "--name", "alice"); err == nil {
-		t.Fatal("same name twice")
-	}
-	out, _, err = runVoucher(t, cfgPath, "list")
-	if err != nil || !strings.Contains(out, "alice") || !strings.Contains(out, "pending") || !strings.Contains(out, pigeonhole.VoucherCheck(v)) {
-		t.Fatalf("list %q %v", out, err)
+	if _, err := os.Stat(filepath.Join(state, "shell", "service.private.pem")); err != nil {
+		t.Fatalf("key not under state_dir/shell: %v", err)
 	}
 	loaded, err := config.LoadServer(cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if notes := startupNotes(loaded); len(notes) != 1 || !strings.Contains(notes[0], "1 pending vouchers, 0 links") {
+	if notes := startupNotes(loaded); len(notes) != 1 || !strings.Contains(notes[0], addr) {
 		t.Fatalf("notes %q", notes)
 	}
-	if _, _, err := runVoucher(t, cfgPath, "revoke", "--name", "alice"); err != nil {
-		t.Fatal(err)
-	}
-	if out, _, _ = runVoucher(t, cfgPath, "list"); strings.Contains(out, "alice") {
-		t.Fatalf("after revoke %q", out)
-	}
-	if _, _, err := runVoucher(t, cfgPath, "list", "--listener", "other"); err == nil {
+	if _, err := runPigeonhole(t, cfgPath, "id", "--listener", "other"); err == nil {
 		t.Fatal("unknown listener")
 	}
-	if _, _, err := runVoucher(t, cfgPath, "new"); err == nil {
-		t.Fatal("no --name")
+	none := filepath.Join(t.TempDir(), "none.toml")
+	if err := os.WriteFile(none, []byte("[[listener]]\ntransport = \"tcp\"\nlisten = \"tcp:127.0.0.1:0\"\nprotocol = \"p\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runPigeonhole(t, none, "id"); err != errNoPigeonholeListener {
+		t.Fatalf("no pigeonhole listener: %v", err)
 	}
 }
