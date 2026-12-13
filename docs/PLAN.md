@@ -829,6 +829,19 @@ Comparison, published as a table in `docs/` and kept current by CI:
 - Clean and incremental compile time.
 - Dependency chain: direct and transitive count, depth, number of distinct
   maintainers, unsafe or FFI code in the chain.
+  Decision (2026-12-13, replacing the vouchers of 2026-12-10): the
+  pigeonhole transport is built on pigeonhole_protocols' Go service
+  framework (`go/pigeonservice`, a pinned commit), which the Rust
+  implementation's framework is wire compatible with, so that
+  noiseshell_go and noiseshell_rust interoperate. noiseshd is a Pigeonhole
+  service that links with the voucher routers and advertises itself in the
+  service directories; noisesh reaches it by service id, minting a contact
+  voucher that a router forwards to the service. Each connection is one
+  framework session, its boxes in pigeonhole_protocols' `protocols/stream`
+  form; operator-minted vouchers and the links they opened are gone
+  (spec section 13). Direct invites (a voucher the service hands out, for
+  a client without directories) wait for `Service.Offer` in the Go
+  framework, which the Rust one has.
   Decision (2026-12-12, reversing 2026-12-09): the pigeonhole transport
   uses katzenpost's own Go thin client (`client/thin`, pinned to
   v0.0.113) rather than a copy of it in this repository. The copy saved
