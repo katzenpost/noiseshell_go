@@ -555,6 +555,10 @@ params = {* uint => any}     ; per op, below
 result = {* uint => any}     ; per op, below
 ```
 
+Within `params` and `result`, an empty list or byte string may be written as `null` (the
+`filemode` package's nil slices, which the CBOR encoder writes that way: a `walk` of no
+`names`, a hello with no `ops`), and a decoder reads a `null` field as absent.
+
 The server processes requests in the order received and may reply in any
 order; a client matches replies by `id` and may keep any number of
 requests outstanding (the Go client keeps 64 per transfer). Exactly one
