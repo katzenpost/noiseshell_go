@@ -41,6 +41,10 @@ type Supervisor struct {
 	authorize conn.Authorizer
 	// userLookup resolves an account to spawn a session as; set in root mode.
 	userLookup *conn.UserAuthorizer
+	// shellLookup resolves an account's login shell; nil is the system's.
+	shellLookup shellLookup
+	// geteuid decides root mode; nil is os.Geteuid.
+	geteuid func() int
 
 	// sandbox is the policy the roles' SandboxStatus reports are held to.
 	sandbox sandboxPolicy
@@ -304,7 +308,7 @@ func (s *Supervisor) config() Config {
 // (UserAuthorizer), an unprivileged broker serves only its own
 // (FileAuthorizer), which is the phase-2 behaviour the tests exercise.
 func (s *Supervisor) chooseAuthorizer() {
-	if os.Geteuid() == 0 {
+	if s.root() {
 		s.userLookup = &conn.UserAuthorizer{}
 		s.authorize = s.userLookup
 		return
@@ -340,13 +344,15 @@ func (s *Supervisor) handleAuthorize(c *ipc.Conn, body []byte, _ *os.File) error
 	if err := ipc.Decode(body, &req); err != nil {
 		return err
 	}
+	// Authorize before resolving the account: account runs the login
+	// shell lookup, which an unauthenticated client must not trigger.
+	if err := s.authorize.Authorize(req.User, req.Scheme, req.Key); err != nil {
+		s.log.Warn("refused", "user", req.User, "key", keyfile.Fingerprint(req.Scheme, req.Key), "err", err)
+		return c.Send(tAuthorizeNo, nil)
+	}
 	params, cred, err := s.account(req.User)
 	if err != nil {
 		s.log.Warn("refused", "user", req.User, "err", err)
-		return c.Send(tAuthorizeNo, nil)
-	}
-	if err := s.authorize.Authorize(req.User, req.Scheme, req.Key); err != nil {
-		s.log.Warn("refused", "user", req.User, "key", keyfile.Fingerprint(req.Scheme, req.Key), "err", err)
 		return c.Send(tAuthorizeNo, nil)
 	}
 	transEnd, sessEnd, err := ipc.RawPair()
@@ -370,7 +376,7 @@ func (s *Supervisor) handleAuthorize(c *ipc.Conn, body []byte, _ *os.File) error
 // credential to spawn the session with.
 func (s *Supervisor) account(name string) (SessionParams, *syscall.Credential, error) {
 	p := SessionParams{User: name, AcceptEnv: s.cfg.AcceptEnv, File: FilePolicy{ReadOnly: s.cfg.File.ReadOnly, Allow: s.cfg.File.Allow, Deny: s.cfg.File.Deny}, Forwarding: forwardingPolicy(s.cfg)}
-	if os.Geteuid() != 0 {
+	if !s.root() {
 		u, err := user.Current()
 		if err != nil {
 			return p, nil, err
@@ -379,7 +385,7 @@ func (s *Supervisor) account(name string) (SessionParams, *syscall.Credential, e
 			return p, nil, fmt.Errorf("unprivileged server serves only %q", u.Username)
 		}
 		p.Home = u.HomeDir
-		p.Shell = os.Getenv("SHELL")
+		p.Shell = accountShell(s.shellLookup, u.Username, s.log)
 		p.FileRoot = s.cfg.File.RootFor(u.HomeDir)
 		return p, nil, nil
 	}
@@ -393,9 +399,16 @@ func (s *Supervisor) account(name string) (SessionParams, *syscall.Credential, e
 	}
 	p.Home = u.HomeDir
 	p.FileRoot = s.cfg.File.RootFor(u.HomeDir)
-	// os/user exposes no login shell; a passwd lookup is deferred, so the
-	// session falls back to /bin/sh (session.DefaultShell).
+	p.Shell = accountShell(s.shellLookup, u.Username, s.log)
 	return p, cred, nil
+}
+
+// root reports whether the supervisor runs as root and serves every account.
+func (s *Supervisor) root() bool {
+	if s.geteuid != nil {
+		return s.geteuid() == 0
+	}
+	return os.Geteuid() == 0
 }
 
 // args encodes the session parameters as the child's command line.
