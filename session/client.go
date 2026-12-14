@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -41,6 +42,17 @@ type Request struct {
 	// migration); a predicting session calls it when the server has been
 	// silent for PortHopInterval.
 	Roam func(context.Context) error
+	// portHop, when not zero, replaces PortHopInterval (tests).
+	portHop time.Duration
+}
+
+// hop is the silence after which, and the interval at which, the
+// heartbeat calls Roam.
+func (r *Request) hop() time.Duration {
+	if r.portHop != 0 {
+		return r.portHop
+	}
+	return PortHopInterval
 }
 
 // Errors of Run.
@@ -177,7 +189,7 @@ func Run(ctx context.Context, m mux.Mux, req Request, stdio Stdio, log *slog.Log
 	if pt != nil {
 		stop := make(chan struct{})
 		defer close(stop)
-		go heartbeat(ctx, m, pt, req.Roam, log, stop)
+		go heartbeat(ctx, m, pt, req.Roam, req.hop(), log, stop)
 		defer pt.Restore()
 	}
 	drained := make(chan struct{})

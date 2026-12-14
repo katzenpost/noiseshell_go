@@ -1,6 +1,8 @@
 package privsep
 
 import (
+	"time"
+
 	"github.com/katzenpost/noiseshell_go/noise"
 	"github.com/katzenpost/noiseshell_go/privsep/ipc"
 	"github.com/katzenpost/noiseshell_go/protocol"
@@ -55,6 +57,9 @@ type ListenerSpec struct {
 	Listen   string `cbor:"4,keyasint,omitempty"`
 	Daemon   string `cbor:"5,keyasint,omitempty"`
 	StateDir string `cbor:"6,keyasint,omitempty"`
+	// IdleTimeout is the config entry's idle_timeout, zero for the
+	// transport's default.
+	IdleTimeout time.Duration `cbor:"7,keyasint,omitempty"`
 }
 
 // NoFD is ListenerSpec.FD when the transport role listens itself.

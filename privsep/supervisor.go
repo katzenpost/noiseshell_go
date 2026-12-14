@@ -104,7 +104,7 @@ func (s *Supervisor) Bind(ctx context.Context) error {
 			s.closeListeners()
 			return err
 		}
-		tr, err := ctor(transport.Options{Daemon: lc.Daemon, StateDir: lc.StateDir})
+		tr, err := ctor(transport.Options{Daemon: lc.Daemon, StateDir: lc.StateDir, IdleTimeout: time.Duration(lc.IdleTimeout)})
 		if err != nil {
 			s.closeListeners()
 			return err
@@ -114,7 +114,7 @@ func (s *Supervisor) Bind(ctx context.Context) error {
 			s.closeListeners()
 			return fmt.Errorf("privsep: bind %s %s: %w", name, lc.Listen, err)
 		}
-		spec := ListenerSpec{FD: NoFD, Transport: name, Protocol: p.Protocol, Framed: framedTransport(name), Listen: lc.Listen, Daemon: lc.Daemon, StateDir: lc.StateDir}
+		spec := ListenerSpec{FD: NoFD, Transport: name, Protocol: p.Protocol, Framed: framedTransport(name), Listen: lc.Listen, Daemon: lc.Daemon, StateDir: lc.StateDir, IdleTimeout: time.Duration(lc.IdleTimeout)}
 		addr := lc.Listen
 		if f != nil {
 			// A socket: the transport role inherits it. A transport without

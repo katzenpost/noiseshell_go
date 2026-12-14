@@ -21,6 +21,11 @@
 // Each Dial and Listen creates an explicit quic.Transport over its own UDP
 // socket (never quic.DialAddr), so phase 5 can add paths for roaming.
 //
+// A connection ends only after Options.IdleTimeout (DefaultIdleTimeout, a
+// year) without a packet from the peer, and keepalives fill the silence
+// of an idle shell, so a session waits through a client's suspend or
+// outage, as mosh's does, for the client to come back through Migrate.
+//
 // quic-go asks the kernel for large UDP socket buffers and, when it gets
 // less (Linux's default net.core.rmem_max, for one), prints advice through
 // the standard log package, which for noisesh is the remote command's

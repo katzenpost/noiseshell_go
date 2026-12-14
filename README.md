@@ -233,6 +233,12 @@ on a slow link:
 noisesh local
 ```
 
+Over QUIC the shell outlives a suspended laptop or a lost network, as
+it does under mosh: the server keeps it waiting for up to a year, and the
+client, back online, moves the connection to its new address and carries
+on. To end a vanished client's session sooner, set `idle_timeout` on the
+server's `[[listener]]`, for example `idle_timeout = "7d"`.
+
 ### Copy files
 
 `noisesh file` copies files on a file channel of the same connection.
