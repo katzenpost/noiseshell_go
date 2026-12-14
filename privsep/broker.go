@@ -32,8 +32,10 @@ type Broker struct {
 	user *user.User
 	// authorizedPath is that user's authorized.toml.
 	authorizedPath string
-	protocols      map[string]protocol.Instance
-	endpoints      []*Endpoint
+	// shellLookup resolves the account's login shell; nil is the system's.
+	shellLookup shellLookup
+	protocols   map[string]protocol.Instance
+	endpoints   []*Endpoint
 }
 
 // Endpoint is one open listener.
@@ -171,15 +173,21 @@ func (b *Broker) Serve(ctx context.Context) error {
 	return nil
 }
 
-func (b *Broker) acceptLoop(ctx context.Context, e *Endpoint, conns *sync.WaitGroup) {
-	tr := &Transport{Protocol: e.Protocol, Key: b.Key, Authorizer: b, Log: b.Log}
-	sess := &Session{
-		User: b.user.Username, Home: b.user.HomeDir, Shell: os.Getenv("SHELL"),
+// session is the Session role every connection runs: the server's own
+// account, with its login shell from the user database.
+func (b *Broker) session() *Session {
+	return &Session{
+		User: b.user.Username, Home: b.user.HomeDir, Shell: accountShell(b.shellLookup, b.user.Username, b.Log),
 		AcceptEnv: b.Config.EnvAccepted, Log: b.Log,
 		FileRoot:   b.Config.File.RootFor(b.user.HomeDir),
 		File:       FilePolicy{ReadOnly: b.Config.File.ReadOnly, Allow: b.Config.File.Allow, Deny: b.Config.File.Deny},
 		Forwarding: forwardingPolicy(b.Config),
 	}
+}
+
+func (b *Broker) acceptLoop(ctx context.Context, e *Endpoint, conns *sync.WaitGroup) {
+	tr := &Transport{Protocol: e.Protocol, Key: b.Key, Authorizer: b, Log: b.Log}
+	sess := b.session()
 	for {
 		c, err := e.Listener.Accept(ctx)
 		if err != nil {
