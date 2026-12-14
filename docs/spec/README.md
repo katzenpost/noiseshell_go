@@ -555,6 +555,10 @@ params = {* uint => any}     ; per op, below
 result = {* uint => any}     ; per op, below
 ```
 
+Within `params` and `result`, an empty list or byte string may be written as `null` (the
+`filemode` package's nil slices, which the CBOR encoder writes that way: a `walk` of no
+`names`, a hello with no `ops`), and a decoder reads a `null` field as absent.
+
 The server processes requests in the order received and may reply in any
 order; a client matches replies by `id` and may keep any number of
 requests outstanding (the Go client keeps 64 per transfer). Exactly one
@@ -565,7 +569,7 @@ before any request, is the hello: a `reply` with `id` 0, `code` 0 and
 
 ```cddl
 hello = {0: version: uint, 1: max_read: uint, 2: max_write: uint,
-         3: max_handles: uint, 4: ops: [* tstr], 5: attrs: [* uint],
+         3: max_handles: uint, 4: ops: [* tstr], 5: attrs: bstr,
          ? 6: read_only: bool}
 ```
 
@@ -573,8 +577,10 @@ hello = {0: version: uint, 1: max_read: uint, 2: max_write: uint,
 reaches the end of the file; a `write` of at most `max_write` bytes is
 complete; larger requests are `invalid_parameter`. `ops` lists the
 operations this server performs (its allow and deny lists and read-only
-mode applied); `attrs` the attribute keys it can provide. Defaults: 256 KiB,
-256 KiB, 1024 handles.
+mode applied); `attrs` the attribute keys it can provide, one key per byte (the
+`filemode` package's `[]uint8`, which the CBOR encoder writes as a byte string; a decoder also
+accepts an array of small integers there, as Go's does). Defaults: 256 KiB, 256 KiB, 1024
+handles.
 
 ### 6.1 Handles and names
 
