@@ -40,20 +40,76 @@ had no security review. If you need a remote shell today, use
 
 ## Quick start
 
-This builds from source and runs a server and a client as your own user
-on one machine. It needs Go 1.27 and a C compiler, because hpqc's CTIDH
-code uses cgo. The first build takes a few minutes.
+This walks through a server and a client as your own user on one
+machine, one step at a time. Each step is a few commands you can paste.
+It needs Go 1.27 and a C compiler, because hpqc's CTIDH code uses cgo.
+
+### Build
 
 ```sh
 git clone https://github.com/katzenpost/noiseshell_go
 cd noiseshell_go
 make build                        # bin/noisesh, bin/noiseshd, ...
 export PATH=$PWD/bin:$PATH
+```
 
-# Server: a host key, a protocol file and a config with one listener.
+The first build takes a few minutes.
+
+### The server's host key
+
+A server proves who it is with a long-term KEM key pair. This one uses
+`X448-CTIDH1024-sntrup761-HQC256`, hpqc's hybrid of four KEMs; the
+shared secret holds while any one of them does.
+
+```sh
 mkdir -p /tmp/srv
-noisesh-keygen key new --kind kem --scheme MLKEM768-X25519 --out /tmp/srv/host_key --no-passphrase
-noisesh-keygen protocol new --kind pqnoise --kem MLKEM768-X25519 --name pq --out /tmp/srv/pq.toml
+noisesh-keygen key new --kind kem --scheme X448-CTIDH1024-sntrup761-HQC256 \
+  --out /tmp/srv/host_key --no-passphrase
+```
+
+It writes `host_key` and `host_key.pub` and prints the key's fingerprint
+(yours differs, here and below):
+
+```
+fingerprint: BLAKE2b:j6XjHaIjY74X... X448-CTIDH1024-sntrup761-HQC256
+```
+
+The server cannot unlock a host key with a passphrase yet, hence
+`--no-passphrase`.
+
+### A protocol file
+
+A protocol file names the handshake: its kind, KEM, cipher and hash.
+
+```sh
+noisesh-keygen protocol new --kind pqnoise \
+  --kem X448-CTIDH1024-sntrup761-HQC256 --name pq --out /tmp/srv/pq.toml
+cat /tmp/srv/pq.toml
+```
+
+```toml
+[protocol]
+name = 'pq'
+kind = 'pqnoise'
+kem = 'X448-CTIDH1024-sntrup761-HQC256'
+cipher = 'ChaChaPoly'
+hash = 'BLAKE2b'
+```
+
+`kind = 'pqnoise'` means the `pqXX` pattern. The file stands for one
+Noise protocol string, which both ends must agree on:
+
+```sh
+noisesh-keygen protocol show /tmp/srv/pq.toml
+# Noise_pqXX_X448-CTIDH1024-sntrup761-HQC256_ChaChaPoly_BLAKE2b
+```
+
+### The server's config
+
+The config names the host key and one listener: a transport, an
+address and a protocol file.
+
+```sh
 cat > /tmp/srv/noiseshd.toml <<'EOT'
 host_key = "/tmp/srv/host_key"
 sandbox_allow_partial = ["transport-quic"]   # FreeBSD; on macOS: sandbox = "best-effort"
@@ -62,34 +118,182 @@ transport = "quic"
 listen    = "127.0.0.1:7447"
 protocol  = "pq.toml"                        # relative to this file
 EOT
-noiseshd --config /tmp/srv/noiseshd.toml &
+```
 
-# Client: an identity the server accepts, and the server's host key pinned.
-noisesh-keygen key new --kind kem --scheme MLKEM768-X25519 --no-passphrase
+Start the server in the background:
+
+```sh
+noiseshd --config /tmp/srv/noiseshd.toml &
+```
+
+It logs its listeners and host key, then spawns a key holder role and a
+transport role, sandboxed where the platform allows:
+
+```
+quic 127.0.0.1:7447 protocol=pq
+host key: BLAKE2b:j6XjHaIjY74X... X448-CTIDH1024-sntrup761-HQC256
+```
+
+### Your identity key
+
+The client proves who you are with its own KEM key pair, in the same
+scheme:
+
+```sh
+noisesh-keygen key new --kind kem --scheme X448-CTIDH1024-sntrup761-HQC256 --no-passphrase
+```
+
+Without `--out` it goes to `~/.noisesh/keys/`, named after the scheme:
+
+```
+private key: ~/.noisesh/keys/id_x448-ctidh1024-sntrup761-hqc256
+public key:  ~/.noisesh/keys/id_x448-ctidh1024-sntrup761-hqc256.pub
+```
+
+Leave out `--no-passphrase` and it asks for one.
+
+### Pin the server's host key
+
+The server publishes a host line: a `noisesh://` URL carrying its
+address, protocol string and public key.
+
+```sh
+noiseshd host-line --config /tmp/srv/noiseshd.toml | cut -c1-40
+# noisesh://127.0.0.1:7447/#key=ctAsIOjZZV
+```
+
+The line is about 12 kB, since the public key is large. Feed it to the
+client on stdin:
+
+```sh
 noiseshd host-line --config /tmp/srv/noiseshd.toml | noisesh-keygen host add - --name pq
+```
+
+```
+known host: 127.0.0.1:7447 BLAKE2b:j6XjHaIjY74X... X448-CTIDH1024-sntrup761-HQC256
+protocol:   ~/.noisesh/pq.toml (Noise_pqXX_X448-CTIDH1024-sntrup761-HQC256_ChaChaPoly_BLAKE2b)
+```
+
+That pins the key in `~/.noisesh/known_hosts.toml` and writes the
+protocol file as `~/.noisesh/pq.toml`, like ssh's known_hosts:
+
+```sh
+grep -E '^(address|scheme)' ~/.noisesh/known_hosts.toml
+# address = '127.0.0.1:7447'
+# scheme = 'X448-CTIDH1024-sntrup761-HQC256'
+```
+
+### Authorize your key
+
+The server lets in only the keys listed in the account's
+`~/.noisesh/authorized.toml`. Paths are relative to `~/.noisesh`.
+
+```sh
 cat >> ~/.noisesh/authorized.toml <<'EOT'
 [[key]]
-file = "keys/id_mlkem768-x25519.pub"
+file = "keys/id_x448-ctidh1024-sntrup761-hqc256.pub"
 EOT
+```
+
+A server run as your own user, as here, serves only your account.
+
+### Name the host
+
+A `[[host]]` entry gives the address a short name and picks the
+protocol file by its name:
+
+```sh
 cat >> ~/.noisesh/config.toml <<'EOT'
 [[host]]
 name     = "local"
 address  = "127.0.0.1:7447"
 protocol = "pq"
 EOT
-
-noisesh local uname -a                       # one command, over pqXX
-noisesh file put README.md local:README.copy  # into your home directory
 ```
 
-A server run as your own user, as here, serves only your account and
-reads your `~/.noisesh/authorized.toml`.
+### Connect
+
+Run one command over `pqXX`:
+
+```sh
+noisesh local uname -a
+```
+
+With `-v` you see the handshake finish against the pinned key:
+
+```sh
+noisesh -v local true 2>&1 | grep -o 'msg="handshake complete".*'
+# msg="handshake complete" host_key=BLAKE2b:j6XjHaIjY74X... protocol=pq
+```
+
+With no command you get an interactive shell, with local echo predicted
+on a slow link:
+
+```sh
+noisesh local
+```
+
+### Copy files
+
+`noisesh file` copies files on a file channel of the same connection.
+Remote paths are relative to your home directory.
+
+```sh
+noisesh file put README.md local:README.copy
+noisesh file stat local:README.copy
+noisesh file get local:README.copy /tmp/README.back
+noisesh file rm local:README.copy
+```
+
+A transfer writes `<name>.noisesh-part` and renames it into place, so an
+interrupted one resumes. `-r` copies a directory tree.
+
+### Forward ports
+
+`-L` works as in ssh. Here a one-line service on the server side is
+reached through a local port:
+
+```sh
+echo hello | nc -l 127.0.0.1 8000 &
+noisesh -N -L 8080:127.0.0.1:8000 local &
+nc -N 127.0.0.1 8080              # prints hello
+```
+
+`-R` forwards the other way, and `-D` runs a SOCKS proxy:
+
+```sh
+noisesh -N -R 9000:127.0.0.1:8000 local &
+noisesh -N -D 1080 local &        # SOCKS on 127.0.0.1:1080
+```
+
+### Use it from rsync and git
+
+They call noisesh as they would call ssh:
+
+```sh
+rsync -a -e noisesh some-dir/ local:some-dir/
+GIT_SSH_COMMAND=noisesh git clone local:/path/to/repo.git
+```
+
+### Keep the key in an agent
+
+The agent holds your decrypted key, so a passphrase is asked for once
+per login, not once per connection:
+
+```sh
+eval "$(noisesh-agent)"
+noisesh-agent add ~/.noisesh/keys/id_x448-ctidh1024-sntrup761-hqc256 --host 127.0.0.1:7447 --lifetime 1h
+noisesh local echo via-agent      # the decapsulation runs in the agent
+eval "$(noisesh-agent -k)"
+```
+
+[docs/agent.md](docs/agent.md) has the rest.
+
+### Next
 
 To set up a real server and a laptop, follow
 [docs/setup.md](docs/setup.md). It covers Debian and Ubuntu, Arch,
-FreeBSD and NixOS servers, and keys with passphrases. The
-[agent](docs/agent.md) asks for your passphrase once per login instead
-of once per connection.
+FreeBSD and NixOS servers, and keys with passphrases.
 
 ## Map
 
