@@ -167,9 +167,14 @@ func TestFailedMigrateKeepsConnection(t *testing.T) {
 
 // TestIdleTimeoutEndsConnection: a server configured with a short
 // IdleTimeout closes the connection after that long without a packet
-// from the vanished client.
+// from the vanished client: not much sooner, and long before the year of
+// the default.
 func TestIdleTimeoutEndsConnection(t *testing.T) {
 	const limit = time.Second
+	// slack allows for quic-go's timer and clock granularity: its idle
+	// deadline runs from the last packet, read on its own clock, and was
+	// seen to fire 0.6 ms short of a limit measured from here.
+	const slack = 100 * time.Millisecond
 	c, s, r := relayedPair(t, transport.Options{IdleTimeout: limit})
 	echoOnce(t, c, s, []byte("before"), 5*time.Second)
 	r.Down(true)
@@ -179,8 +184,8 @@ func TestIdleTimeoutEndsConnection(t *testing.T) {
 	case <-time.After(10 * limit):
 		t.Fatal("server connection outlived its idle timeout")
 	}
-	if e := time.Since(start); e < limit {
-		t.Fatalf("server connection ended after %v, before its idle timeout", e)
+	if e := time.Since(start); e < limit-slack {
+		t.Fatalf("server connection ended after %v, before its idle timeout of %v", e, limit)
 	}
 	var idle *quicgo.IdleTimeoutError
 	if err := context.Cause(s.qc.Context()); !errors.As(err, &idle) {
