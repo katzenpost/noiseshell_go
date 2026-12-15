@@ -15,7 +15,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # macOS runs on Intel: GitHub's macOS arm64 (macos-latest) pool is
+        # capacity-starved and its jobs were repeatedly cancelled unacquired.
+        os: [ubuntu-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
