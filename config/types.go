@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/katzenpost/noiseshell_go/protocol"
 )
@@ -38,6 +39,11 @@ type Host struct {
 	// Address is "pigeonhole:" and the service id; a client keeps no
 	// state.
 	Daemon string `toml:"daemon,omitempty"`
+	// IdleTimeout bounds, for the quic transport, how long the connection
+	// waits for a server it hears nothing from (QUIC max_idle_timeout;
+	// the smaller of the two sides' values applies). Unset is the
+	// transport's default, a year.
+	IdleTimeout Duration `toml:"idle_timeout,omitempty"`
 }
 
 // Server is noiseshd.toml.
@@ -142,11 +148,18 @@ type Listener struct {
 	// and state directory (the service key and database, per label).
 	Daemon   string `toml:"daemon,omitempty"`
 	StateDir string `toml:"state_dir,omitempty"`
+	// IdleTimeout bounds, for the quic transport, how long a connection
+	// whose client has vanished (suspended, offline) is kept, and with it
+	// the client's shell, waiting for the client to roam back (QUIC
+	// max_idle_timeout; the smaller of the two sides' values applies).
+	// Unset is the transport's default, a year, so a session waits for
+	// its client as mosh's does.
+	IdleTimeout Duration `toml:"idle_timeout,omitempty"`
 }
 
 // TransportOptions are the listener's transport settings.
 func (l *Listener) TransportOptions() TransportOptions {
-	return TransportOptions{Daemon: l.Daemon, StateDir: l.StateDir}
+	return TransportOptions{Daemon: l.Daemon, StateDir: l.StateDir, IdleTimeout: time.Duration(l.IdleTimeout)}
 }
 
 // TransportOptions are the per-entry transport settings shared by hosts and
@@ -154,11 +167,12 @@ func (l *Listener) TransportOptions() TransportOptions {
 // import transport).
 type TransportOptions struct {
 	Proxy, Daemon, StateDir string
+	IdleTimeout             time.Duration
 }
 
 // TransportOptions are the host's transport settings.
 func (h *Host) TransportOptions() TransportOptions {
-	return TransportOptions{Proxy: h.Proxy, Daemon: h.Daemon}
+	return TransportOptions{Proxy: h.Proxy, Daemon: h.Daemon, IdleTimeout: time.Duration(h.IdleTimeout)}
 }
 
 // ProtocolFile is one protocol file, ~/.noisesh/<name>.toml.

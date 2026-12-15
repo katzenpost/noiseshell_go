@@ -388,8 +388,23 @@ mosh hops ports, when an interactive session has heard nothing from the
 server (no output, no `pong` to the `ping` it sends every 3 s) for 10 s,
 and again every 10 s while that lasts; after 6.5 s of silence it shows
 mosh's "Last contact N seconds ago" banner on the top row, which the
-next output takes down. Reference: `transport/quic` (`Conn.Migrate`),
-`session`, `predict`.
+next output takes down. It keeps trying for as long as the silence
+lasts, with no limit on failed tries, so a client back from a suspend or
+an outage of hours roams onto the connection it left; a migration that
+fails keeps its socket for the next try (quic-go has bound the connection
+to it, and closing it would end the connection).
+
+**Idle timeout.** A QUIC connection ends when no packet has arrived from
+the peer for its idle timeout (RFC 9000 section 10.1: the smaller of the
+two sides' `max_idle_timeout`). Keepalives every 15 s stop it firing on
+an idle shell, so it fires only when the peer has vanished, and then it
+ends the session and the shell with it. The default is a year on both
+sides, so, as with mosh, a server keeps a vanished client's shell waiting
+for it; `idle_timeout` on a `[[listener]]` bounds how long (section 9),
+and on a `[[host]]` how long the client waits for a silent server. Values
+above a year are refused. Reattaching a new connection to the shell of a
+dead one is not supported. Reference: `transport/quic` (`Conn.Migrate`,
+`DefaultIdleTimeout`), `session`, `predict`.
 
 ## 5. Channels
 
@@ -851,6 +866,21 @@ Its `[forwarding]` table is sshd's AllowTcpForwarding and GatewayPorts
 allow_local   = true       # direct_tcp: the client's -L and -D
 allow_remote  = true       # tcpip_forward: the client's -R
 gateway_ports = false      # remote forwards bind loopback only
+```
+
+A `quic` `[[listener]]`, and a `[[host]]` in `config.toml`, may set
+`idle_timeout`: how long the connection lasts without a packet from the
+peer (section 4.2, Idle timeout). It is a Go duration (`"90m"`,
+`"720h"`) or a whole number of days (`"30d"`), more than zero and at
+most a year; unset is a year. On the listener it is how long a vanished
+client's shell is kept:
+
+```toml
+[[listener]]
+transport    = "quic"
+listen       = "0.0.0.0:7447"
+protocol     = "pq.toml"
+idle_timeout = "7d"        # end sessions whose client has been gone a week
 ```
 
 The host line an operator publishes and `noisesh-keygen host add` reads

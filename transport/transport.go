@@ -70,7 +70,7 @@ type Transport interface {
 
 // Options are the transport settings a [[host]] or [[listener]] entry can
 // carry. socks uses Proxy; pigeonhole uses Daemon and, on a listener,
-// StateDir.
+// StateDir; quic uses IdleTimeout.
 type Options struct {
 	// Proxy is a SOCKS5 proxy URL such as socks5://127.0.0.1:9050.
 	Proxy string
@@ -78,6 +78,9 @@ type Options struct {
 	Daemon string
 	// StateDir holds a pigeonhole listener's service key and database.
 	StateDir string
+	// IdleTimeout is how long a quic connection may go without a packet
+	// from the peer before it is closed; zero is the transport's default.
+	IdleTimeout time.Duration
 }
 
 // Constructor builds a Transport from its options.

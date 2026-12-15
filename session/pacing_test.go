@@ -101,6 +101,14 @@ func pairOverConn(t *testing.T, name string, opts ServerOptions) (mux.Mux, trans
 	default:
 		t.Fatalf("no pair for %s", name)
 	}
+	return muxPair(t, ca, cb, opts), ca
+}
+
+// muxPair runs the handshake over a connected client (ca) and server (cb)
+// transport conn and serves sessions with opts on the server's mux; it
+// returns the client's mux.
+func muxPair(t *testing.T, ca, cb transport.Conn, opts ServerOptions) mux.Mux {
+	t.Helper()
 	ini, _ := noise.Initiator(xxInst, static(t), nil, ca.Binding())
 	res, _ := noise.Responder(xxInst, static(t), cb.Binding())
 	done := make(chan *noise.Session, 1)
@@ -142,7 +150,7 @@ func pairOverConn(t *testing.T, name string, opts ServerOptions) (mux.Mux, trans
 			go Serve(c, in, opts)
 		}
 	}()
-	return mc, ca
+	return mc
 }
 
 // heapInUse is the live heap after a collection.

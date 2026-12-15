@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -27,15 +28,29 @@ var (
 	ErrNoBinding = errors.New("quic: TLS exporter unavailable")
 	// ErrNotUDP is a ListenFile descriptor that is not a UDP socket.
 	ErrNotUDP = errors.New("quic: descriptor is not a UDP socket")
+	// ErrIdleTimeout is an Options.IdleTimeout below zero or above
+	// MaxIdleTimeout.
+	ErrIdleTimeout = errors.New("quic: idle timeout out of range")
 )
 
 // Transport dials and listens over QUIC.
-type Transport struct{}
+type Transport struct {
+	// idleTimeout is the local max_idle_timeout of every connection.
+	idleTimeout time.Duration
+}
 
 var _ transport.Transport = (*Transport)(nil)
 
-// New is the registered constructor; Options are unused.
-func New(_ transport.Options) (transport.Transport, error) {
+// New is the registered constructor. Options.IdleTimeout, when not zero,
+// replaces DefaultIdleTimeout; the other options are unused.
+func New(opts transport.Options) (transport.Transport, error) {
+	idle := opts.IdleTimeout
+	switch {
+	case idle == 0:
+		idle = DefaultIdleTimeout
+	case idle < 0 || idle > MaxIdleTimeout:
+		return nil, fmt.Errorf("%w: %v (want more than 0 and at most %v)", ErrIdleTimeout, idle, MaxIdleTimeout)
+	}
 	// quic-go reports an undersized UDP buffer through the standard log
 	// package, which on noisesh is the remote command's stderr. Operator
 	// tuning advice does not belong there; an operator who wants the
@@ -45,13 +60,13 @@ func New(_ transport.Options) (transport.Transport, error) {
 			return nil, err
 		}
 	}
-	return &Transport{}, nil
+	return &Transport{idleTimeout: idle}, nil
 }
 
-func quicConfig() *quicgo.Config {
+func (t *Transport) quicConfig() *quicgo.Config {
 	return &quicgo.Config{
 		KeepAlivePeriod:      KeepAlivePeriod,
-		MaxIdleTimeout:       MaxIdleTimeout,
+		MaxIdleTimeout:       t.idleTimeout,
 		HandshakeIdleTimeout: HandshakeIdleTimeout,
 		MaxIncomingStreams:   MaxIncomingStreams,
 	}
@@ -74,7 +89,7 @@ func (t *Transport) Dial(ctx context.Context, addr string) (transport.Conn, erro
 		InsecureSkipVerify: true,
 		NextProtos:         []string{ALPN},
 	}
-	qc, err := qt.Dial(ctx, raddr, tlsConf, quicConfig())
+	qc, err := qt.Dial(ctx, raddr, tlsConf, t.quicConfig())
 	if err != nil {
 		closeTransport(qt)
 		return nil, err
@@ -147,7 +162,7 @@ func (t *Transport) ListenFile(f *os.File) (transport.Listener, error) {
 		NextProtos:   []string{ALPN},
 		MinVersion:   tls.VersionTLS13,
 	}
-	ql, err := qt.Listen(tlsConf, quicConfig())
+	ql, err := qt.Listen(tlsConf, t.quicConfig())
 	if err != nil {
 		closeTransport(qt)
 		return nil, err
@@ -211,12 +226,17 @@ func (l *listener) Close() error {
 type Conn struct {
 	qc *quicgo.Conn
 	qt *quicgo.Transport // owned by a dialed conn; nil when accepted
-	// paths are the transports of the paths migrated to, kept open until
-	// Close: closing a transport abruptly ends the connections on it.
+	// paths are the transports of the paths migrated to or probed, kept
+	// open until Close: closing a transport abruptly ends the connections
+	// on it.
 	paths   []*quicgo.Transport
 	closed  bool // Close has run: Migrate keeps no new path
 	pathsMu sync.Mutex
-	local   string // the socket migrated to last, if any
+	// spare, one of paths, is the transport of the last failed Migrate,
+	// whose next call for the same laddr (spareFor) probes from it again.
+	spare    *quicgo.Transport
+	spareFor string
+	local    string // the socket migrated to last, if any
 	// afterSwitch, if set, runs in Migrate after the path switch (tests).
 	afterSwitch func(*quicgo.Transport)
 	client      bool
@@ -426,51 +446,53 @@ var ErrNotClient = errors.New("quic: only a client migrates")
 // ("" binds the unspecified address of the peer's family on a fresh
 // port): QUIC connection migration through quic-go's AddPath, Probe and
 // Switch (phase 5c, research/04). The server validates the new path and
-// the streams carry on; the old socket is kept until Close. A fresh
-// socket also follows the host's current routes, which is how a client
-// that changed networks gets onto the new one.
+// the streams carry on; the old socket is kept until Close. A socket bound
+// to the unspecified address follows the host's current routes, which is
+// how a client that changed networks gets onto the new one.
+//
+// A migration that fails, because the network is down or the path never
+// validates, keeps its socket and the next Migrate for the same laddr
+// tries again from it: quic-go has registered the connection on that
+// socket, so closing it would end the connection, and a client roaming
+// through an outage of hours retries every few seconds.
 func (c *Conn) Migrate(ctx context.Context, laddr string) error {
 	if !c.client {
 		return ErrNotClient
 	}
 	c.pathsMu.Lock()
-	closed := c.closed
-	c.pathsMu.Unlock()
-	if closed {
+	if c.closed {
+		c.pathsMu.Unlock()
 		return net.ErrClosed
 	}
-	var la *net.UDPAddr
-	if laddr == "" {
-		raddr, ok := c.qc.RemoteAddr().(*net.UDPAddr)
-		if !ok {
-			return fmt.Errorf("quic: remote address %v is not UDP", c.qc.RemoteAddr())
-		}
-		la = &net.UDPAddr{IP: localIPFor(raddr)}
-	} else {
+	qt := c.spare
+	reused := qt != nil && c.spareFor == laddr
+	if reused {
+		c.spare = nil
+	}
+	c.pathsMu.Unlock()
+	if !reused {
 		var err error
-		if la, err = net.ResolveUDPAddr(networkUDP, laddr); err != nil {
+		if qt, err = c.pathTransport(laddr); err != nil {
 			return err
 		}
 	}
-	udp, err := net.ListenUDP(networkUDP, la)
-	if err != nil {
-		return err
-	}
-	qt := &quicgo.Transport{Conn: udp}
 	path, err := c.qc.AddPath(qt)
 	if err != nil {
+		if reused {
+			return c.keepSpare(qt, laddr, err)
+		}
+		// A fresh qt has had no path probed on it, so the connection is
+		// not registered there and closing it is safe.
 		closeTransport(qt)
 		return err
 	}
 	if err := path.Probe(ctx); err != nil {
 		path.Close()
-		closeTransport(qt)
-		return err
+		return c.keepSpare(qt, laddr, err)
 	}
 	if err := path.Switch(); err != nil {
 		path.Close()
-		closeTransport(qt)
-		return err
+		return c.keepSpare(qt, laddr, err)
 	}
 	if c.afterSwitch != nil {
 		c.afterSwitch(qt)
@@ -483,10 +505,51 @@ func (c *Conn) Migrate(ctx context.Context, laddr string) error {
 		closeTransport(qt)
 		return net.ErrClosed
 	}
-	c.paths = append(c.paths, qt)
-	c.local = udp.LocalAddr().String()
+	if !reused {
+		c.paths = append(c.paths, qt)
+	}
+	c.local = qt.Conn.LocalAddr().String()
 	c.pathsMu.Unlock()
 	return nil
+}
+
+// pathTransport opens the socket a migration to laddr probes from.
+func (c *Conn) pathTransport(laddr string) (*quicgo.Transport, error) {
+	var la *net.UDPAddr
+	if laddr == "" {
+		raddr, ok := c.qc.RemoteAddr().(*net.UDPAddr)
+		if !ok {
+			return nil, fmt.Errorf("quic: remote address %v is not UDP", c.qc.RemoteAddr())
+		}
+		la = &net.UDPAddr{IP: localIPFor(raddr)}
+	} else {
+		var err error
+		if la, err = net.ResolveUDPAddr(networkUDP, laddr); err != nil {
+			return nil, err
+		}
+	}
+	udp, err := net.ListenUDP(networkUDP, la)
+	if err != nil {
+		return nil, err
+	}
+	return &quicgo.Transport{Conn: udp}, nil
+}
+
+// keepSpare records qt, the socket of a failed migration to laddr, as the
+// one the next migration to laddr reuses, keeps it open until Close, and
+// returns err.
+func (c *Conn) keepSpare(qt *quicgo.Transport, laddr string, err error) error {
+	c.pathsMu.Lock()
+	defer c.pathsMu.Unlock()
+	if c.closed {
+		closeTransport(qt)
+		return err
+	}
+	if !slices.Contains(c.paths, qt) {
+		c.paths = append(c.paths, qt)
+	}
+	c.spare, c.spareFor = qt, laddr
+	return err
 }
 
 // LocalAddr is the address the connection currently sends from.

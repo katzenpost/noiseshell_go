@@ -58,10 +58,13 @@ func copyInput(pt *predict.Terminal, ch mux.Channel, in io.Reader) {
 // pending predictions and the "last contact" banner every
 // predict.TickInterval, pings the server every PingInterval (the
 // round-trip estimate, and a sign of life when nothing else comes), and
-// when the server has been silent for PortHopInterval calls roam, at most
-// once per PortHopInterval, to move the connection to a fresh socket
-// (mosh hops ports the same way). It returns at stop.
-func heartbeat(ctx context.Context, m mux.Mux, pt *predict.Terminal, roam func(context.Context) error, log *slog.Logger, stop <-chan struct{}) {
+// when the server has been silent for hop (PortHopInterval) calls roam,
+// at most once per hop, to move the connection to a fresh socket (mosh
+// hops ports the same way). It keeps trying for as long as the silence
+// lasts, however long that is: there is no count of failed tries after
+// which it gives up, so a client back from hours offline gets onto the
+// connection again. It returns at stop.
+func heartbeat(ctx context.Context, m mux.Mux, pt *predict.Terminal, roam func(context.Context) error, hop time.Duration, log *slog.Logger, stop <-chan struct{}) {
 	tick := time.NewTicker(predict.TickInterval)
 	defer tick.Stop()
 	rtt := make(chan time.Duration, 1)
@@ -85,13 +88,13 @@ func heartbeat(ctx context.Context, m mux.Mux, pt *predict.Terminal, roam func(c
 			return
 		case <-tick.C:
 			pt.Tick()
-			if roam != nil && pt.Silence() >= PortHopInterval && time.Since(lastHop) >= PortHopInterval {
+			if roam != nil && pt.Silence() >= hop && time.Since(lastHop) >= hop {
 				select {
 				case hopping <- struct{}{}:
 					lastHop = time.Now()
 					go func() {
 						defer func() { <-hopping }()
-						rctx, cancel := context.WithTimeout(ctx, PortHopInterval)
+						rctx, cancel := context.WithTimeout(ctx, hop)
 						defer cancel()
 						if err := roam(rctx); err != nil {
 							log.Debug("migrating the connection failed", "err", err)

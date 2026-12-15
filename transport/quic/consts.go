@@ -22,9 +22,21 @@ const (
 
 	// KeepAlivePeriod keeps NAT bindings alive on idle shells.
 	KeepAlivePeriod = 15 * time.Second
-	// MaxIdleTimeout is how long without any packet before the connection
-	// is dead. Keepalives keep it from firing on an idle shell.
-	MaxIdleTimeout = 2 * time.Minute
+	// DefaultIdleTimeout is how long a connection may go without any
+	// packet from the peer before it is closed, when Options.IdleTimeout
+	// is zero. Keepalives keep it from firing on an idle shell; it fires
+	// only when the peer has vanished (a suspended laptop, a lost
+	// network), and it is a year so that, as with mosh, the shell waits
+	// for the client to come back and roam onto the connection
+	// (Conn.Migrate). The effective value is the smaller of the two
+	// peers' (RFC 9000 section 10.1), so either side can bound it.
+	DefaultIdleTimeout = 365 * 24 * time.Hour
+	// MaxIdleTimeout is the largest Options.IdleTimeout accepted. quic-go
+	// keeps deadlines as int64 nanoseconds of monotonic time and turns
+	// the peer's max_idle_timeout (milliseconds) into a time.Duration,
+	// both of which overflow at about 292 years; a year is far inside
+	// that and longer than any outage worth waiting out.
+	MaxIdleTimeout = DefaultIdleTimeout
 	// HandshakeIdleTimeout is how long without any packet before the QUIC
 	// handshake completes (the client's HANDSHAKE_DONE). quic-go's default
 	// of 5 s is short when the Noise handshake's megabyte-sized messages

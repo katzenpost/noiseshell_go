@@ -125,7 +125,7 @@ func (t *transportRole) listen(ctx context.Context, ls ListenerSpec) (transport.
 	if err != nil {
 		return nil, nil, err
 	}
-	tr, err := ctor(transport.Options{Daemon: ls.Daemon, StateDir: ls.StateDir})
+	tr, err := ctor(transport.Options{Daemon: ls.Daemon, StateDir: ls.StateDir, IdleTimeout: ls.IdleTimeout})
 	if err != nil {
 		return nil, nil, err
 	}
