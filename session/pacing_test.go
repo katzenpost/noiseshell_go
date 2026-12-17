@@ -109,6 +109,7 @@ func pairOverConn(t *testing.T, name string, opts ServerOptions) (mux.Mux, trans
 // returns the client's mux.
 func muxPair(t *testing.T, ca, cb transport.Conn, opts ServerOptions) mux.Mux {
 	t.Helper()
+	opts = hermeticHome(t, opts)
 	ini, _ := noise.Initiator(xxInst, static(t), nil, ca.Binding())
 	res, _ := noise.Responder(xxInst, static(t), cb.Binding())
 	done := make(chan *noise.Session, 1)

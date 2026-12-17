@@ -8,6 +8,12 @@ const (
 	DefaultShell = "/bin/sh"
 	// ShellCommandFlag makes the shell run one command string.
 	ShellCommandFlag = "-c"
+	// LoginShellPrefix starts argv[0] of a shell request's shell, which
+	// makes it a login shell.
+	LoginShellPrefix = "-"
+	// RootDir is the working directory when the account's home cannot be
+	// entered.
+	RootDir = "/"
 
 	// HangupGrace is how long after SIGHUP a child gets before SIGKILL
 	// when the client closes the channel first.

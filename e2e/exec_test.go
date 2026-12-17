@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/katzenpost/noiseshell_go/internal/loginshell"
 	"github.com/katzenpost/noiseshell_go/transport"
 )
 
@@ -140,4 +142,66 @@ func TestMcEliece(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSessionRunsAsAccount: a session starts in the account's home
+// directory and runs the account's login shell from the user database,
+// whatever the daemon's own environment: an rc script starts it from /
+// without HOME, and with SHELL=/bin/sh (homeEnv). A shell request runs it
+// as a login shell, argv[0] "-" and its base name, as sshd does.
+func TestSessionRunsAsAccount(t *testing.T) {
+	u, err := user.Current()
+	if err != nil {
+		t.Skip(err)
+	}
+	home, err := filepath.EvalSymlinks(u.HomeDir)
+	if err != nil {
+		t.Skipf("account home %q: %v", u.HomeDir, err)
+	}
+	shell, err := loginshell.Lookup(u.Username)
+	if err != nil {
+		t.Skipf("login shell of %s: %v", u.Username, err)
+	}
+	modes := []struct {
+		name      string
+		noPrivsep bool
+	}{{"privsep", false}, {"no-privsep", true}}
+	for _, m := range modes {
+		if !m.noPrivsep && !privsepRunnable() {
+			continue
+		}
+		t.Run(m.name, func(t *testing.T) {
+			f := startWith(t, startOptions{transport: transport.NameTCP, proto: classical, noPrivsep: m.noPrivsep, rcStart: true})
+			// ps is not last, so no shell runs it in its own place.
+			r := f.noisesh(nil, f.dest(), `ps -o comm= -p $$; pwd -P; echo "$SHELL"`)
+			want := []string{filepath.Base(shell), home, shell}
+			if r.code != 0 || !accountLines(r.stdout, want) {
+				t.Fatalf("exec: code %d stdout %q stderr %q, want %q", r.code, r.stdout, r.stderr, want)
+			}
+			r = f.noisesh(strings.NewReader("ps -o args= -p $$\npwd -P\n"), "-T", f.dest())
+			want = []string{"-" + filepath.Base(shell), home}
+			if r.code != 0 || !accountLines(r.stdout, want) {
+				t.Fatalf("shell: code %d stdout %q stderr %q, want %q", r.code, r.stdout, r.stderr, want)
+			}
+		})
+	}
+}
+
+// accountLines reports whether out ends with the want lines; a line
+// matches whole, by its first word (FreeBSD ps adds " (comm)" to a
+// changed argv[0]) or by its base name (macOS ps prints a path); output the
+// account's startup files print before them is ignored.
+func accountLines(out []byte, want []string) bool {
+	got := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	if len(got) < len(want) {
+		return false
+	}
+	got = got[len(got)-len(want):]
+	for i, w := range want {
+		g := strings.TrimSpace(got[i])
+		if first, _, _ := strings.Cut(g, " "); g != w && first != w && filepath.Base(g) != w {
+			return false
+		}
+	}
+	return true
 }

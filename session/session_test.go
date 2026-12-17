@@ -60,6 +60,7 @@ func pair(t *testing.T, opts ServerOptions) mux.Mux {
 // pairWrapped is pair with each side's conn wrapped (a slow transport).
 func pairWrapped(t *testing.T, opts ServerOptions, wrap func(net.Conn) net.Conn) mux.Mux {
 	t.Helper()
+	opts = hermeticHome(t, opts)
 	pa, pb := net.Pipe()
 	a, b := wrap(pa), wrap(pb)
 	ini, _ := noise.Initiator(xxInst, static(t), nil, nil)
