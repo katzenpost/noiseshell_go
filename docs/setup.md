@@ -7,6 +7,10 @@ Debian or Ubuntu server; the others are different routes to the same
 place. Each of them assumes the server package is installed and started
 (steps 1–3 of the first section).
 
+Every server here runs as root and serves every account. To run one as
+your own user instead, serving only your account,
+see [run-modes.md](run-modes.md).
+
 ## A Debian or Ubuntu server and a Linux laptop
 
 You need a Debian or Ubuntu server you can `ssh myserver` into and use

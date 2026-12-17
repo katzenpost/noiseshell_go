@@ -301,6 +301,29 @@ To set up a real server and a laptop, follow
 [docs/setup.md](docs/setup.md). It covers Debian and Ubuntu, Arch,
 FreeBSD and NixOS servers, and keys with passphrases.
 
+## Root or your own user
+
+noiseshd runs in one of two modes, decided by who starts it.
+
+- **As root**, like sshd, it lets every account on the machine log in,
+  and runs each session as that account. The cost is a root process
+  facing the network. Privilege separation and the sandbox narrow that
+  risk but do not remove it.
+- **As your own user**, as in the quick start, it lets only your account
+  log in, and nothing privileged faces the network. It keeps the same
+  privilege separation and sandbox. You start it yourself, its port must
+  be above 1024, and its files live in your home directory. On a
+  machine only you log in to, this is the safer choice.
+
+[docs/run-modes.md](docs/run-modes.md) sets up each mode on FreeBSD
+and on Ubuntu:
+[FreeBSD as root](docs/run-modes.md#freebsd-as-root) (the rc.d service),
+[FreeBSD as your user](docs/run-modes.md#freebsd-as-your-own-user) (cron
+and daemon(8)),
+[Ubuntu as root](docs/run-modes.md#ubuntu-as-root) (the systemd unit) and
+[Ubuntu as your user](docs/run-modes.md#ubuntu-as-your-own-user)
+(`systemctl --user`).
+
 ## Map
 
 - [`cmd/noisesh`](cmd/noisesh): the client, with ssh's flag subset and `noisesh file`.
@@ -330,6 +353,7 @@ FreeBSD and NixOS servers, and keys with passphrases.
 ## Documentation
 
 - [docs/setup.md](docs/setup.md): a server and a laptop, on each supported system.
+- [docs/run-modes.md](docs/run-modes.md): running the server as root or as your own user, on FreeBSD and Ubuntu.
 - [docs/spec/README.md](docs/spec/README.md): the wire and on-disk specification, with CDDL and test vectors.
 - [docs/PLAN.md](docs/PLAN.md): the design and its decisions; [docs/research/](docs/research) holds the research behind it.
 - [docs/agent.md](docs/agent.md), [docs/sandbox.md](docs/sandbox.md), [docs/pigeonhole.md](docs/pigeonhole.md): the agent, the sandbox policy, and the experimental mixnet transport.
