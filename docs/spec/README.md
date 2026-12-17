@@ -426,7 +426,11 @@ answered `false`. `signal` is answered with whether the signal
 was delivered.
 
 `exec.command` runs as `<login shell> -c <command>`; `shell` runs the
-login shell. The client's channel data is the process's stdin, its
+login shell as a login shell, its `argv[0]` `-` and the shell's base
+name (as sshd and login(1) start one). The login shell is the account's
+from the user database, and either starts in the account's home
+directory, or in `/` when that cannot be entered, never in the server's
+own directory or `$HOME`. The client's channel data is the process's stdin, its
 `data` frames are stdout and `stderr` frames are stderr. Half-close: the
 client sends `eof` when its stdin ends and the server closes the
 process's stdin; when the process has exited and both pipes have drained

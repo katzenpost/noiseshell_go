@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,7 +29,9 @@ type ServerOptions struct {
 	// User is the account the session runs as (this phase: the server's
 	// own); it fills USER and LOGNAME.
 	User string
-	// Home fills HOME; empty uses the process's.
+	// Home is the account's home directory: it fills HOME and is where
+	// the command starts (/ when it cannot be entered); empty uses the
+	// process's $HOME.
 	Home string
 	// Shell runs commands and is the login shell; empty uses $SHELL, then
 	// DefaultShell.
@@ -270,13 +273,41 @@ func (s *server) shell() string {
 	return DefaultShell
 }
 
+// home is the account's home directory: Home, else the process's $HOME.
+func (s *server) home() string {
+	if s.opts.Home != "" {
+		return s.opts.Home
+	}
+	home, _ := os.UserHomeDir()
+	return home
+}
+
+// workDir is the directory the command starts in: the account's home, or
+// the root when that is not a directory the account can enter, as sshd
+// does. It never comes from the daemon's own directory or $HOME, which an
+// rc script start leaves at / and unset.
+func (s *server) workDir() string {
+	home := s.home()
+	if home != "" {
+		fi, err := os.Stat(home)
+		if err == nil && !fi.IsDir() {
+			err = syscall.ENOTDIR
+		}
+		if err == nil {
+			err = unix.Access(home, unix.X_OK)
+		}
+		if err == nil {
+			return home
+		}
+		s.log.Warn("cannot enter home directory; starting in "+RootDir, "home", home, "err", err)
+	}
+	return RootDir
+}
+
 // childEnv builds the child's environment: a fixed base plus accepted env
 // requests and TERM for a pty.
 func (s *server) childEnv() []string {
-	home := s.opts.Home
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
+	home := s.home()
 	path := os.Getenv(envPath)
 	if path == "" {
 		path = DefaultPath
@@ -301,12 +332,15 @@ func (s *server) childEnv() []string {
 func (s *server) start(ctx context.Context, command string) error {
 	var cmd *exec.Cmd
 	if command == "" {
+		// A login shell, as sshd and login(1) start one: argv[0] is "-"
+		// and the shell's base name, so it reads the account's profile.
 		cmd = exec.Command(s.shell())
+		cmd.Args[0] = LoginShellPrefix + filepath.Base(s.shell())
 	} else {
 		cmd = exec.Command(s.shell(), ShellCommandFlag, command)
 	}
 	cmd.Env = s.childEnv()
-	cmd.Dir, _ = os.UserHomeDir()
+	cmd.Dir = s.workDir()
 	if s.pty != nil {
 		return s.startPTY(cmd, command)
 	}

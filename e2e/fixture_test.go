@@ -111,6 +111,8 @@ type fixture struct {
 	keyPID    int // the key role's pid, likewise
 	// fileRoot is the server's [file] root, a fresh directory per fixture.
 	fileRoot string
+	// rcStart runs the daemon as an rc script does (startOptions.rcStart).
+	rcStart bool
 }
 
 // startOptions parametrise a fixture beyond transport and protocol.
@@ -120,6 +122,10 @@ type startOptions struct {
 	noPrivsep bool
 	// fileToml is appended to the [file] table of the server config.
 	fileToml string
+	// rcStart runs the daemon as an rc script does: from / and without
+	// HOME, so a session that took its directory from the daemon's
+	// environment instead of the account would show it.
+	rcStart bool
 }
 
 func localUser(t *testing.T) string {
@@ -221,6 +227,7 @@ func setupServer(t *testing.T, o startOptions, extraToml string) (*fixture, stri
 		clientHome: filepath.Join(root, "client-home"),
 		user:       localUser(t),
 		fileRoot:   filepath.Join(root, "file-root"),
+		rcStart:    o.rcStart,
 	}
 	if err := os.MkdirAll(f.fileRoot, 0o755); err != nil {
 		t.Fatal(err)
@@ -318,6 +325,10 @@ func (f *fixture) startDaemon(cfgPath string) {
 	}
 	cmd := exec.CommandContext(ctx, bins.noiseshd, args...)
 	cmd.Env = homeEnv(f.serverHome)
+	if f.rcStart {
+		cmd.Env = slices.DeleteFunc(cmd.Env, func(kv string) bool { return strings.HasPrefix(kv, "HOME=") })
+		cmd.Dir = "/"
+	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		f.t.Fatal(err)
