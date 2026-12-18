@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/katzenpost/noiseshell_go/term"
 )
@@ -27,7 +28,8 @@ type Terminal struct {
 	closed bool // Restore ran: nothing more is drawn
 
 	lastHeard time.Time // the server's last output or pong
-	banner    string    // the notice shown on the top row, if any
+	banner    string    // the notice shown on the top rows, if any
+	lateNote  string    // what the banner adds after the last contact
 
 	drawn       map[[2]int]bool // cells overwritten on the real terminal
 	cursorDrawn bool            // the real cursor is not the model's
@@ -104,6 +106,14 @@ func (t *Terminal) Silence() time.Duration {
 	return t.engine.Now().Sub(t.lastHeard)
 }
 
+// SetLateNote sets what the banner says after the last contact, for as
+// long as it is up: a session that cannot come back by itself says so.
+func (t *Terminal) SetLateNote(note string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.lateNote = note
+}
+
 // RTTSample folds a measured round trip into the engine's triggers.
 func (t *Terminal) RTTSample(d time.Duration) {
 	t.mu.Lock()
@@ -120,6 +130,9 @@ func (t *Terminal) Tick() error {
 	banner := ""
 	if silence := t.engine.Now().Sub(t.lastHeard); silence > ServerLateThreshold {
 		banner = fmt.Sprintf(BannerFormat, int(silence/time.Second))
+		if t.lateNote != "" {
+			banner += " " + t.lateNote
+		}
 	}
 	active := t.mode != Never && t.engine.Active()
 	if !active && banner == t.banner {
@@ -288,27 +301,55 @@ func (t *Terminal) draw(b *strings.Builder) {
 }
 
 // bannerCells lay the banner over the top row in inverse video, padded
-// to the width (mosh's notification bar).
+// to the width (mosh's notification bar), and over the rows below when
+// its words do not fit on one.
 func (t *Terminal) bannerCells() []Shown {
 	if t.banner == "" {
 		return nil
 	}
-	cols, _ := t.screen.Size()
+	cols, rows := t.screen.Size()
 	rend := term.Rendition{Attrs: term.AttrInverse}
 	var cells []Shown
-	col := 0
-	for _, r := range t.banner {
-		if col >= cols {
+	for row, line := range wrapWords(t.banner, cols) {
+		if row >= rows {
 			break
 		}
-		if term.RuneWidth(r) != 1 {
-			continue
+		col := 0
+		for _, r := range line {
+			if col >= cols {
+				break
+			}
+			if term.RuneWidth(r) != 1 {
+				continue
+			}
+			cells = append(cells, Shown{row, col, term.Cell{Content: string(r), Width: 1, Rend: rend}})
+			col++
 		}
-		cells = append(cells, Shown{0, col, term.Cell{Content: string(r), Width: 1, Rend: rend}})
-		col++
-	}
-	for ; col < cols; col++ {
-		cells = append(cells, Shown{0, col, term.Cell{Content: " ", Width: 1, Rend: rend}})
+		for ; col < cols; col++ {
+			cells = append(cells, Shown{row, col, term.Cell{Content: " ", Width: 1, Rend: rend}})
+		}
 	}
 	return cells
+}
+
+// wrapWords breaks s at spaces into lines of at most width runes; a word
+// longer than that has a line to itself.
+func wrapWords(s string, width int) []string {
+	var lines []string
+	line := ""
+	for _, w := range strings.Fields(s) {
+		switch {
+		case line == "":
+			line = w
+		case utf8.RuneCountInString(line)+1+utf8.RuneCountInString(w) <= width:
+			line += " " + w
+		default:
+			lines = append(lines, line)
+			line = w
+		}
+	}
+	if line != "" {
+		lines = append(lines, line)
+	}
+	return lines
 }
