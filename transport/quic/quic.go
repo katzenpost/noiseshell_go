@@ -82,7 +82,17 @@ func (t *Transport) Dial(ctx context.Context, addr string) (transport.Conn, erro
 	if err != nil {
 		return nil, err
 	}
-	qt := &quicgo.Transport{Conn: udp}
+	c, err := t.dialFrom(ctx, udp, raddr)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// dialFrom connects to raddr from s, a UDP socket it takes over: it is
+// closed with the connection, or at once when the dial fails.
+func (t *Transport) dialFrom(ctx context.Context, s udpSocket, raddr *net.UDPAddr) (*Conn, error) {
+	qt := newQUICTransport(s, false)
 	tlsConf := &tls.Config{
 		// The certificate is throwaway and unauthenticated by design;
 		// the Noise handshake authenticates the peer. See the package doc.
@@ -100,6 +110,9 @@ func (t *Transport) Dial(ctx context.Context, addr string) (transport.Conn, erro
 		closeTransport(qt)
 		return nil, err
 	}
+	// From here a lost route is a gap to wait out, not a host this client
+	// cannot reach.
+	tolerate(qt)
 	return c, nil
 }
 
@@ -156,7 +169,7 @@ func (t *Transport) ListenFile(f *os.File) (transport.Listener, error) {
 		udp.Close()
 		return nil, err
 	}
-	qt := &quicgo.Transport{Conn: udp}
+	qt := newQUICTransport(udp, true)
 	tlsConf := &tls.Config{
 		Certificates: []tls.Certificate{cert},
 		NextProtos:   []string{ALPN},
@@ -532,7 +545,7 @@ func (c *Conn) pathTransport(laddr string) (*quicgo.Transport, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &quicgo.Transport{Conn: udp}, nil
+	return newQUICTransport(udp, true), nil
 }
 
 // keepSpare records qt, the socket of a failed migration to laddr, as the
