@@ -3,6 +3,7 @@ package main
 import (
 	"testing"
 
+	"github.com/katzenpost/noiseshell_go/config"
 	"github.com/katzenpost/noiseshell_go/sshcompat"
 )
 
@@ -31,6 +32,29 @@ func TestWantTTY(t *testing.T) {
 	} {
 		if got := wantTTY(parse(c.args...), c.tty); got != c.want {
 			t.Errorf("%s: got %v", c.label, got)
+		}
+	}
+}
+
+// Only a session over the tcp transport to a TCP address is told it
+// cannot follow a network change; quic roams, and socks and pigeonhole
+// connections, and unix sockets, are not the client's to move.
+func TestLateNote(t *testing.T) {
+	for _, tc := range []struct {
+		transport, address string
+		want               string
+	}{
+		{"tcp", "example.org:49361", msgTCPLate},
+		{"tcp", "tcp:[2001:db8::1]:49361", msgTCPLate},
+		{"tcp", "unix:/run/noiseshd.sock", ""},
+		{"", "example.org:49361", ""},
+		{"quic", "example.org:49361", ""},
+		{"socks", "example.org:49361", ""},
+		{"pigeonhole", "pigeonhole:abc", ""},
+	} {
+		h := config.Host{Transport: tc.transport, Address: tc.address}
+		if got := lateNote(h); got != tc.want {
+			t.Errorf("transport %q address %q: note %q, want %q", tc.transport, tc.address, got, tc.want)
 		}
 	}
 }

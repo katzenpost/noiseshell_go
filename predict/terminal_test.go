@@ -3,6 +3,7 @@ package predict
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -129,6 +130,74 @@ func TestTerminalBanner(t *testing.T) {
 		output("x")
 		if !screensEqual(real, server) {
 			t.Fatalf("%v: banner not taken down", mode)
+		}
+	}
+}
+
+// A late note follows the banner's count, wrapped at spaces onto the rows
+// below it; the first output takes every row of it down.
+func TestTerminalBannerLateNote(t *testing.T) {
+	const cols, rows = 40, 6
+	var out bytes.Buffer
+	tm := NewTerminal(&out, cols, rows, Never)
+	tm.SetLateNote("This session cannot follow a network change: reconnect.")
+	now := tm.Engine().Now()
+	tm.Engine().Now = func() time.Time { return now }
+	real, server := term.NewScreen(cols, rows), term.NewScreen(cols, rows)
+	output := func(s string) {
+		server.Write([]byte(s))
+		tm.Output([]byte(s), 0)
+		real.Write(out.Bytes())
+		out.Reset()
+	}
+	output("top line\r\nsecond\r\n$ ")
+	now = now.Add(8 * time.Second)
+	tm.Tick()
+	real.Write(out.Bytes())
+	out.Reset()
+	want := []string{
+		"noisesh: Last contact 8 seconds ago.",
+		"This session cannot follow a network",
+		"change: reconnect.",
+	}
+	for row, w := range want {
+		var got strings.Builder
+		for c := range cols {
+			got.WriteString(real.Cell(row, c).Content)
+		}
+		if s := strings.TrimRight(got.String(), " "); s != w {
+			t.Errorf("row %d: %q, want %q", row, s, w)
+		}
+		if real.Cell(row, cols-1).Rend.Attrs&term.AttrInverse == 0 {
+			t.Errorf("row %d: banner not padded to the width", row)
+		}
+	}
+	if c := real.Cell(len(want), 0); c.Rend.Attrs&term.AttrInverse != 0 {
+		t.Errorf("banner drawn on row %d", len(want))
+	}
+	if r, c := real.Cursor(); r != 2 || c != 2 {
+		t.Fatalf("cursor moved to %d,%d", r, c)
+	}
+	output("x")
+	if !screensEqual(real, server) {
+		t.Fatal("banner not taken down")
+	}
+}
+
+func TestWrapWords(t *testing.T) {
+	for _, tc := range []struct {
+		s     string
+		width int
+		want  []string
+	}{
+		{"a bb ccc", 4, []string{"a bb", "ccc"}},
+		{"a bb ccc", 8, []string{"a bb ccc"}},
+		{"abcdefgh ij", 4, []string{"abcdefgh", "ij"}},
+		{"  a   b  ", 3, []string{"a b"}},
+		{"", 10, nil},
+	} {
+		if got := wrapWords(tc.s, tc.width); !slices.Equal(got, tc.want) {
+			t.Errorf("wrapWords(%q, %d) = %q, want %q", tc.s, tc.width, got, tc.want)
 		}
 	}
 }

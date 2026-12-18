@@ -400,7 +400,9 @@ sides, as a packet lost on the way, as mosh's sends do, so the
 connection waits for the next migration instead of ending; any other
 send error still ends it, and a client with no route when it dials
 still fails at once, as the client counts these as loss only after the
-QUIC handshake.
+QUIC handshake. On `tcp`, which cannot roam, the banner goes
+on to say that the session is over TCP and cannot follow a network
+change, and to reconnect or set `transport = "quic"`.
 
 **Idle timeout.** A QUIC connection ends when no packet has arrived from
 the peer for its idle timeout (RFC 9000 section 10.1: the smaller of the
