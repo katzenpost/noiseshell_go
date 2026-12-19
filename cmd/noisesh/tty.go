@@ -6,11 +6,13 @@ import (
 	"os"
 
 	"github.com/katzenpost/noiseshell_go/channel"
+	"github.com/katzenpost/noiseshell_go/config"
 	"github.com/katzenpost/noiseshell_go/predict"
 	"github.com/katzenpost/noiseshell_go/sshcompat"
 	"github.com/katzenpost/noiseshell_go/term"
 	"github.com/katzenpost/noiseshell_go/transport"
 	"github.com/katzenpost/noiseshell_go/transport/quic"
+	"github.com/katzenpost/noiseshell_go/transport/tcp"
 )
 
 // wantTTY applies ssh's rules: -T never; -tt always; -t when stdin is a
@@ -127,4 +129,19 @@ func roamer(c transport.Conn) func(context.Context) error {
 		return nil
 	}
 	return func(ctx context.Context) error { return qc.Migrate(ctx, "") }
+}
+
+// lateNote is what the "last contact" banner adds on a session to h when
+// a network change would strand it: a TCP connection stays on the
+// address it was opened from, so over the tcp transport the banner says
+// the session will not follow the client, rather than count as if it
+// might. Other transports add nothing.
+func lateNote(h config.Host) string {
+	if h.Transport != transport.NameTCP {
+		return ""
+	}
+	if network, _, err := tcp.SplitAddress(h.Address); err != nil || network != tcp.NetworkTCP {
+		return ""
+	}
+	return msgTCPLate
 }

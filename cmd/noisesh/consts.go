@@ -38,6 +38,9 @@ const (
 	// msgRefused is printed when the server answers the handshake with
 	// refused; the server gives no reason, so neither can we.
 	msgRefused = "authentication refused by %s"
+	// msgTCPLate follows the "last contact" banner on a session over the
+	// tcp transport, which cannot roam.
+	msgTCPLate = `This session is over TCP and cannot follow a network change: reconnect, or set transport = "quic" for this host.`
 )
 
 // Terminal defaults when a pty is forced (-tt) without a local terminal.

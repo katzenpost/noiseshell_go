@@ -392,7 +392,17 @@ next output takes down. It keeps trying for as long as the silence
 lasts, with no limit on failed tries, so a client back from a suspend or
 an outage of hours roams onto the connection it left; a migration that
 fails keeps its socket for the next try (quic-go has bound the connection
-to it, and closing it would end the connection).
+to it, and closing it would end the connection). A send that fails
+because the host has, for now, no route to the peer (`EHOSTUNREACH`,
+`ENETUNREACH`, `ENETDOWN`, `EADDRNOTAVAIL`, as when a laptop's default
+route is deleted and added again on another interface) counts, on both
+sides, as a packet lost on the way, as mosh's sends do, so the
+connection waits for the next migration instead of ending; any other
+send error still ends it, and a client with no route when it dials
+still fails at once, as the client counts these as loss only after the
+QUIC handshake. On `tcp`, which cannot roam, the banner goes
+on to say that the session is over TCP and cannot follow a network
+change, and to reconnect or set `transport = "quic"`.
 
 **Idle timeout.** A QUIC connection ends when no packet has arrived from
 the peer for its idle timeout (RFC 9000 section 10.1: the smaller of the

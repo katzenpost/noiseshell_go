@@ -42,6 +42,10 @@ type Request struct {
 	// migration); a predicting session calls it when the server has been
 	// silent for PortHopInterval.
 	Roam func(context.Context) error
+	// LateNote, when set, follows "Last contact N seconds ago" on the
+	// banner: what a session whose connection cannot roam tells the user
+	// about getting back.
+	LateNote string
 	// portHop, when not zero, replaces PortHopInterval (tests).
 	portHop time.Duration
 }
@@ -103,6 +107,7 @@ func Run(ctx context.Context, m mux.Mux, req Request, stdio Stdio, log *slog.Log
 		pty.EchoAck = *req.Predict != predict.Never
 		req.PTY = &pty
 		pt = predict.NewTerminal(stdio.Stdout, int(pty.Cols), int(pty.Rows), *req.Predict)
+		pt.SetLateNote(req.LateNote)
 	}
 	if req.PTY != nil {
 		p, err := channel.EncodeRequest(req.PTY)
