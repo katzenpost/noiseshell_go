@@ -295,6 +295,36 @@ eval "$(noisesh-agent -k)"
 
 [docs/agent.md](docs/agent.md) has the rest.
 
+### Shell completion
+
+The Linux packages install completions already. Otherwise each binary
+(`noisesh`, `noiseshd`, `noisesh-agent`, `noisesh-keygen`) prints its own.
+Bash needs the bash-completion package. For this shell only:
+
+```sh
+source <(noisesh completion bash)     # bash
+source <(noisesh completion zsh)      # zsh
+noisesh completion fish | source      # fish
+```
+
+To keep them, write a file for every binary once:
+
+```sh
+# bash
+d=~/.local/share/bash-completion/completions; mkdir -p $d
+for b in noisesh noiseshd noisesh-agent noisesh-keygen; do $b completion bash > $d/$b; done
+
+# zsh: then add  fpath=(~/.zfunc $fpath); autoload -U compinit; compinit  to ~/.zshrc
+mkdir -p ~/.zfunc
+for b in noisesh noiseshd noisesh-agent noisesh-keygen; do $b completion zsh > ~/.zfunc/_$b; done
+
+# fish
+mkdir -p ~/.config/fish/completions
+for b in noisesh noiseshd noisesh-agent noisesh-keygen; do $b completion fish > ~/.config/fish/completions/$b.fish; done
+```
+
+`noisesh completion --help` lists the other shells, such as PowerShell.
+
 ### Next
 
 To set up a real server and a laptop, follow
